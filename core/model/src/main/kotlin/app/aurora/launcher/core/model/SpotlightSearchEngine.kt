@@ -146,6 +146,7 @@ object SpotlightSearchEngine {
         contacts: List<ContactSearchResult> = emptyList(),
         maxSuggested: Int = 8,
         shortcuts: List<ShortcutSearchResult> = emptyList(),
+        customLabels: Map<String, String> = emptyMap(),
     ): SpotlightResults {
         val visibleApps = apps.filter { !it.isHidden }
         val trimmed = query.trim()
@@ -173,12 +174,24 @@ object SpotlightSearchEngine {
 
         val normalizedQuery = normalizeText(trimmed)
         val scoredApps = visibleApps.mapNotNull { app ->
-            val score = scoreMatch(normalizedQuery, app.label, app.launchCount)
+            val originalScore = scoreMatch(normalizedQuery, app.label, app.launchCount)
+            val customScore = customLabels[app.key.asCompactKey()]
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { scoreMatch(normalizedQuery, it, app.launchCount) }
+                ?: 0
+            val score = maxOf(originalScore, customScore)
             if (score > 0) app to score else null
         }
             .sortedWith(
                 compareByDescending<Pair<AppEntry, Int>> { it.second }
-                    .thenBy { it.first.sortKey },
+                    .thenBy { (app, _) ->
+                        customLabels[app.key.asCompactKey()]
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.lowercase(Locale.ROOT)
+                            ?: app.sortKey
+                    },
             )
             .map { it.first }
 

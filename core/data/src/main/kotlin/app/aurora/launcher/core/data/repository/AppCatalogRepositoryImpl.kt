@@ -82,14 +82,15 @@ class AppCatalogRepositoryImpl @Inject constructor(
         installed: List<AppEntry>,
         isPrivateSpaceLocked: Boolean,
         profileEnvironment: ProfileEnvironmentState,
-    ) {
+    ): List<ComponentKey> {
         val effectivePrivateLocked = isPrivateSpaceLocked || profileEnvironment.isPrivateSpaceLocked
         _isPrivateSpaceLocked.value = effectivePrivateLocked
         _profileEnvironment.value = profileEnvironment.copy(isPrivateSpaceLocked = effectivePrivateLocked)
-        database.withTransaction {
+        return database.withTransaction {
             val existingByKey = dao.getApps().associateBy {
                 ComponentKey(it.packageName, it.activityClass, it.userSerial)
             }
+            val newlyAdded = computeNewlyAddedKeys(existingByKey.keys, installed)
             val merged = installed.map { incoming ->
                 val prev = existingByKey[incoming.key]
                 AppEntryEntity(
@@ -122,6 +123,7 @@ class AppCatalogRepositoryImpl @Inject constructor(
             if (merged.isNotEmpty()) {
                 dao.upsertApps(merged)
             }
+            newlyAdded
         }
     }
 
@@ -182,6 +184,19 @@ class AppCatalogRepositoryImpl @Inject constructor(
     companion object {
         private const val MILLIS_PER_DAY = 86_400_000L
         private const val RETENTION_DAYS = 30L
+
+        internal fun computeNewlyAddedKeys(
+            priorKeys: Set<ComponentKey>,
+            installed: List<AppEntry>,
+        ): List<ComponentKey> {
+            if (priorKeys.isEmpty()) return emptyList()
+            return installed
+                .asSequence()
+                .filter { it.profileBadge != ProfileBadge.PRIVATE && it.key !in priorKeys }
+                .map { it.key }
+                .distinct()
+                .toList()
+        }
     }
 }
 

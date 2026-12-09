@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -81,6 +82,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
@@ -119,6 +121,7 @@ import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.auroraFocusRing
 import app.aurora.launcher.core.designsystem.evictWallpaperBitmapCache
+import app.aurora.launcher.core.designsystem.resolveIconShape
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.DoubleTapAction
@@ -128,6 +131,7 @@ import app.aurora.launcher.core.model.GridPreset
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.IconShapeOption
 import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.SwipeDownAction
 import app.aurora.launcher.core.model.SwipeUpAction
 import app.aurora.launcher.core.model.ThemeMode
 import app.aurora.launcher.core.model.WallpaperStyle
@@ -141,6 +145,7 @@ import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.NotificationBadgeGateway
 import app.aurora.launcher.core.platform.RoleGateway
 import app.aurora.launcher.core.platform.WallpaperGateway
+import app.aurora.launcher.core.platform.rememberAppIcon
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -163,6 +168,9 @@ data object SettingsHomeRoute
 data object HiddenAppsRoute
 
 @Serializable
+data object LockedAppsRoute
+
+@Serializable
 data object PrivacyPolicyRoute
 
 @Serializable
@@ -171,6 +179,7 @@ data object OpenSourceLicensesRoute
 data class SettingsUiState(
     val settings: LauncherSettings = LauncherSettings(),
     val hiddenApps: List<AppEntry> = emptyList(),
+    val lockedApps: List<AppEntry> = emptyList(),
     val snapshots: List<SnapshotSummary> = emptyList(),
     val iconPacks: List<IconPackCandidate> = emptyList(),
     val activeGlassTier: GlassTier = GlassTier.TIER_C_SOLID,
@@ -193,7 +202,7 @@ class SettingsViewModel @Inject constructor(
     private val wallpaperGateway: WallpaperGateway,
     private val roleGateway: RoleGateway,
     private val iconPackGateway: IconPackGateway,
-    private val iconLoader: IconCacheAndLoader,
+    val iconLoader: IconCacheAndLoader,
     private val badgeGateway: NotificationBadgeGateway,
     private val contactsAndSettingsGateway: ContactsAndSettingsSearchGateway,
     private val biometricGateway: BiometricAuthGateway,
@@ -234,7 +243,8 @@ class SettingsViewModel @Inject constructor(
         val customMissing = settings.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE && !hasCustomFile
         SettingsUiState(
             settings = settings,
-            hiddenApps = apps.filter { it.isHidden },
+            hiddenApps = apps.filter { it.isHidden }.sortedBy { settings.effectiveAppLabel(it).lowercase() },
+            lockedApps = apps.filter { it.isLocked }.sortedBy { settings.effectiveAppLabel(it).lowercase() },
             snapshots = snapshots,
             iconPacks = capabilities.iconPacks,
             activeGlassTier = resolvedTier,
@@ -453,6 +463,12 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun unlockApp(key: ComponentKey) {
+        viewModelScope.launch {
+            appCatalogRepository.setAppLocked(key, false)
+        }
+    }
+
     fun openNotificationAccessSettings() {
         badgeGateway.openNotificationListenerSettings()
     }
@@ -599,6 +615,7 @@ fun SettingsOverlay(
                 viewModel = viewModel,
                 onClose = onClose,
                 onOpenHiddenApps = { navController.navigate(HiddenAppsRoute) },
+                onOpenLockedApps = { navController.navigate(LockedAppsRoute) },
                 onOpenPrivacyPolicy = { navController.navigate(PrivacyPolicyRoute) },
                 onOpenLicenses = { navController.navigate(OpenSourceLicensesRoute) },
             )
@@ -606,7 +623,17 @@ fun SettingsOverlay(
         composable<HiddenAppsRoute> {
             HiddenAppsSubScreen(
                 hiddenApps = state.hiddenApps,
+                settings = state.settings,
                 onUnhide = viewModel::unhideApp,
+                onBack = { navController.popBackStack() },
+            )
+        }
+        composable<LockedAppsRoute> {
+            LockedAppsSubScreen(
+                lockedApps = state.lockedApps,
+                settings = state.settings,
+                iconLoader = viewModel.iconLoader,
+                onUnlock = viewModel::unlockApp,
                 onBack = { navController.popBackStack() },
             )
         }
@@ -636,6 +663,7 @@ private fun SettingsMainContent(
     viewModel: SettingsViewModel,
     onClose: () -> Unit,
     onOpenHiddenApps: () -> Unit,
+    onOpenLockedApps: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onOpenLicenses: () -> Unit,
 ) {
@@ -1136,6 +1164,13 @@ private fun SettingsMainContent(
                             checked = state.settings.wallpaperParallaxEnabled,
                             onCheckedChange = { v -> viewModel.updateSettings { it.copy(wallpaperParallaxEnabled = v) } },
                         )
+
+                        SettingsSwitchRow(
+                            label = stringResource(R.string.settings_hide_status_bar_title),
+                            subtitle = stringResource(R.string.settings_hide_status_bar_subtitle),
+                            checked = state.settings.hideStatusBarOnHome,
+                            onCheckedChange = { v -> viewModel.updateSettings { it.copy(hideStatusBarOnHome = v) } },
+                        )
                     }
                 }
 
@@ -1209,6 +1244,28 @@ private fun SettingsMainContent(
                             label = stringResource(R.string.settings_show_labels),
                             checked = state.settings.showIconLabels,
                             onCheckedChange = { v -> viewModel.updateSettings { it.copy(showIconLabels = v) } },
+                        )
+
+                        SettingsSwitchRow(
+                            label = stringResource(R.string.settings_auto_add_new_apps_title),
+                            subtitle = stringResource(R.string.settings_auto_add_new_apps_subtitle),
+                            checked = state.settings.autoAddNewAppsToHome,
+                            onCheckedChange = { v -> viewModel.updateSettings { it.copy(autoAddNewAppsToHome = v) } },
+                        )
+
+                        SettingsSwitchRow(
+                            label = stringResource(R.string.settings_show_dock_title),
+                            subtitle = stringResource(R.string.settings_show_dock_subtitle),
+                            checked = state.settings.showDock,
+                            onCheckedChange = { v -> viewModel.updateSettings { it.copy(showDock = v) } },
+                        )
+
+                        SettingsSwitchRow(
+                            label = stringResource(R.string.settings_show_dock_labels_title),
+                            subtitle = stringResource(R.string.settings_show_dock_labels_subtitle),
+                            checked = state.settings.showDockLabels,
+                            enabled = state.settings.showDock,
+                            onCheckedChange = { v -> viewModel.updateSettings { it.copy(showDockLabels = v) } },
                         )
 
                         Text(
@@ -1290,11 +1347,36 @@ private fun SettingsMainContent(
                 // 4. Gestures & Search
                 item(key = "grp_gestures") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_gestures)) {
-                        SettingsSwitchRow(
-                            label = stringResource(R.string.settings_swipe_down_spotlight),
-                            checked = state.settings.swipeDownSpotlightEnabled,
-                            onCheckedChange = { v -> viewModel.updateSettings { it.copy(swipeDownSpotlightEnabled = v) } },
+                        Text(
+                            text = stringResource(R.string.settings_swipe_down_title),
+                            style = AuroraTypography.titleSmall,
+                            color = palette.onSurface,
                         )
+                        val activeSwipeDown = state.settings.effectiveSwipeDownAction()
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        ) {
+                            listOf(
+                                SwipeDownAction.SPOTLIGHT to R.string.settings_swipe_down_spotlight,
+                                SwipeDownAction.NOTIFICATION_SHADE to R.string.settings_swipe_down_notifications,
+                                SwipeDownAction.CONTROL_PANEL to R.string.settings_swipe_down_control_panel,
+                                SwipeDownAction.NONE to R.string.settings_swipe_down_none,
+                            ).forEach { (action, resId) ->
+                                SettingsPill(
+                                    label = stringResource(resId),
+                                    selected = activeSwipeDown == action,
+                                    onClick = {
+                                        viewModel.updateSettings {
+                                            it.copy(
+                                                swipeDownAction = action,
+                                                swipeDownSpotlightEnabled = (action == SwipeDownAction.SPOTLIGHT),
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
                         SettingsSwitchRow(
                             label = stringResource(R.string.settings_top_right_control),
                             checked = state.settings.topRightControlPanelEnabled,
@@ -1453,6 +1535,27 @@ private fun SettingsMainContent(
                         ) {
                             Text(
                                 text = stringResource(R.string.settings_hidden_apps_cta, state.hiddenApps.size),
+                                color = palette.onSurface,
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.authenticateForProtectedAction(
+                                    activity = hostActivity,
+                                    title = biometricSettingsTitle,
+                                    subtitle = biometricSettingsSubtitle,
+                                    onGranted = onOpenLockedApps,
+                                )
+                            },
+                            shape = RoundedCornerShape(AuroraRadii.input),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_locked_apps_cta, state.lockedApps.size),
                                 color = palette.onSurface,
                             )
                         }
@@ -1943,6 +2046,7 @@ private fun wallpaperLabelRes(style: WallpaperStyle): Int = when (style) {
 @Composable
 private fun HiddenAppsSubScreen(
     hiddenApps: List<AppEntry>,
+    settings: LauncherSettings,
     onUnhide: (ComponentKey) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -2028,7 +2132,7 @@ private fun HiddenAppsSubScreen(
                                 .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
                         ) {
                             Text(
-                                text = app.label,
+                                text = settings.effectiveAppLabel(app),
                                 style = AuroraTypography.bodyLarge,
                                 color = palette.onSurface,
                                 maxLines = 1,
@@ -2039,11 +2143,165 @@ private fun HiddenAppsSubScreen(
                             )
                             TextButton(
                                 onClick = { onUnhide(app.key) },
-                                modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                             ) {
                                 Text(
                                     text = stringResource(R.string.settings_unhide_action),
                                     color = palette.accent,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LockedAppsSubScreen(
+    lockedApps: List<AppEntry>,
+    settings: LauncherSettings,
+    iconLoader: IconCacheAndLoader,
+    onUnlock: (ComponentKey) -> Unit,
+    onBack: () -> Unit,
+) {
+    val palette = AuroraTheme.palette
+    val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val iconShape = remember(settings.iconShape) { resolveIconShape(settings.iconShape) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    BackHandler(onBack = onBack)
+    Box(
+        contentAlignment = Alignment.TopCenter,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .windowInsetsPadding(safeInsets)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                    if (ev.type == KeyEventType.KeyDown) onBack()
+                    true
+                } else {
+                    false
+                }
+            },
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxSize()
+                .padding(AuroraSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = AuroraSpacing.minTouchTarget,
+                            minHeight = AuroraSpacing.minTouchTarget,
+                        )
+                        .auroraFocusRing(CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = stringResource(R.string.action_back),
+                        tint = palette.onBackground,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.settings_locked_apps_title),
+                    style = AuroraTypography.headlineMedium,
+                    color = palette.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (lockedApps.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.settings_locked_apps_empty),
+                    style = AuroraTypography.bodyLarge,
+                    color = palette.onSurfaceSecondary,
+                    modifier = Modifier.padding(AuroraSpacing.md),
+                )
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+                    items(lockedApps, key = { it.key.asCompactKey() }) { app ->
+                        val displayLabel = settings.effectiveAppLabel(app)
+                        val iconBitmap = rememberAppIcon(
+                            iconLoader = iconLoader,
+                            key = app.key,
+                            iconPackPackage = settings.selectedIconPackPackage,
+                        )
+                        val fallbackInitial = remember(displayLabel) {
+                            displayLabel.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "A"
+                        }
+                        val cardShape = RoundedCornerShape(AuroraRadii.card)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .background(palette.surface)
+                                .border(1.dp, palette.outline.copy(alpha = 0.25f), cardShape)
+                                .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(iconShape)
+                                    .background(palette.surfaceVariant),
+                            ) {
+                                if (iconBitmap != null) {
+                                    Image(
+                                        bitmap = iconBitmap,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Text(
+                                        text = fallbackInitial,
+                                        style = AuroraTypography.titleMedium,
+                                        color = palette.accent,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = displayLabel,
+                                style = AuroraTypography.bodyLarge,
+                                color = palette.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = { onUnlock(app.key) },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_unlock_action),
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
@@ -2173,6 +2431,7 @@ private fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     subtitle: String? = null,
+    enabled: Boolean = true,
 ) {
     val palette = AuroraTheme.palette
     val rowShape = RoundedCornerShape(AuroraRadii.input)
@@ -2186,6 +2445,7 @@ private fun SettingsSwitchRow(
             .auroraFocusRing(rowShape)
             .toggleable(
                 value = checked,
+                enabled = enabled,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
             )
@@ -2199,19 +2459,20 @@ private fun SettingsSwitchRow(
             Text(
                 text = label,
                 style = AuroraTypography.bodyLarge,
-                color = palette.onSurface,
+                color = if (enabled) palette.onSurface else palette.onSurface.copy(alpha = 0.5f),
             )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
                     style = AuroraTypography.bodyMedium,
-                    color = palette.onSurfaceSecondary,
+                    color = if (enabled) palette.onSurfaceSecondary else palette.onSurfaceSecondary.copy(alpha = 0.5f),
                 )
             }
         }
         Switch(
             checked = checked,
             onCheckedChange = null,
+            enabled = enabled,
         )
     }
 }

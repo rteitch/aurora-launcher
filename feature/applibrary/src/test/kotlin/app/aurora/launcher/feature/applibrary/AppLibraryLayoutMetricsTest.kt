@@ -1,0 +1,129 @@
+package app.aurora.launcher.feature.applibrary
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppLibraryLayoutMetricsTest {
+
+    @Test
+    fun `portrait phone uses 2 cluster columns and full two-row header`() {
+        val metrics = computeAppLibraryLayoutMetrics(
+            screenWidthDp = 411,
+            screenHeightDp = 915,
+            isTabletViewport = false,
+        )
+
+        assertFalse(metrics.isLandscapeCompactHeight)
+        assertFalse(metrics.useCompactSingleRowHeader)
+        assertEquals(2, metrics.clusterColumns)
+        assertEquals(184, metrics.maxClusterCardWidthDp)
+        assertEquals(14, metrics.clusterCardPaddingDp)
+        assertEquals(8, metrics.clusterInnerSpacingDp)
+        assertEquals(4, metrics.expandedClusterColumns)
+        assertEquals(4, metrics.privateSpaceColumns)
+    }
+
+    @Test
+    fun `wide landscape phone 915x411 uses 5 compact cluster columns and single-row header`() {
+        val metrics = computeAppLibraryLayoutMetrics(
+            screenWidthDp = 915,
+            screenHeightDp = 411,
+            isTabletViewport = false,
+        )
+
+        assertTrue(metrics.isLandscapeCompactHeight)
+        assertTrue(metrics.useCompactSingleRowHeader)
+        assertEquals(5, metrics.clusterColumns)
+        assertEquals(168, metrics.maxClusterCardWidthDp)
+        assertEquals(10, metrics.clusterCardPaddingDp)
+        assertEquals(6, metrics.clusterInnerSpacingDp)
+        assertEquals(7, metrics.expandedClusterColumns)
+        assertEquals(6, metrics.privateSpaceColumns)
+    }
+
+    @Test
+    fun `compact landscape phone 800x360 uses 4 compact cluster columns and 6 expanded columns`() {
+        val metrics = computeAppLibraryLayoutMetrics(
+            screenWidthDp = 800,
+            screenHeightDp = 360,
+            isTabletViewport = false,
+        )
+
+        assertTrue(metrics.isLandscapeCompactHeight)
+        assertTrue(metrics.useCompactSingleRowHeader)
+        assertEquals(4, metrics.clusterColumns)
+        assertEquals(168, metrics.maxClusterCardWidthDp)
+        assertEquals(10, metrics.clusterCardPaddingDp)
+        assertEquals(6, metrics.clusterInnerSpacingDp)
+        assertEquals(6, metrics.expandedClusterColumns)
+        assertEquals(6, metrics.privateSpaceColumns)
+    }
+
+    @Test
+    fun `foldable 673x841 uses 3 cluster columns and portrait private space density`() {
+        val metrics = computeAppLibraryLayoutMetrics(
+            screenWidthDp = 673,
+            screenHeightDp = 841,
+            isTabletViewport = true,
+        )
+
+        assertFalse(metrics.isLandscapeCompactHeight)
+        assertFalse(metrics.useCompactSingleRowHeader)
+        assertEquals(3, metrics.clusterColumns)
+        assertEquals(184, metrics.maxClusterCardWidthDp)
+        assertEquals(14, metrics.clusterCardPaddingDp)
+        assertEquals(8, metrics.clusterInnerSpacingDp)
+        assertEquals(6, metrics.expandedClusterColumns)
+        assertEquals(4, metrics.privateSpaceColumns)
+    }
+
+    @Test
+    fun `tablet 1280x800 uses 5 cluster columns, 7 expanded columns, and full header`() {
+        val metrics = computeAppLibraryLayoutMetrics(
+            screenWidthDp = 1280,
+            screenHeightDp = 800,
+            isTabletViewport = true,
+        )
+
+        assertFalse(metrics.isLandscapeCompactHeight)
+        assertFalse(metrics.useCompactSingleRowHeader)
+        assertEquals(5, metrics.clusterColumns)
+        assertEquals(184, metrics.maxClusterCardWidthDp)
+        assertEquals(14, metrics.clusterCardPaddingDp)
+        assertEquals(8, metrics.clusterInnerSpacingDp)
+        assertEquals(7, metrics.expandedClusterColumns)
+        assertEquals(6, metrics.privateSpaceColumns)
+    }
+
+    @Test
+    fun `resolveScrubberScrollIndex finds exact section or nearest neighbor`() {
+        val sections = mapOf("A" to 0, "D" to 4, "M" to 12, "#" to 20)
+
+        assertEquals(0, resolveScrubberScrollIndex("A", sections))
+        assertEquals(4, resolveScrubberScrollIndex("D", sections))
+        assertEquals(20, resolveScrubberScrollIndex("#", sections))
+        assertEquals(4, resolveScrubberScrollIndex("C", sections))
+        assertEquals(0, resolveScrubberScrollIndex("B", sections))
+        assertNull(resolveScrubberScrollIndex("A", emptyMap()))
+    }
+
+    @Test
+    fun `selectDisplayedScrubberLetters adapts to compact landscape heights without overflow`() {
+        val full = selectDisplayedScrubberLetters(maxHeightDp = 600, populatedLetters = setOf("A", "M"))
+        assertEquals(27, full.size)
+        assertEquals("A", full.first())
+        assertEquals("#", full.last())
+
+        val compactPopulated = selectDisplayedScrubberLetters(maxHeightDp = 240, populatedLetters = setOf("M", "A", "#"))
+        assertEquals(listOf("A", "M", "#"), compactPopulated)
+
+        val allLetters = ALPHABET_SCRUBBER_LETTERS.toSet()
+        val compactFull = selectDisplayedScrubberLetters(maxHeightDp = 240, populatedLetters = allLetters)
+        assertTrue(compactFull.size <= 16)
+        assertEquals("A", compactFull.first())
+        assertEquals("#", compactFull.last())
+    }
+}

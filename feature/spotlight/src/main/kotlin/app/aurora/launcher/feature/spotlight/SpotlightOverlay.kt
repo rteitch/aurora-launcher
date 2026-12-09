@@ -136,6 +136,7 @@ import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.GlassSurface
 import app.aurora.launcher.core.designsystem.IconOverridePickerDialog
 import app.aurora.launcher.core.designsystem.R
+import app.aurora.launcher.core.designsystem.RenameAppDialog
 import app.aurora.launcher.core.designsystem.auroraFocusRing
 import app.aurora.launcher.core.designsystem.resolveIconShape
 import app.aurora.launcher.core.model.AppEntry
@@ -177,6 +178,26 @@ private tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (th
     is FragmentActivity -> this
     is ContextWrapper -> baseContext.findFragmentActivity()
     else -> null
+}
+
+internal data class SpotlightLayoutMetrics(
+    val isCompactLandscape: Boolean,
+    val maxSheetWidthDp: Int,
+    val suggestedColumns: Int,
+    val maxSuggestedIconDp: Int,
+)
+
+internal fun computeSpotlightLayoutMetrics(
+    screenWidthDp: Int,
+    screenHeightDp: Int,
+): SpotlightLayoutMetrics {
+    val isCompactLandscape = ViewportClassifier.isLandscapeCompactHeight(screenWidthDp, screenHeightDp)
+    return SpotlightLayoutMetrics(
+        isCompactLandscape = isCompactLandscape,
+        maxSheetWidthDp = if (isCompactLandscape) 640 else 560,
+        suggestedColumns = if (isCompactLandscape) 6 else 4,
+        maxSuggestedIconDp = if (isCompactLandscape) 44 else 64,
+    )
 }
 
 internal fun defaultQuickSettingTitle(id: String): String = when (id) {
@@ -285,6 +306,7 @@ class SpotlightViewModel @Inject constructor(
             quickSettings = quickSettings,
             contacts = contacts,
             shortcuts = cachedShortcuts,
+            customLabels = settings.customAppLabels,
         )
 
         SpotlightUiState(
@@ -315,11 +337,15 @@ class SpotlightViewModel @Inject constructor(
     fun refreshShortcuts() {
         viewModelScope.launch(dispatchers.io) {
             val apps = appCatalogRepository.allApps.first()
-            val labelByPkgUser = apps.associate { (it.key.packageName to it.key.userSerial) to it.label }
+            val settings = settingsRepository.settings.first()
+            val labelByPkgUser = apps.associate {
+                (it.key.packageName to it.key.userSerial) to settings.effectiveAppLabel(it)
+            }
             val rawShortcuts = launcherAppsGateway.queryAllAppShortcuts(apps)
             cachedShortcutsFlow.value = rawShortcuts.map { shortcut ->
                 val appLabel = labelByPkgUser[shortcut.packageName to shortcut.userSerial]
-                    ?: apps.firstOrNull { it.key.packageName == shortcut.packageName }?.label
+                    ?: apps.firstOrNull { it.key.packageName == shortcut.packageName }
+                        ?.let { settings.effectiveAppLabel(it) }
                     ?: shortcut.packageName
                 ShortcutSearchResult(shortcut = shortcut, appLabel = appLabel)
             }
@@ -335,7 +361,26 @@ class SpotlightViewModel @Inject constructor(
     }
 
     fun shareApp(app: AppEntry, formattedMessage: String): Boolean {
-        return launcherAppsGateway.shareApp(app.key, app.label, formattedMessage)
+        return launcherAppsGateway.shareApp(
+            app.key,
+            uiState.value.settings.effectiveAppLabel(app),
+            formattedMessage,
+        )
+    }
+
+    fun setCustomAppLabel(key: ComponentKey, customLabel: String?) {
+        viewModelScope.launch {
+            val compactKey = key.asCompactKey()
+            val trimmed = customLabel?.trim().orEmpty()
+            settingsRepository.updateSettings { current ->
+                val updated = if (trimmed.isEmpty()) {
+                    current.customAppLabels - compactKey
+                } else {
+                    current.customAppLabels + (compactKey to trimmed)
+                }
+                current.copy(customAppLabels = updated)
+            }
+        }
     }
 
     fun setIconOverride(spec: IconOverrideSpec) {
@@ -450,6 +495,12 @@ fun SpotlightOverlay(
         screenWidthDp = configuration.screenWidthDp,
         screenHeightDp = configuration.screenHeightDp,
     )
+    val spotlightLayout = remember(configuration.screenWidthDp, configuration.screenHeightDp) {
+        computeSpotlightLayoutMetrics(
+            screenWidthDp = configuration.screenWidthDp,
+            screenHeightDp = configuration.screenHeightDp,
+        )
+    }
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val addedNotice = stringResource(R.string.home_grid_added_notice)
@@ -458,9 +509,12 @@ fun SpotlightOverlay(
     val calculationCopiedNotice = stringResource(R.string.spotlight_calculation_copied)
     val iconUpdatedNotice = stringResource(R.string.icon_override_updated_notice)
     val iconResetNotice = stringResource(R.string.icon_override_reset_notice)
+    val renameUpdatedNotice = stringResource(R.string.rename_app_updated_notice)
+    val renameResetNotice = stringResource(R.string.rename_app_reset_notice)
     val unlockSettingsTitle = stringResource(R.string.biometric_unlock_settings_title)
     val unlockSettingsSubtitle = stringResource(R.string.biometric_unlock_settings_subtitle)
     var actionTargetApp by remember { mutableStateOf<AppEntry?>(null) }
+    var renameTargetApp by remember { mutableStateOf<AppEntry?>(null) }
     var iconOverrideTargetApp by remember { mutableStateOf<AppEntry?>(null) }
     var pendingPhotoPickTarget by remember { mutableStateOf<ComponentKey?>(null) }
     var uninstallConfirmTarget by remember { mutableStateOf<AppEntry?>(null) }
@@ -469,6 +523,7 @@ fun SpotlightOverlay(
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
         actionTargetApp = null
+        renameTargetApp = null
         iconOverrideTargetApp = null
         uninstallConfirmTarget = null
         onDismiss()
@@ -519,6 +574,7 @@ fun SpotlightOverlay(
             keyboardController?.hide()
             focusManager.clearFocus(force = true)
             actionTargetApp = null
+            renameTargetApp = null
             iconOverrideTargetApp = null
             uninstallConfirmTarget = null
             viewModel.updateQuery("")
@@ -529,6 +585,7 @@ fun SpotlightOverlay(
         BackHandler(onBack = dismissWithFocusClear)
     }
     BackHandler(enabled = uninstallConfirmTarget != null) { uninstallConfirmTarget = null }
+    BackHandler(enabled = renameTargetApp != null) { renameTargetApp = null }
     BackHandler(enabled = iconOverrideTargetApp != null) { iconOverrideTargetApp = null }
     BackHandler(enabled = actionTargetApp != null) { actionTargetApp = null }
 
@@ -537,6 +594,7 @@ fun SpotlightOverlay(
         enter = if (reduceMotion) fadeIn(tween(80)) else fadeIn(tween(150)) + slideInVertically(tween(170)) { -it / 6 },
         exit = if (reduceMotion) fadeOut(tween(80)) else fadeOut(tween(120)) + slideOutVertically(tween(130)) { -it / 6 },
     ) {
+        val isCompactLandscape = spotlightLayout.isCompactLandscape
         Box(
             contentAlignment = Alignment.TopCenter,
             modifier = Modifier
@@ -551,6 +609,7 @@ fun SpotlightOverlay(
                         if (ev.type == KeyEventType.KeyUp) {
                             when {
                                 uninstallConfirmTarget != null -> uninstallConfirmTarget = null
+                                renameTargetApp != null -> renameTargetApp = null
                                 iconOverrideTargetApp != null -> iconOverrideTargetApp = null
                                 actionTargetApp != null -> actionTargetApp = null
                                 else -> dismissWithFocusClear()
@@ -566,13 +625,16 @@ fun SpotlightOverlay(
                     indication = null,
                     onClick = dismissWithFocusClear,
                 )
-                .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.md),
+                .padding(
+                    horizontal = AuroraSpacing.md,
+                    vertical = if (isCompactLandscape) AuroraSpacing.xs else AuroraSpacing.md,
+                ),
         ) {
             GlassSurface(
                 tier = glassTier,
                 cornerRadius = AuroraRadii.folder,
                 modifier = Modifier
-                    .widthIn(max = 560.dp)
+                    .widthIn(max = spotlightLayout.maxSheetWidthDp.dp)
                     .fillMaxWidth()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -584,8 +646,10 @@ fun SpotlightOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(palette.surface.copy(alpha = if (glassTier == GlassTier.TIER_C_SOLID) 0.98f else 0.90f))
-                        .padding(AuroraSpacing.md),
-                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+                        .padding(if (isCompactLandscape) AuroraSpacing.sm else AuroraSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (isCompactLandscape) AuroraSpacing.xs else AuroraSpacing.md,
+                    ),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -680,14 +744,20 @@ fun SpotlightOverlay(
                         }
                     }
 
-                    val iconDp: Dp = state.settings.iconSizeDp.coerceIn(52, 64).dp
+                    val iconDp: Dp = state.settings.iconSizeDp
+                        .coerceIn(44, spotlightLayout.maxSuggestedIconDp)
+                        .dp
                     val iconShape: IconShapeOption = state.settings.iconShape
                     val pack = state.settings.selectedIconPackPackage
 
                     LazyColumn(
                         contentPadding = PaddingValues(bottom = AuroraSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(
+                            if (isCompactLandscape) AuroraSpacing.xs else AuroraSpacing.sm,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
                     ) {
                         if (state.rawQuery.isBlank()) {
                             val useContextualRecs = state.settings.contextualRecommendationsEnabled &&
@@ -725,7 +795,8 @@ fun SpotlightOverlay(
                                     )
                                 }
                                 item(key = "grid_suggested") {
-                                    val chunked = headerApps.chunked(4)
+                                    val cols = spotlightLayout.suggestedColumns
+                                    val chunked = headerApps.chunked(cols)
                                     Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
                                         chunked.forEach { rowApps ->
                                             Row(
@@ -733,6 +804,7 @@ fun SpotlightOverlay(
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 rowApps.forEach { app ->
+                                                    val displayLabel = state.settings.effectiveAppLabel(app)
                                                     val bmp = rememberAppIcon(
                                                         iconLoader = viewModel.iconLoader,
                                                         key = app.key,
@@ -740,7 +812,7 @@ fun SpotlightOverlay(
                                                         overrideSpec = state.iconOverrides[app.key],
                                                     )
                                                     AppIconTile(
-                                                        label = app.label,
+                                                        label = displayLabel,
                                                         iconBitmap = bmp,
                                                         iconSize = iconDp,
                                                         showLabel = true,
@@ -762,7 +834,7 @@ fun SpotlightOverlay(
                                                         modifier = Modifier.weight(1f),
                                                     )
                                                 }
-                                                repeat(4 - rowApps.size) {
+                                                repeat(cols - rowApps.size) {
                                                     Spacer(modifier = Modifier.weight(1f))
                                                 }
                                             }
@@ -906,6 +978,7 @@ fun SpotlightOverlay(
                                     )
                                 }
                                 items(state.results.matchingApps.take(12), key = { it.key.asCompactKey() }) { app ->
+                                    val displayLabel = state.settings.effectiveAppLabel(app)
                                     val bmp = rememberAppIcon(
                                         iconLoader = viewModel.iconLoader,
                                         key = app.key,
@@ -914,6 +987,7 @@ fun SpotlightOverlay(
                                     )
                                     SwipeableAppSearchResultRow(
                                         app = app,
+                                        displayLabel = displayLabel,
                                         iconBitmap = bmp,
                                         iconShape = iconShape,
                                         monochromeEnabled = state.settings.monochromeIcons,
@@ -1144,9 +1218,10 @@ fun SpotlightOverlay(
 
     val currentActionApp = actionTargetApp
     if (currentActionApp != null) {
+        val currentActionDisplayLabel = state.settings.effectiveAppLabel(currentActionApp)
         AlertDialog(
             onDismissRequest = { actionTargetApp = null },
-            title = { Text(currentActionApp.label) },
+            title = { Text(currentActionDisplayLabel) },
             text = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
@@ -1162,6 +1237,11 @@ fun SpotlightOverlay(
                         }
                         actionTargetApp = null
                     }
+                    ActionSheetRow(stringResource(R.string.quick_action_rename_app)) {
+                        val target = currentActionApp
+                        actionTargetApp = null
+                        renameTargetApp = target
+                    }
                     ActionSheetRow(stringResource(R.string.quick_action_change_icon)) {
                         val target = currentActionApp
                         actionTargetApp = null
@@ -1169,7 +1249,7 @@ fun SpotlightOverlay(
                     }
                     val shareMessage = stringResource(
                         R.string.share_app_message,
-                        currentActionApp.label,
+                        currentActionDisplayLabel,
                         currentActionApp.key.packageName,
                     )
                     ActionSheetRow(stringResource(R.string.quick_action_share_app)) {
@@ -1232,10 +1312,29 @@ fun SpotlightOverlay(
         )
     }
 
+    val currentRenameApp = renameTargetApp
+    if (currentRenameApp != null) {
+        RenameAppDialog(
+            originalLabel = currentRenameApp.label,
+            currentCustomLabel = state.settings.customAppLabels[currentRenameApp.key.asCompactKey()],
+            onDismiss = { renameTargetApp = null },
+            onSave = { newLabel ->
+                renameTargetApp = null
+                viewModel.setCustomAppLabel(currentRenameApp.key, newLabel)
+                onShowMessage(renameUpdatedNotice)
+            },
+            onReset = {
+                renameTargetApp = null
+                viewModel.setCustomAppLabel(currentRenameApp.key, null)
+                onShowMessage(renameResetNotice)
+            },
+        )
+    }
+
     val currentIconOverrideApp = iconOverrideTargetApp
     if (currentIconOverrideApp != null) {
         IconOverridePickerDialog(
-            appLabel = currentIconOverrideApp.label,
+            appLabel = state.settings.effectiveAppLabel(currentIconOverrideApp),
             activeIconPackPackage = state.settings.selectedIconPackPackage,
             hasOverride = state.iconOverrides.containsKey(currentIconOverrideApp.key),
             onDismiss = { iconOverrideTargetApp = null },
@@ -1292,7 +1391,10 @@ fun SpotlightOverlay(
                     onDispose { dialogView.filterTouchesWhenObscured = prev }
                 }
                 Text(
-                    text = stringResource(R.string.quick_action_uninstall_confirm_title, confirmingApp.label),
+                    text = stringResource(
+                        R.string.quick_action_uninstall_confirm_title,
+                        state.settings.effectiveAppLabel(confirmingApp),
+                    ),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1335,6 +1437,7 @@ private enum class SpotlightQuickAction {
 @Composable
 private fun SwipeableAppSearchResultRow(
     app: AppEntry,
+    displayLabel: String,
     iconBitmap: ImageBitmap?,
     iconShape: IconShapeOption,
     monochromeEnabled: Boolean,
@@ -1496,7 +1599,7 @@ private fun SwipeableAppSearchResultRow(
                 .padding(horizontal = AuroraSpacing.sm, vertical = AuroraSpacing.xs),
         ) {
             AppIconTile(
-                label = app.label,
+                label = displayLabel,
                 iconBitmap = iconBitmap,
                 iconSize = 44.dp,
                 showLabel = false,
@@ -1511,7 +1614,7 @@ private fun SwipeableAppSearchResultRow(
                 onClick = {},
             )
             Text(
-                text = app.label,
+                text = displayLabel,
                 style = AuroraTypography.bodyLarge,
                 color = palette.onSurface,
                 fontWeight = FontWeight.Medium,

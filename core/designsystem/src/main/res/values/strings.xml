@@ -274,7 +274,12 @@
     <string name="device_admin_lock_explanation">Aurora Launcher uses Device Administrator permission solely to lock the screen upon double-tap gesture on the home wallpaper.</string>
     <string name="device_admin_prompt_title">Device Admin Required</string>
     <string name="device_admin_prompt_body">To lock the screen on double tap, grant Device Administrator permission to Aurora Launcher. No accessibility services are used.</string>
-    <string name="settings_swipe_down_spotlight">Swipe down on Home for Spotlight Search</string>
+    <string name="settings_swipe_down_title">Swipe Down on Home</string>
+    <string name="settings_swipe_down_spotlight">Spotlight Search</string>
+    <string name="settings_swipe_down_notifications">Notification Shade</string>
+    <string name="settings_swipe_down_control_panel">Quick Controls</string>
+    <string name="settings_swipe_down_none">None</string>
+    <string name="notification_shade_unavailable_notice">Unable to open the notification shade on this device.</string>
     <string name="settings_top_right_control">Swipe from top-right corner for Quick Controls</string>
     <string name="settings_show_app_library">Show App Library on rightmost page</string>
     <string name="settings_search_history">Save recent Spotlight searches (max 50)</string>
@@ -429,4 +434,41 @@
 
     <!-- v2.0 App Library Modal -->
     <string name="applibrary_close_cd">Close App Library</string>
+
+    <!-- v2.1 Rename App -->
+    <string name="quick_action_rename_app">Rename App</string>
+    <string name="rename_app_dialog_title">Rename %1$s</string>
+    <string name="rename_app_input_label">Custom app name</string>
+    <string name="rename_app_reset_default">Reset to Default Name</string>
+    <string name="rename_app_updated_notice">App name updated.</string>
+    <string name="rename_app_reset_notice">App name reset to default.</string>
+
+    <!-- v2.1 App Library Sort & Fast Scrubber -->
+    <string name="library_sort_az">A-Z</string>
+    <string name="library_sort_newest">Newest</string>
+    <string name="library_sort_most_used">Most Used</string>
+    <string name="library_scrubber_cd">Alphabet quick index</string>
+
+    <!-- v2.1 Dock, Status Bar & Auto-Add Settings -->
+    <string name="settings_show_dock_title">Show Bottom Dock</string>
+    <string name="settings_show_dock_subtitle">Keep favorite apps pinned along the bottom edge of your home screen</string>
+    <string name="settings_show_dock_labels_title">Show Dock App Labels</string>
+    <string name="settings_show_dock_labels_subtitle">Display app names under icons inside the bottom dock</string>
+    <string name="settings_hide_status_bar_title">Hide Status Bar on Home</string>
+    <string name="settings_hide_status_bar_subtitle">Hide top system icons on home pages; swipe from the top edge to peek</string>
+    <string name="settings_auto_add_new_apps_title">Add New Apps to Home</string>
+    <string name="settings_auto_add_new_apps_subtitle">Automatically place newly installed apps onto your home screen</string>
+
+    <!-- v2.1 Page Management Reorder & Main Home Page -->
+    <string name="pages_set_main_action">Set as Main</string>
+    <string name="pages_main_badge">Main</string>
+    <string name="pages_move_left_cd">Move page left</string>
+    <string name="pages_move_right_cd">Move page right</string>
+    <string name="pages_main_updated_notice">Main home page updated.</string>
+
+    <!-- v2.1 Locked Apps Manager -->
+    <string name="settings_locked_apps_cta">Manage Locked Apps (%1$d locked)</string>
+    <string name="settings_locked_apps_title">Locked Apps</string>
+    <string name="settings_locked_apps_empty">No locked apps. Long-press any app on Home or App Library to require unlock.</string>
+    <string name="settings_unlock_action">Unlock</string>
 </resources>

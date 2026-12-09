@@ -274,4 +274,14 @@ class WidgetPickerViewModelTest {
         assertEquals("Provider Clock", resolveWidgetStackDisplayLabel(base.copy(label = "  "), 1, "Provider Clock"))
         assertEquals("Widget #3", resolveWidgetStackDisplayLabel(base.copy(label = ""), 2, null))
     }
+
+    @Test
+    fun `resolveWidgetPickerColumns uses 3 columns in wide landscape and 2 columns otherwise`() {
+        assertEquals(2, resolveWidgetPickerColumns(screenWidthDp = 411, screenHeightDp = 915))
+        assertEquals(2, resolveWidgetPickerColumns(screenWidthDp = 673, screenHeightDp = 841))
+        assertEquals(2, resolveWidgetPickerColumns(screenWidthDp = 540, screenHeightDp = 360))
+        assertEquals(3, resolveWidgetPickerColumns(screenWidthDp = 800, screenHeightDp = 360))
+        assertEquals(3, resolveWidgetPickerColumns(screenWidthDp = 915, screenHeightDp = 411))
+        assertEquals(3, resolveWidgetPickerColumns(screenWidthDp = 1280, screenHeightDp = 800))
+    }
 }

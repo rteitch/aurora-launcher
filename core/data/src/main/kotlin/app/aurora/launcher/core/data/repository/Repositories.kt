@@ -48,7 +48,7 @@ interface AppCatalogRepository {
         installed: List<AppEntry>,
         isPrivateSpaceLocked: Boolean = false,
         profileEnvironment: ProfileEnvironmentState = ProfileEnvironmentState(isPrivateSpaceLocked = isPrivateSpaceLocked),
-    )
+    ): List<ComponentKey>
     suspend fun purgePrivateSpaceApps()
     suspend fun recordAppLaunch(key: ComponentKey, epochMs: Long = System.currentTimeMillis())
     suspend fun setAppHidden(key: ComponentKey, hidden: Boolean)
@@ -120,6 +120,7 @@ interface WorkspaceRepository {
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean = false,
     ): Boolean
+    suspend fun reorderPage(pageId: PageId, targetIndex: Int): Boolean = false
     suspend fun addAppToSpecificPage(
         component: ComponentKey,
         pageId: PageId,

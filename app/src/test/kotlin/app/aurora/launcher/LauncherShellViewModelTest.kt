@@ -19,6 +19,7 @@ import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
+import app.aurora.launcher.core.platform.ControlPanelGateway
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.InstalledCatalogSnapshot
@@ -33,6 +34,8 @@ import app.aurora.launcher.core.testing.FakeSettingsRepository
 import app.aurora.launcher.core.testing.FakeWorkspaceRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -44,6 +47,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -80,6 +84,15 @@ class LauncherShellViewModelTest {
     private val widgetHostManager = AppWidgetHostManager(null, testDispatchers)
     private val iconPackGateway = IconPackGateway(null, testDispatchers)
 
+    private var nextExpandNotificationShadeResult = true
+    private var expandNotificationShadeCalls = 0
+    private val controlPanelGateway = object : ControlPanelGateway(null) {
+        override fun expandNotificationShade(): Boolean {
+            expandNotificationShadeCalls++
+            return nextExpandNotificationShadeResult
+        }
+    }
+
     private var trimmedLevel: Int? = null
     private val deletedCustomIconPaths = mutableListOf<String>()
     private val evictedIconKeys = mutableListOf<ComponentKey>()
@@ -110,6 +123,8 @@ class LauncherShellViewModelTest {
         Dispatchers.setMain(testDispatcher)
         deletedCustomIconPaths.clear()
         evictedIconKeys.clear()
+        expandNotificationShadeCalls = 0
+        nextExpandNotificationShadeResult = true
         viewModel = LauncherShellViewModel(
             settingsRepository = settingsRepository,
             appCatalogRepository = appCatalogRepository,
@@ -123,6 +138,7 @@ class LauncherShellViewModelTest {
             widgetHostManager = widgetHostManager,
             iconLoader = iconLoader,
             iconPackGateway = iconPackGateway,
+            controlPanelGateway = controlPanelGateway,
         )
     }
 
@@ -254,6 +270,7 @@ class LauncherShellViewModelTest {
             widgetHostManager = widgetHostManager,
             iconLoader = iconLoader,
             iconPackGateway = iconPackGateway,
+            controlPanelGateway = controlPanelGateway,
         )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             vm.uiState.collect()
@@ -292,6 +309,7 @@ class LauncherShellViewModelTest {
             widgetHostManager = widgetHostManager,
             iconLoader = iconLoader,
             iconPackGateway = iconPackGateway,
+            controlPanelGateway = controlPanelGateway,
         )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             vm.uiState.collect()
@@ -513,5 +531,149 @@ class LauncherShellViewModelTest {
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.catalogByKey[key]?.isLocked == true)
         assertTrue(settingsRepository.currentSettings.biometricAppLockEnabled)
+    }
+
+    @Test
+    fun `expandNotificationShade invokes gateway and posts notice only when unavailable`() = runTest {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        nextExpandNotificationShadeResult = true
+        viewModel.expandNotificationShade("Notifications unavailable")
+        advanceUntilIdle()
+        assertEquals(1, expandNotificationShadeCalls)
+        assertNull(viewModel.uiState.value.snackbarMessage)
+
+        nextExpandNotificationShadeResult = false
+        viewModel.expandNotificationShade("Notifications unavailable")
+        advanceUntilIdle()
+        assertEquals(2, expandNotificationShadeCalls)
+        assertEquals("Notifications unavailable", viewModel.uiState.value.snackbarMessage)
+    }
+
+    @Test
+    fun `setCustomAppLabel persists trimmed custom labels and clears on blank or null`() = runTest {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val key = ComponentKey("app.aurora.notes", "MainActivity", 0L)
+        viewModel.setCustomAppLabel(key, "  My Notes  ")
+        advanceUntilIdle()
+        assertEquals("My Notes", settingsRepository.currentSettings.customAppLabels[key.asCompactKey()])
+        assertEquals("My Notes", viewModel.uiState.value.settings.effectiveAppLabel(key, "Notes"))
+
+        viewModel.setCustomAppLabel(key, "   ")
+        advanceUntilIdle()
+        assertFalse(settingsRepository.currentSettings.customAppLabels.containsKey(key.asCompactKey()))
+        assertEquals("Notes", viewModel.uiState.value.settings.effectiveAppLabel(key, "Notes"))
+
+        viewModel.setCustomAppLabel(key, "Scratchpad")
+        advanceUntilIdle()
+        assertEquals("Scratchpad", settingsRepository.currentSettings.customAppLabels[key.asCompactKey()])
+
+        viewModel.setCustomAppLabel(key, null)
+        advanceUntilIdle()
+        assertFalse(settingsRepository.currentSettings.customAppLabels.containsKey(key.asCompactKey()))
+    }
+
+    @Test
+    fun `autoAddNewAppsToHome places newly installed apps unless disabled or desktop locked`() = runTest {
+        val existingApp = AppEntry(
+            key = ComponentKey("app.aurora.existing", "MainActivity", 0L),
+            label = "Existing",
+            sortKey = "existing",
+            libraryGroup = LibraryGroup.UTILITIES,
+        )
+        val firstNewApp = AppEntry(
+            key = ComponentKey("app.aurora.newone", "MainActivity", 0L),
+            label = "New One",
+            sortKey = "new one",
+            libraryGroup = LibraryGroup.UTILITIES,
+        )
+        val secondNewApp = AppEntry(
+            key = ComponentKey("app.aurora.newtwo", "MainActivity", 0L),
+            label = "New Two",
+            sortKey = "new two",
+            libraryGroup = LibraryGroup.UTILITIES,
+        )
+        val thirdNewApp = AppEntry(
+            key = ComponentKey("app.aurora.newthree", "MainActivity", 0L),
+            label = "New Three",
+            sortKey = "new three",
+            libraryGroup = LibraryGroup.UTILITIES,
+        )
+
+        val invalidations = MutableSharedFlow<Set<String>>()
+        var installedApps = listOf(existingApp)
+        val dynamicGateway = object : LauncherAppsGateway() {
+            override val catalogInvalidations: Flow<Set<String>> = invalidations
+            override suspend fun queryInstalledCatalog(): InstalledCatalogSnapshot {
+                return InstalledCatalogSnapshot(apps = installedApps, isPrivateSpaceLocked = false)
+            }
+        }
+
+        val addedToHome = mutableListOf<Pair<ComponentKey, Boolean>>()
+        val delegateWorkspace = FakeWorkspaceRepository()
+        val spyWorkspace = object : WorkspaceRepository by delegateWorkspace {
+            override suspend fun addAppToHome(
+                component: ComponentKey,
+                gridSpec: GridSpec,
+                reservePage0TopRow: Boolean,
+            ): Boolean {
+                addedToHome.add(component to reservePage0TopRow)
+                return true
+            }
+        }
+
+        val localCatalog = FakeAppCatalogRepository()
+        val localSettings = FakeSettingsRepository()
+        val vm = LauncherShellViewModel(
+            settingsRepository = localSettings,
+            appCatalogRepository = localCatalog,
+            workspaceRepository = spyWorkspace,
+            launcherAppsGateway = dynamicGateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            launchAppUseCase = LaunchAppUseCase(localCatalog, localSettings, dynamicGateway),
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManager = widgetHostManager,
+            iconLoader = iconLoader,
+            iconPackGateway = iconPackGateway,
+            controlPanelGateway = controlPanelGateway,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // Cold initial sync must not auto-add as newly installed delta.
+        assertTrue(addedToHome.isEmpty())
+
+        // New app arrives with autoAddNewAppsToHome = true & desktopLocked = false -> auto-placed.
+        installedApps = listOf(existingApp, firstNewApp)
+        invalidations.emit(emptySet())
+        advanceUntilIdle()
+        assertEquals(listOf(firstNewApp.key to true), addedToHome)
+
+        // With autoAddNewAppsToHome = false -> skipped.
+        localSettings.updateSettings { it.copy(autoAddNewAppsToHome = false) }
+        advanceUntilIdle()
+        installedApps = listOf(existingApp, firstNewApp, secondNewApp)
+        invalidations.emit(emptySet())
+        advanceUntilIdle()
+        assertEquals(1, addedToHome.size)
+
+        // With autoAddNewAppsToHome = true & desktopLocked = true -> skipped.
+        localSettings.updateSettings { it.copy(autoAddNewAppsToHome = true, desktopLocked = true) }
+        advanceUntilIdle()
+        installedApps = listOf(existingApp, firstNewApp, secondNewApp, thirdNewApp)
+        invalidations.emit(emptySet())
+        advanceUntilIdle()
+        assertEquals(1, addedToHome.size)
     }
 }

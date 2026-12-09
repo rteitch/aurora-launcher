@@ -78,6 +78,14 @@ enum class SwipeUpAction {
 }
 
 @Serializable
+enum class SwipeDownAction {
+    SPOTLIGHT,
+    NOTIFICATION_SHADE,
+    CONTROL_PANEL,
+    NONE,
+}
+
+@Serializable
 enum class DoubleTapAction {
     NONE,
     LOCK_SCREEN,
@@ -146,7 +154,21 @@ data class LauncherSettings(
     val wallpaperParallaxEnabled: Boolean = true,
     val contextualRecommendationsEnabled: Boolean = true,
     val perAppSwipeUpActions: Map<String, PerAppSwipeAction> = emptyMap(),
+    val swipeDownAction: SwipeDownAction? = null,
+    val showDock: Boolean = true,
+    val showDockLabels: Boolean = false,
+    val hideStatusBarOnHome: Boolean = false,
+    val autoAddNewAppsToHome: Boolean = true,
+    val defaultHomePageId: Long? = null,
+    val customAppLabels: Map<String, String> = emptyMap(),
 ) {
+    fun effectiveSwipeDownAction(): SwipeDownAction =
+        swipeDownAction ?: if (swipeDownSpotlightEnabled) SwipeDownAction.SPOTLIGHT else SwipeDownAction.NONE
+
+    fun effectiveAppLabel(key: ComponentKey, fallbackLabel: String): String =
+        customAppLabels[key.asCompactKey()]?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackLabel
+
+    fun effectiveAppLabel(app: AppEntry): String = effectiveAppLabel(app.key, app.label)
     fun effectiveGridSpec(isTabletViewport: Boolean): GridSpec {
         val preset = if (isTabletViewport && adaptiveTabletGrid && gridPreset == GridPreset.GRID_4X6) {
             GridPreset.TABLET_6X5

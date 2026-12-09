@@ -22,6 +22,7 @@ import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.UsageSlotSignal
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WorkspaceItem
@@ -77,11 +78,23 @@ class FakeAppCatalogRepository(
         installed: List<AppEntry>,
         isPrivateSpaceLocked: Boolean,
         profileEnvironment: ProfileEnvironmentState,
-    ) {
+    ): List<ComponentKey> {
+        val priorKeys = state.value.map { it.key }.toSet()
+        val newlyAdded = if (priorKeys.isEmpty()) {
+            emptyList()
+        } else {
+            installed
+                .asSequence()
+                .filter { it.profileBadge != ProfileBadge.PRIVATE && it.key !in priorKeys }
+                .map { it.key }
+                .distinct()
+                .toList()
+        }
         state.value = installed
         val effectivePrivateLocked = isPrivateSpaceLocked || profileEnvironment.isPrivateSpaceLocked
         privateSpaceLockedFlow.value = effectivePrivateLocked
         profileEnvironmentFlow.value = profileEnvironment.copy(isPrivateSpaceLocked = effectivePrivateLocked)
+        return newlyAdded
     }
     override suspend fun purgePrivateSpaceApps() {
         state.update { list -> list.filter { it.profileBadge.name != "PRIVATE" } }
@@ -173,6 +186,8 @@ class FakeWorkspaceRepository(
     }
 
     var dropAndPackCallCount = 0
+    val addedAppsToHome: MutableList<ComponentKey> = mutableListOf()
+    private var nextSyntheticId: Long = 1_000L
 
     override suspend fun applyDrop(snapshot: WorkspaceSnapshot, resolution: DropResolution) {}
     override suspend fun applyDropAndPack(
@@ -191,7 +206,44 @@ class FakeWorkspaceRepository(
         component: ComponentKey,
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean,
-    ): Boolean = true
+    ): Boolean {
+        val snap = current.value
+        for (page in snap.pages.sortedBy { it.position }) {
+            val minRow = if (page.position == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
+            val free = GridOccupancyEngine.findFirstFreeSpan(
+                items = page.items,
+                columns = gridSpec.columns,
+                rows = gridSpec.rows,
+                spanX = 1,
+                spanY = 1,
+                minRow = minRow,
+            )
+            if (free != null) {
+                val newItem = WorkspaceItem.App(
+                    id = ItemId(nextSyntheticId++),
+                    placement = LeafPlacement.Desktop(page.id, free.first, free.second),
+                    component = component,
+                )
+                val updatedPages = snap.pages.map {
+                    if (it.id == page.id) it.copy(items = it.items + newItem) else it
+                }
+                current.value = snap.copy(pages = updatedPages)
+                addedAppsToHome.add(component)
+                return true
+            }
+        }
+        if (snap.pages.size >= GridOccupancyEngine.MAX_PAGES) return false
+        val newPageId = PageId(nextSyntheticId++)
+        val newApp = WorkspaceItem.App(
+            id = ItemId(nextSyntheticId++),
+            placement = LeafPlacement.Desktop(newPageId, 0, 0),
+            component = component,
+        )
+        val newPage = WorkspacePage(newPageId, snap.pages.size, listOf(newApp))
+        current.value = snap.copy(pages = snap.pages + newPage)
+        addedAppsToHome.add(component)
+        return true
+    }
     override suspend fun removeItemFromHome(itemId: ItemId): List<AppWidgetId> = emptyList()
     override suspend fun extractChildFromFolder(
         childItemId: ItemId,
@@ -360,6 +412,13 @@ class FakeWorkspaceRepository(
             if (!placed) return false
         }
         current.value = snap.copy(pages = remaining.mapIndexed { idx, p -> p.copy(position = idx) })
+        return true
+    }
+    override suspend fun reorderPage(pageId: PageId, targetIndex: Int): Boolean {
+        val before = current.value
+        val after = GridOccupancyEngine.reorderPage(before, pageId, targetIndex)
+        if (after == before) return false
+        current.value = after
         return true
     }
     override suspend fun addAppToSpecificPage(

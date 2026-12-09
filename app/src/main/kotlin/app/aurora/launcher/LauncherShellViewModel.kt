@@ -25,6 +25,7 @@ import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
+import app.aurora.launcher.core.platform.ControlPanelGateway
 import app.aurora.launcher.core.platform.HardwareEnvironmentSignals
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
@@ -86,6 +87,7 @@ class LauncherShellViewModel @Inject constructor(
     val widgetHostManager: AppWidgetHostManager,
     val iconLoader: IconCacheAndLoader,
     val iconPackGateway: IconPackGateway,
+    val controlPanelGateway: ControlPanelGateway,
 ) : ViewModel() {
 
     private val isTabletFlow = MutableStateFlow(false)
@@ -210,7 +212,7 @@ class LauncherShellViewModel @Inject constructor(
                 privateSpaceUserSerial = catalog.privateSpaceUserSerial,
                 isPrivateSpaceLocked = catalog.isPrivateSpaceLocked,
             )
-            appCatalogRepository.syncInstalledApps(
+            val newlyInstalled = appCatalogRepository.syncInstalledApps(
                 installed = catalog.apps,
                 isPrivateSpaceLocked = catalog.isPrivateSpaceLocked,
                 profileEnvironment = profileEnv,
@@ -247,6 +249,15 @@ class LauncherShellViewModel @Inject constructor(
                 uninstalledPackages = uninstalledPackages,
             )
             removedWidgetIds.forEach { widgetHostManager.deleteWidgetId(it.value) }
+            if (newlyInstalled.isNotEmpty() && settings.autoAddNewAppsToHome && !settings.desktopLocked) {
+                newlyInstalled.forEach { key ->
+                    workspaceRepository.addAppToHome(
+                        component = key,
+                        gridSpec = targetSpec,
+                        reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    )
+                }
+            }
         }
     }
 
@@ -319,6 +330,28 @@ class LauncherShellViewModel @Inject constructor(
 
     fun openControlPanel() {
         overlayFlow.value = ShellOverlay.ControlPanel
+    }
+
+    fun expandNotificationShade(unavailableNotice: String) {
+        if (!controlPanelGateway.expandNotificationShade() && unavailableNotice.isNotBlank()) {
+            snackbarFlow.value = unavailableNotice
+        }
+    }
+
+    fun setCustomAppLabel(key: ComponentKey, customLabel: String?) {
+        val compactKey = key.asCompactKey()
+        val trimmed = customLabel?.trim()?.take(40)?.takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            settingsRepository.updateSettings { cur ->
+                val updated = cur.customAppLabels.toMutableMap()
+                if (trimmed == null) {
+                    updated.remove(compactKey)
+                } else {
+                    updated[compactKey] = trimmed
+                }
+                cur.copy(customAppLabels = updated)
+            }
+        }
     }
 
     fun openWidgetPicker(preferredPageId: PageId?) {

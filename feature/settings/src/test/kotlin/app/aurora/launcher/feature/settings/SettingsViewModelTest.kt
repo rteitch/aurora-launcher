@@ -10,6 +10,7 @@ import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.SwipeDownAction
 import app.aurora.launcher.core.model.SwipeUpAction
 import app.aurora.launcher.core.model.ThemeMode
 import app.aurora.launcher.core.model.WallpaperStyle
@@ -385,6 +386,85 @@ class SettingsViewModelTest {
 
         assertFalse(viewModel.uiState.value.settings.wallpaperParallaxEnabled)
         assertFalse(viewModel.uiState.value.settings.contextualRecommendationsEnabled)
+    }
+
+    @Test
+    fun `lockedApps populates from catalog and unlockApp removes locked state`() = runTest(testDispatcher) {
+        val lockedApp = AppEntry(
+            key = ComponentKey("app.bank", "MainActivity", 0L),
+            label = "Nordic Bank",
+            sortKey = "nordic bank",
+            libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE,
+            isLocked = true,
+        )
+        val appCatalogRepo = FakeAppCatalogRepository(listOf(hiddenApp, lockedApp))
+        val viewModel = createViewModel(appCatalogRepo = appCatalogRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertEquals(listOf(lockedApp.key), viewModel.uiState.value.lockedApps.map { it.key })
+
+        viewModel.unlockApp(lockedApp.key)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.lockedApps.isEmpty())
+    }
+
+    @Test
+    fun `swipeDownAction showDock showDockLabels hideStatusBarOnHome and autoAddNewAppsToHome update cleanly`() = runTest(testDispatcher) {
+        val viewModel = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // Verify defaults
+        assertEquals(SwipeDownAction.SPOTLIGHT, viewModel.uiState.value.settings.effectiveSwipeDownAction())
+        assertTrue(viewModel.uiState.value.settings.showDock)
+        assertFalse(viewModel.uiState.value.settings.showDockLabels)
+        assertFalse(viewModel.uiState.value.settings.hideStatusBarOnHome)
+        assertTrue(viewModel.uiState.value.settings.autoAddNewAppsToHome)
+
+        viewModel.updateSettings {
+            it.copy(
+                swipeDownAction = SwipeDownAction.NOTIFICATION_SHADE,
+                swipeDownSpotlightEnabled = false,
+                showDock = false,
+                showDockLabels = true,
+                hideStatusBarOnHome = true,
+                autoAddNewAppsToHome = false,
+            )
+        }
+        advanceUntilIdle()
+
+        val updated = viewModel.uiState.value.settings
+        assertEquals(SwipeDownAction.NOTIFICATION_SHADE, updated.swipeDownAction)
+        assertEquals(SwipeDownAction.NOTIFICATION_SHADE, updated.effectiveSwipeDownAction())
+        assertFalse(updated.swipeDownSpotlightEnabled)
+        assertFalse(updated.showDock)
+        assertTrue(updated.showDockLabels)
+        assertTrue(updated.hideStatusBarOnHome)
+        assertFalse(updated.autoAddNewAppsToHome)
+
+        viewModel.updateSettings {
+            it.copy(
+                swipeDownAction = SwipeDownAction.CONTROL_PANEL,
+                swipeDownSpotlightEnabled = false,
+            )
+        }
+        advanceUntilIdle()
+        assertEquals(SwipeDownAction.CONTROL_PANEL, viewModel.uiState.value.settings.effectiveSwipeDownAction())
+
+        viewModel.updateSettings {
+            it.copy(
+                swipeDownAction = SwipeDownAction.NONE,
+                swipeDownSpotlightEnabled = false,
+            )
+        }
+        advanceUntilIdle()
+        assertEquals(SwipeDownAction.NONE, viewModel.uiState.value.settings.effectiveSwipeDownAction())
     }
 }
 

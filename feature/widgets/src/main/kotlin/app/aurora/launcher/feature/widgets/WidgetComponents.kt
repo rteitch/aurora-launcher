@@ -99,6 +99,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -193,6 +194,13 @@ internal data class WidgetResizeBounds(
     fun clampWidth(width: Int): Int = width.coerceIn(minW, maxW)
     fun clampHeight(height: Int): Int = height.coerceIn(minH, maxH)
     fun allowsPreset(width: Int, height: Int): Boolean = width in minW..maxW && height in minH..maxH
+}
+
+internal fun resolveWidgetPickerColumns(
+    screenWidthDp: Int,
+    screenHeightDp: Int,
+): Int {
+    return if (screenWidthDp > screenHeightDp && screenWidthDp >= 600) 3 else 2
 }
 
 internal fun computeWidgetResizeBounds(
@@ -319,6 +327,13 @@ fun WidgetPickerOverlay(
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
+    val configuration = LocalConfiguration.current
+    val pickerColumns = resolveWidgetPickerColumns(
+        screenWidthDp = configuration.screenWidthDp,
+        screenHeightDp = configuration.screenHeightDp,
+    )
+    val isCompactLandscape = configuration.screenWidthDp > configuration.screenHeightDp &&
+        configuration.screenHeightDp < 500
     val addedNotice = stringResource(R.string.home_grid_added_notice)
     val fullNotice = stringResource(R.string.home_grid_full_notice)
     val lockedNotice = stringResource(R.string.home_grid_locked_notice)
@@ -444,9 +459,9 @@ fun WidgetPickerOverlay(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 640.dp)
+                .widthIn(max = if (pickerColumns >= 3) 760.dp else 640.dp)
                 .fillMaxWidth()
-                .fillMaxHeight(0.92f)
+                .fillMaxHeight(if (isCompactLandscape) 0.96f else 0.92f)
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(palette.surface.copy(alpha = if (glassTier == GlassTier.TIER_C_SOLID) 0.98f else 0.94f))
                 .clickable(
@@ -454,7 +469,10 @@ fun WidgetPickerOverlay(
                     indication = null,
                     onClick = {},
                 )
-                .padding(horizontal = AuroraSpacing.lg, vertical = AuroraSpacing.md),
+                .padding(
+                    horizontal = AuroraSpacing.lg,
+                    vertical = if (isCompactLandscape) AuroraSpacing.xs else AuroraSpacing.md,
+                ),
             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
         ) {
             // Drag handle pill
@@ -633,7 +651,7 @@ fun WidgetPickerOverlay(
 
                 else -> {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
+                        columns = GridCells.Fixed(pickerColumns),
                         contentPadding = PaddingValues(bottom = AuroraSpacing.lg),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),

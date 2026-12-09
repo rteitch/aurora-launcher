@@ -758,6 +758,17 @@ class WorkspaceRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun reorderPage(pageId: PageId, targetIndex: Int): Boolean {
+        return database.withTransaction {
+            val current = loadCurrentSnapshot(activeGridSpec)
+            val updated = computeReorderedSnapshot(current, pageId, targetIndex)
+                ?: return@withTransaction false
+            saveSnapshotInternal(current, reason = "Before page reorder")
+            persistSnapshotInternal(updated)
+            true
+        }
+    }
+
     override suspend fun addAppToSpecificPage(
         component: ComponentKey,
         pageId: PageId,
@@ -1449,6 +1460,15 @@ class WorkspaceRepositoryImpl @Inject constructor(
     private fun nextItemId(): ItemId = ItemId(syntheticIdCounter.incrementAndGet())
 
     companion object {
+        internal fun computeReorderedSnapshot(
+            current: WorkspaceSnapshot,
+            pageId: PageId,
+            targetIndex: Int,
+        ): WorkspaceSnapshot? {
+            val updated = GridOccupancyEngine.reorderPage(current, pageId, targetIndex)
+            return if (updated == current) null else updated
+        }
+
         internal fun selectFolderChildrenForSort(
             allItems: List<WorkspaceItemEntity>,
             folderId: Long,

@@ -498,5 +498,95 @@ class HomeViewModelTest {
         assertNull(viewModel.uiState.value.quickActionsTarget)
         assertEquals(listOf(keyA to "Test App A"), gateway.sharedApps)
     }
+
+    @Test
+    fun `reorderPage updates page order pushes undo and respects desktopLocked`() = runTest(testDispatcher) {
+        val multiPageSnapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(PageId(1L), 0, emptyList()),
+                WorkspacePage(PageId(2L), 1, emptyList()),
+                WorkspacePage(PageId(3L), 2, emptyList()),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val workspaceRepo = FakeWorkspaceRepository(multiPageSnapshot)
+        val settingsRepo = FakeSettingsRepository()
+        val viewModel = createViewModel(workspaceRepo = workspaceRepo, settingsRepo = settingsRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.reorderPage(PageId(3L), 0)
+        advanceUntilIdle()
+
+        assertEquals(listOf(PageId(3L), PageId(1L), PageId(2L)), viewModel.uiState.value.workspace.pages.map { it.id })
+        assertTrue(viewModel.uiState.value.canUndo)
+
+        settingsRepo.updateSettings { it.copy(desktopLocked = true) }
+        advanceUntilIdle()
+
+        viewModel.reorderPage(PageId(2L), 0)
+        advanceUntilIdle()
+        assertEquals(listOf(PageId(3L), PageId(1L), PageId(2L)), viewModel.uiState.value.workspace.pages.map { it.id })
+    }
+
+    @Test
+    fun `setDefaultHomePage persists page id unhides target and clears on delete`() = runTest(testDispatcher) {
+        val multiPageSnapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(PageId(1L), 0, emptyList()),
+                WorkspacePage(PageId(2L), 1, emptyList()),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val workspaceRepo = FakeWorkspaceRepository(multiPageSnapshot)
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings { it.copy(hiddenPageIds = setOf(2L)) }
+        val viewModel = createViewModel(workspaceRepo = workspaceRepo, settingsRepo = settingsRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.setDefaultHomePage(PageId(2L))
+        advanceUntilIdle()
+
+        assertEquals(2L, settingsRepo.currentSettings.defaultHomePageId)
+        assertFalse(2L in settingsRepo.currentSettings.hiddenPageIds)
+
+        viewModel.deletePage(PageId(2L))
+        advanceUntilIdle()
+        assertNull(settingsRepo.currentSettings.defaultHomePageId)
+    }
+
+    @Test
+    fun `setCustomAppLabel stores updates and clears custom app labels`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository()
+        val viewModel = createViewModel(settingsRepo = settingsRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.setCustomAppLabel(keyA, "  Work Mail  ")
+        advanceUntilIdle()
+        assertEquals("Work Mail", settingsRepo.currentSettings.customAppLabels[keyA.asCompactKey()])
+        assertEquals("Work Mail", viewModel.uiState.value.settings.effectiveAppLabel(appA))
+
+        viewModel.setCustomAppLabel(keyA, "   ")
+        advanceUntilIdle()
+        assertFalse(settingsRepo.currentSettings.customAppLabels.containsKey(keyA.asCompactKey()))
+
+        viewModel.setCustomAppLabel(keyA, "Inbox")
+        advanceUntilIdle()
+        assertEquals("Inbox", settingsRepo.currentSettings.customAppLabels[keyA.asCompactKey()])
+
+        viewModel.setCustomAppLabel(keyA, null)
+        advanceUntilIdle()
+        assertFalse(settingsRepo.currentSettings.customAppLabels.containsKey(keyA.asCompactKey()))
+    }
 }
 

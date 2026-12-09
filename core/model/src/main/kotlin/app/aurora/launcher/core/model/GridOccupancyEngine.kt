@@ -807,6 +807,29 @@ object GridOccupancyEngine {
         )
     }
 
+    /**
+     * Moves [pageId] to [targetIndex] (clamped to `0..pages.lastIndex`) and reindexes each page's
+     * position sequentially from `0` to `lastIndex`. Returns [snapshot] unchanged if the page does
+     * not exist or is already at the clamped target index.
+     */
+    fun reorderPage(
+        snapshot: WorkspaceSnapshot,
+        pageId: PageId,
+        targetIndex: Int,
+    ): WorkspaceSnapshot {
+        if (snapshot.pages.size <= 1) return snapshot
+        val ordered = snapshot.pages.sortedBy { it.position }
+        val currentIndex = ordered.indexOfFirst { it.id == pageId }
+        if (currentIndex < 0) return snapshot
+        val clampedTarget = targetIndex.coerceIn(0, ordered.lastIndex)
+        if (currentIndex == clampedTarget) return snapshot
+        val reordered = ordered.toMutableList()
+        val moved = reordered.removeAt(currentIndex)
+        reordered.add(clampedTarget, moved)
+        val reindexed = reordered.mapIndexed { idx, page -> page.copy(position = idx) }
+        return snapshot.copy(pages = reindexed)
+    }
+
     private fun normalizeContainerItem(item: WorkspaceItem): WorkspaceItem? = when (item) {
         is WorkspaceItem.Folder -> when (item.children.size) {
             0 -> null

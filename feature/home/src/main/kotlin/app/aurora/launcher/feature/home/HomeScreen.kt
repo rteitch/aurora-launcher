@@ -82,6 +82,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
@@ -91,6 +93,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PushPin
@@ -177,6 +180,7 @@ import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.GlassSurface
 import app.aurora.launcher.core.designsystem.IconOverridePickerDialog
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
+import app.aurora.launcher.core.designsystem.RenameAppDialog
 import app.aurora.launcher.core.data.usecase.LaunchTarget
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.SquircleShape
@@ -194,10 +198,12 @@ import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.HomeUiMode
 import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
+import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.PerAppSwipeAction
+import app.aurora.launcher.core.model.SwipeDownAction
 import app.aurora.launcher.core.model.SwipeUpAction
 import app.aurora.launcher.core.model.ViewportClassifier
 import app.aurora.launcher.core.model.WallpaperStyle
@@ -226,6 +232,7 @@ fun HomeScreen(
     onOpenFolder: (ItemId) -> Unit,
     onOpenSpotlight: (String) -> Unit = {},
     onOpenControlPanel: () -> Unit,
+    onExpandNotificationShade: () -> Unit = {},
     onOpenWidgetPicker: (app.aurora.launcher.core.model.PageId?) -> Unit,
     onOpenSettings: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -314,15 +321,28 @@ fun HomeScreen(
         }
     }
     val showAppLibrary = state.settings.showAppLibraryPage
+    val defaultHomePageIndex = remember(workspacePages, state.settings.defaultHomePageId) {
+        workspacePages.indexOfFirst { it.id.value == state.settings.defaultHomePageId }
+            .takeIf { it >= 0 } ?: 0
+    }
     val totalPagerPages = workspacePages.size + if (showAppLibrary) 1 else 0
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { totalPagerPages.coerceAtLeast(1) })
-    var savedPageIndex by rememberSaveable { mutableIntStateOf(0) }
-    var hasRestoredPage by rememberSaveable { mutableStateOf(false) }
+    var savedPageIndex by rememberSaveable { mutableIntStateOf(-1) }
+    var hasInitializedPage by remember { mutableStateOf(false) }
 
-    LaunchedEffect(workspacePages.size) {
-        if (!hasRestoredPage && workspacePages.size > 1 && savedPageIndex > 0 && savedPageIndex < totalPagerPages) {
-            hasRestoredPage = true
-            pagerState.scrollToPage(savedPageIndex)
+    LaunchedEffect(state.isLoading, workspacePages.size, defaultHomePageIndex) {
+        if (!state.isLoading && !hasInitializedPage && workspacePages.isNotEmpty()) {
+            val target = when {
+                savedPageIndex in 0 until totalPagerPages -> savedPageIndex
+                state.settings.defaultHomePageId != null ->
+                    defaultHomePageIndex.coerceIn(0, (totalPagerPages - 1).coerceAtLeast(0))
+                else -> 0
+            }
+            hasInitializedPage = true
+            savedPageIndex = target
+            if (pagerState.currentPage != target) {
+                pagerState.scrollToPage(target)
+            }
         }
     }
 
@@ -343,20 +363,23 @@ fun HomeScreen(
                 viewModel.exitEditMode()
             }
         }
-    } else if (pagerState.currentPage > 0) {
+    } else if (pagerState.currentPage != defaultHomePageIndex) {
         BackHandler {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
             scope.launch {
-                pagerState.animateScrollToPage(0, animationSpec = tween(320, easing = FastOutSlowInEasing))
+                pagerState.animateScrollToPage(
+                    defaultHomePageIndex,
+                    animationSpec = tween(320, easing = FastOutSlowInEasing),
+                )
             }
         }
     }
 
-    LaunchedEffect(pagerState.currentPage) {
+    LaunchedEffect(pagerState.currentPage, state.isLoading, hasInitializedPage) {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
-        if (workspacePages.isNotEmpty() && pagerState.currentPage in 0 until totalPagerPages) {
+        if (!state.isLoading && hasInitializedPage && workspacePages.isNotEmpty() && pagerState.currentPage in 0 until totalPagerPages) {
             savedPageIndex = pagerState.currentPage
         }
     }
@@ -372,11 +395,14 @@ fun HomeScreen(
         if (homeButtonSignal > 0) {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
-            savedPageIndex = 0
+            savedPageIndex = defaultHomePageIndex
             if (isEditMode) {
                 viewModel.exitEditMode()
-            } else if (pagerState.currentPage != 0) {
-                pagerState.animateScrollToPage(0, animationSpec = tween(320, easing = FastOutSlowInEasing))
+            } else if (pagerState.currentPage != defaultHomePageIndex) {
+                pagerState.animateScrollToPage(
+                    defaultHomePageIndex,
+                    animationSpec = tween(320, easing = FastOutSlowInEasing),
+                )
             }
         }
     }
@@ -385,11 +411,15 @@ fun HomeScreen(
     var uninstallConfirmTarget by remember { mutableStateOf<Pair<ComponentKey, String>?>(null) }
     var iconOverrideTarget by remember { mutableStateOf<Pair<ComponentKey, String>?>(null) }
     var swipeGestureTarget by remember { mutableStateOf<Pair<ComponentKey, String>?>(null) }
+    var renameAppTarget by remember { mutableStateOf<Pair<ComponentKey, String>?>(null) }
 
     val effectiveIconOverrides = state.iconOverrides.ifEmpty { iconOverrides }
     val iconUpdatedNotice = stringResource(R.string.icon_override_updated_notice)
     val iconResetNotice = stringResource(R.string.icon_override_reset_notice)
     val gestureSavedNotice = stringResource(R.string.app_gesture_updated_notice)
+    val renameUpdatedNotice = stringResource(R.string.rename_app_updated_notice)
+    val renameResetNotice = stringResource(R.string.rename_app_reset_notice)
+    val mainPageUpdatedNotice = stringResource(R.string.pages_main_updated_notice)
 
     val iconPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -537,6 +567,17 @@ fun HomeScreen(
         }
     }
 
+    val latestOnExpandNotificationShade = rememberUpdatedState(onExpandNotificationShade)
+    val effectiveSwipeDown = state.settings.effectiveSwipeDownAction()
+    val showDock = state.settings.showDock
+
+    LaunchedEffect(showDock) {
+        if (!showDock) {
+            dockBoundsInWindow = null
+            dockItemBounds.clear()
+        }
+    }
+
     val safeAreaInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val layoutDirection = LocalLayoutDirection.current
 
@@ -562,8 +603,8 @@ fun HomeScreen(
                             viewModel.exitEditMode()
                             return@onPreviewKeyEvent true
                         }
-                        if (pagerState.currentPage != 0) {
-                            scope.launch { pagerState.animateScrollToPage(0) }
+                        if (pagerState.currentPage != defaultHomePageIndex) {
+                            scope.launch { pagerState.animateScrollToPage(defaultHomePageIndex) }
                             return@onPreviewKeyEvent true
                         }
                     }
@@ -581,7 +622,7 @@ fun HomeScreen(
             .pointerInput(
                 onAppLibraryPage,
                 isEditMode,
-                state.settings.swipeDownSpotlightEnabled,
+                effectiveSwipeDown,
                 state.settings.topRightControlPanelEnabled,
                 state.settings.swipeUpAction,
                 showAppLibrary,
@@ -631,8 +672,13 @@ fun HomeScreen(
                                 val isTopRightZone = startX > size.width * 0.68f && startY < size.height * 0.36f
                                 if (isTopRightZone && state.settings.topRightControlPanelEnabled) {
                                     onOpenControlPanel()
-                                } else if (state.settings.swipeDownSpotlightEnabled) {
-                                    launchSpotlight()
+                                } else {
+                                    when (effectiveSwipeDown) {
+                                        SwipeDownAction.SPOTLIGHT -> launchSpotlight()
+                                        SwipeDownAction.NOTIFICATION_SHADE -> latestOnExpandNotificationShade.value()
+                                        SwipeDownAction.CONTROL_PANEL -> onOpenControlPanel()
+                                        SwipeDownAction.NONE -> Unit
+                                    }
                                 }
                                 break
                             } else if (totalDy < -32.dp.toPx()) {
@@ -689,6 +735,7 @@ fun HomeScreen(
             )
         }
         val dockIconDp = dockMetrics.iconSizeDp.dp
+        val showDockLabels = state.settings.showDockLabels && dockMetrics.placement != DockPlacement.END
 
         val latestWorkspace = rememberUpdatedState(state.workspace)
         val latestWorkspacePages = rememberUpdatedState(workspacePages)
@@ -716,12 +763,14 @@ fun HomeScreen(
                     var hitBounds: Rect? = null
                     var hitOriginPageIdx = currentPageIdx
 
-                    for ((_, pair) in dockItemBounds) {
-                        if (pair.second.contains(downWindowPos)) {
-                            hitItem = pair.first
-                            hitBounds = pair.second
-                            hitOriginPageIdx = -1
-                            break
+                    if (latestSettings.value.showDock) {
+                        for ((_, pair) in dockItemBounds) {
+                            if (pair.second.contains(downWindowPos)) {
+                                hitItem = pair.first
+                                hitBounds = pair.second
+                                hitOriginPageIdx = -1
+                                break
+                            }
                         }
                     }
                     if (hitItem == null && currentPage != null) {
@@ -828,7 +877,7 @@ fun HomeScreen(
                                     edgeScrollJob?.cancel()
                                 }
 
-                                val dRect = dockBoundsInWindow
+                                val dRect = if (latestSettings.value.showDock) dockBoundsInWindow else null
                                 val gRect = gridBoundsInWindow
                                 var candidateOcc: ItemId? = null
                                 if (dRect != null && dRect.contains(draggedWindowPos)) {
@@ -889,7 +938,7 @@ fun HomeScreen(
                             }
                         } else if (dragStarted && dragged != null) {
                             edgeScrollJob?.cancel()
-                            val dRect = dockBoundsInWindow
+                            val dRect = if (latestSettings.value.showDock) dockBoundsInWindow else null
                             val gRect = gridBoundsInWindow
                             val hoverId = hoveredItemId
                             val grabOffset = dragGrabOffset
@@ -1005,6 +1054,20 @@ fun HomeScreen(
                 appLibrarySlot()
             } else {
                 val page = workspacePages.getOrNull(pageIndex)
+                val workspaceEndReserve = if (dockMetrics.placement == DockPlacement.END) {
+                    if (showDock) dockMetrics.workspaceReserveEndDp.dp else AuroraSpacing.md
+                } else {
+                    AuroraSpacing.workspaceHorizontalMargin
+                }
+                val workspaceBottomReserve = when {
+                    !showDock -> when {
+                        totalPagerPages > 1 || isEditMode -> if (isLandscapeCompactHeight) 48.dp else 52.dp
+                        isLandscapeCompactHeight -> AuroraSpacing.xs
+                        else -> AuroraSpacing.md
+                    }
+                    dockMetrics.placement == DockPlacement.END -> dockMetrics.workspaceReserveBottomDp.dp
+                    else -> (dockMetrics.workspaceReserveBottomDp + if (showDockLabels) 18f else 0f).dp
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1047,13 +1110,9 @@ fun HomeScreen(
                         )
                         .padding(
                             start = if (isLandscapeCompactHeight) AuroraSpacing.md else AuroraSpacing.workspaceHorizontalMargin,
-                            end = if (dockMetrics.placement == DockPlacement.END) {
-                                dockMetrics.workspaceReserveEndDp.dp
-                            } else {
-                                AuroraSpacing.workspaceHorizontalMargin
-                            },
+                            end = workspaceEndReserve,
                             top = if (isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm,
-                            bottom = dockMetrics.workspaceReserveBottomDp.dp,
+                            bottom = workspaceBottomReserve,
                         ),
                 ) {
                     if (!isDefaultHome && pageIndex == 0 && !isEditMode) {
@@ -1095,7 +1154,7 @@ fun HomeScreen(
                     }
 
                     if (page != null) {
-                        if (page.items.isEmpty() && state.workspace.dockItems.isEmpty() && !isEditMode) {
+                        if (page.items.isEmpty() && (!showDock || state.workspace.dockItems.isEmpty()) && !isEditMode) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier.fillMaxSize(),
@@ -1340,7 +1399,8 @@ fun HomeScreen(
                                         when (item) {
                                             is WorkspaceItem.App -> {
                                                 val entry = state.catalogByKey[item.component]
-                                                val label = entry?.label ?: item.component.packageName.substringAfterLast('.')
+                                                val fallbackLabel = entry?.label ?: item.component.packageName.substringAfterLast('.')
+                                                val label = state.settings.effectiveAppLabel(item.component, fallbackLabel)
                                                 val bmp = rememberAppIcon(
                                                     iconLoader = viewModel.iconLoader,
                                                     key = item.component,
@@ -1640,7 +1700,8 @@ fun HomeScreen(
                         when (dockItem) {
                             is WorkspaceItem.App -> {
                                 val entry = state.catalogByKey[dockItem.component]
-                                val label = entry?.label ?: dockItem.component.packageName
+                                val fallbackLabel = entry?.label ?: dockItem.component.packageName
+                                val label = state.settings.effectiveAppLabel(dockItem.component, fallbackLabel)
                                 val bmp = rememberAppIcon(
                                     iconLoader = viewModel.iconLoader,
                                     key = dockItem.component,
@@ -1669,7 +1730,7 @@ fun HomeScreen(
                                     label = label,
                                     iconBitmap = bmp,
                                     iconSize = dockIconDp,
-                                    showLabel = false,
+                                    showLabel = showDockLabels,
                                     iconShape = state.settings.iconShape,
                                     monochromeEnabled = state.settings.monochromeIcons,
                                     isSuspendedOrPaused = entry == null || entry.isSuspended || entry.isQuietModePaused,
@@ -1681,7 +1742,7 @@ fun HomeScreen(
                                         0
                                     },
                                     profileBadge = entry?.profileBadge ?: app.aurora.launcher.core.model.ProfileBadge.PERSONAL,
-                                    useWallpaperScrimForLabel = false,
+                                    useWallpaperScrimForLabel = showDockLabels,
                                     modifier = dockAppSwipeModifier,
                                     accessibilityActions = listOf(
                                         CustomAccessibilityAction(a11yMoveDialog) {
@@ -1735,11 +1796,11 @@ fun HomeScreen(
                                     label = dockItem.label,
                                     iconBitmap = shortcutBmp,
                                     iconSize = dockIconDp,
-                                    showLabel = false,
+                                    showLabel = showDockLabels,
                                     iconShape = state.settings.iconShape,
                                     monochromeEnabled = state.settings.monochromeIcons,
                                     isEditMode = isEditMode,
-                                    useWallpaperScrimForLabel = false,
+                                    useWallpaperScrimForLabel = showDockLabels,
                                     accessibilityActions = listOf(
                                         CustomAccessibilityAction(a11yMoveDialog) {
                                             if (state.settings.desktopLocked) {
@@ -1784,9 +1845,9 @@ fun HomeScreen(
                                 folderTileSlot(
                                     dockItem,
                                     dockIconDp,
-                                    false,
+                                    showDockLabels,
                                     isEditMode,
-                                    false,
+                                    showDockLabels,
                                     listOf(
                                         CustomAccessibilityAction(a11yMoveDialog) {
                                             if (state.settings.desktopLocked) {
@@ -1828,7 +1889,7 @@ fun HomeScreen(
                         .windowInsetsPadding(safeAreaInsets)
                         .padding(
                             start = AuroraSpacing.md,
-                            end = dockMetrics.workspaceReserveEndDp.dp,
+                            end = if (showDock) dockMetrics.workspaceReserveEndDp.dp else AuroraSpacing.md,
                             bottom = 4.dp,
                         ),
                 ) {
@@ -1842,43 +1903,45 @@ fun HomeScreen(
                     )
                 }
 
-                // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10.
-                GlassSurface(
-                    tier = glassTier,
-                    cornerRadius = AuroraRadii.dock,
-                    blurRadiusDp = dockBlurRadiusDp,
-                    backdropContent = dockBackdropContent,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .windowInsetsPadding(safeAreaInsets)
-                        .padding(
-                            end = AuroraSpacing.sm,
-                            top = AuroraSpacing.xs,
-                            bottom = AuroraSpacing.xs,
-                        )
-                        .fillMaxHeight()
-                        .onGloballyPositioned { coords ->
-                            val b = coords.boundsInWindow()
-                            dockBoundsInWindow = b
-                            dockOriginInRoot = Offset(
-                                x = b.left - homeRootOriginInWindow.x,
-                                y = b.top - homeRootOriginInWindow.y,
-                            )
-                        }
-                        .then(dockSwipeUpModifier),
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.SpaceEvenly,
+                if (showDock) {
+                    // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10.
+                    GlassSurface(
+                        tier = glassTier,
+                        cornerRadius = AuroraRadii.dock,
+                        blurRadiusDp = dockBlurRadiusDp,
+                        backdropContent = dockBackdropContent,
                         modifier = Modifier
-                            .fillMaxHeight()
+                            .align(Alignment.CenterEnd)
+                            .windowInsetsPadding(safeAreaInsets)
                             .padding(
-                                horizontal = dockMetrics.containerPaddingHorizontalDp.dp,
-                                vertical = dockMetrics.containerPaddingVerticalDp.dp,
-                            ),
+                                end = AuroraSpacing.sm,
+                                top = AuroraSpacing.xs,
+                                bottom = AuroraSpacing.xs,
+                            )
+                            .fillMaxHeight()
+                            .onGloballyPositioned { coords ->
+                                val b = coords.boundsInWindow()
+                                dockBoundsInWindow = b
+                                dockOriginInRoot = Offset(
+                                    x = b.left - homeRootOriginInWindow.x,
+                                    y = b.top - homeRootOriginInWindow.y,
+                                )
+                            }
+                            .then(dockSwipeUpModifier),
                     ) {
-                        for (slotIdx in 0 until slots) {
-                            renderDockSlot(slotIdx, Modifier.weight(1f))
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.SpaceEvenly,
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(
+                                    horizontal = dockMetrics.containerPaddingHorizontalDp.dp,
+                                    vertical = dockMetrics.containerPaddingVerticalDp.dp,
+                                ),
+                        ) {
+                            for (slotIdx in 0 until slots) {
+                                renderDockSlot(slotIdx, Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -1901,37 +1964,39 @@ fun HomeScreen(
                         onOpenPageManager = { showPageManagement = true },
                     )
 
-                    // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10.
-                    GlassSurface(
-                        tier = glassTier,
-                        cornerRadius = AuroraRadii.dock,
-                        blurRadiusDp = dockBlurRadiusDp,
-                        backdropContent = dockBackdropContent,
-                        modifier = Modifier
-                            .then(
-                                if (isTabletViewport) Modifier.widthIn(max = 520.dp) else Modifier.fillMaxWidth(),
-                            )
-                            .onGloballyPositioned { coords ->
-                                val b = coords.boundsInWindow()
-                                dockBoundsInWindow = b
-                                dockOriginInRoot = Offset(
-                                    x = b.left - homeRootOriginInWindow.x,
-                                    y = b.top - homeRootOriginInWindow.y,
-                                )
-                            },
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceEvenly,
+                    if (showDock) {
+                        // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10.
+                        GlassSurface(
+                            tier = glassTier,
+                            cornerRadius = AuroraRadii.dock,
+                            blurRadiusDp = dockBlurRadiusDp,
+                            backdropContent = dockBackdropContent,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(
-                                    horizontal = dockMetrics.containerPaddingHorizontalDp.dp,
-                                    vertical = dockMetrics.containerPaddingVerticalDp.dp,
-                                ),
+                                .then(
+                                    if (isTabletViewport) Modifier.widthIn(max = 520.dp) else Modifier.fillMaxWidth(),
+                                )
+                                .onGloballyPositioned { coords ->
+                                    val b = coords.boundsInWindow()
+                                    dockBoundsInWindow = b
+                                    dockOriginInRoot = Offset(
+                                        x = b.left - homeRootOriginInWindow.x,
+                                        y = b.top - homeRootOriginInWindow.y,
+                                    )
+                                },
                         ) {
-                            for (slotIdx in 0 until slots) {
-                                renderDockSlot(slotIdx, Modifier.weight(1f))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = dockMetrics.containerPaddingHorizontalDp.dp,
+                                        vertical = dockMetrics.containerPaddingVerticalDp.dp,
+                                    ),
+                            ) {
+                                for (slotIdx in 0 until slots) {
+                                    renderDockSlot(slotIdx, Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -2033,8 +2098,11 @@ fun HomeScreen(
                         }
                     }
                     else -> {
+                        val ghostAppLabel = activeDrag.sourceComponent?.let { comp ->
+                            state.settings.effectiveAppLabel(comp, draggedAppEntry?.label ?: comp.packageName)
+                        }.orEmpty()
                         AppIconTile(
-                            label = draggedAppEntry?.label.orEmpty(),
+                            label = ghostAppLabel,
                             iconBitmap = ghostBmp,
                             iconSize = dockIconDp,
                             showLabel = false,
@@ -2075,9 +2143,14 @@ fun HomeScreen(
     // Long-press Quick Actions Menu (UC-06, UC-16) - Spatially Anchored Floating Menu
     val qaTarget = state.quickActionsTarget
     if (qaTarget != null) {
-        val label = qaTarget.appEntry?.label
+        val originalLabel = qaTarget.appEntry?.label
             ?: (qaTarget.item as? WorkspaceItem.PinnedShortcut)?.label
+            ?: (qaTarget.item as? WorkspaceItem.App)?.component?.packageName?.substringAfterLast('.')
             ?: stringResource(R.string.aurora_app_name)
+        val label = when (val qaItem = qaTarget.item) {
+            is WorkspaceItem.App -> state.settings.effectiveAppLabel(qaItem.component, originalLabel)
+            else -> originalLabel
+        }
         val effectiveWindowHeightPx = if (rootWindowHeightPx > 0f) {
             rootWindowHeightPx
         } else {
@@ -2277,6 +2350,7 @@ fun HomeScreen(
                             val activeGestureSummary = resolvePerAppSwipeSummary(
                                 action = activeGesture,
                                 catalogByKey = state.catalogByKey,
+                                settings = state.settings,
                             )
                             QuickMenuActionRow(stringResource(R.string.quick_action_share_app)) {
                                 val shareMsg = resources.getString(
@@ -2285,6 +2359,10 @@ fun HomeScreen(
                                     comp.packageName,
                                 )
                                 viewModel.shareApp(comp, label, shareMsg)
+                            }
+                            QuickMenuActionRow(stringResource(R.string.quick_action_rename_app)) {
+                                viewModel.dismissQuickActions()
+                                renameAppTarget = comp to originalLabel
                             }
                             QuickMenuActionRow(stringResource(R.string.quick_action_change_icon)) {
                                 viewModel.dismissQuickActions()
@@ -2381,7 +2459,10 @@ fun HomeScreen(
     val movingItem = moveDialogTarget
     if (movingItem != null) {
         val titleName = when (movingItem) {
-            is WorkspaceItem.App -> state.catalogByKey[movingItem.component]?.label ?: movingItem.component.packageName
+            is WorkspaceItem.App -> state.settings.effectiveAppLabel(
+                movingItem.component,
+                state.catalogByKey[movingItem.component]?.label ?: movingItem.component.packageName,
+            )
             is WorkspaceItem.Folder -> movingItem.title.ifBlank { defaultFolderTitle }
             is WorkspaceItem.PinnedShortcut -> movingItem.label
             is WorkspaceItem.Widget -> movingItem.label
@@ -2465,7 +2546,7 @@ fun HomeScreen(
                         }
                     }
 
-                    if (movingItem !is WorkspaceItem.Widget && movingItem !is WorkspaceItem.WidgetStack) {
+                    if (showDock && movingItem !is WorkspaceItem.Widget && movingItem !is WorkspaceItem.WidgetStack) {
                         Button(
                             onClick = {
                                 viewModel.moveItemToExplicitDestination(
@@ -2542,15 +2623,16 @@ fun HomeScreen(
     if (gestureTarget != null) {
         val (targetKey, targetLabel) = gestureTarget
         val existingAction = state.settings.perAppSwipeUpActions[targetKey.asCompactKey()]
-        val selectableApps = remember(state.catalogByKey) {
+        val selectableApps = remember(state.catalogByKey, state.settings.customAppLabels) {
             state.catalogByKey.values
                 .filter { !it.isHidden }
-                .sortedBy { it.sortKey }
+                .sortedBy { state.settings.effectiveAppLabel(it).lowercase() }
         }
         PerAppSwipeGestureDialog(
             appLabel = targetLabel,
             currentAction = existingAction,
             availableApps = selectableApps,
+            settings = state.settings,
             onDismiss = { swipeGestureTarget = null },
             onSelectAction = { chosen ->
                 viewModel.setPerAppSwipeAction(targetKey, chosen)
@@ -2560,7 +2642,37 @@ fun HomeScreen(
         )
     }
 
+    // Rename App dialog
+    val renameTarget = renameAppTarget
+    if (renameTarget != null) {
+        val (targetKey, originalAppLabel) = renameTarget
+        val currentCustom = state.settings.customAppLabels[targetKey.asCompactKey()]
+        RenameAppDialog(
+            originalLabel = originalAppLabel,
+            currentCustomLabel = currentCustom,
+            onDismiss = { renameAppTarget = null },
+            onSave = { newLabel ->
+                val trimmed = newLabel.trim()
+                if (trimmed.isEmpty() || trimmed == originalAppLabel) {
+                    viewModel.setCustomAppLabel(targetKey, null)
+                    onShowMessage(renameResetNotice)
+                } else {
+                    viewModel.setCustomAppLabel(targetKey, trimmed)
+                    onShowMessage(renameUpdatedNotice)
+                }
+                renameAppTarget = null
+            },
+            onReset = {
+                viewModel.setCustomAppLabel(targetKey, null)
+                onShowMessage(renameResetNotice)
+                renameAppTarget = null
+            },
+        )
+    }
+
     val currentVisiblePageId = workspacePages.getOrNull(pagerState.currentPage)?.id
+    val effectiveMainPageId = workspacePages.getOrNull(defaultHomePageIndex)?.id
+        ?: state.workspace.pages.firstOrNull()?.id
     AnimatedVisibility(
         visible = showPageManagement,
         enter = fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.86f, animationSpec = tween(240, easing = FastOutSlowInEasing)),
@@ -2570,8 +2682,14 @@ fun HomeScreen(
             pages = state.workspace.pages,
             hiddenPageIds = state.settings.hiddenPageIds,
             currentPageId = currentVisiblePageId,
+            defaultHomePageId = effectiveMainPageId,
             gridSpec = state.workspace.gridSpec,
             onToggleVisibility = viewModel::togglePageVisibility,
+            onReorderPage = viewModel::reorderPage,
+            onSetDefaultHomePage = { pageId ->
+                viewModel.setDefaultHomePage(pageId)
+                onShowMessage(mainPageUpdatedNotice)
+            },
             onAddPage = {
                 viewModel.addNewPage(
                     onCreatedPageId = { createdId -> pendingScrollPageId = createdId },
@@ -3010,6 +3128,7 @@ private fun Modifier.perAppSwipeUpGesture(
 private fun resolvePerAppSwipeSummary(
     action: PerAppSwipeAction?,
     catalogByKey: Map<ComponentKey, AppEntry>,
+    settings: LauncherSettings,
 ): String? {
     if (action == null || action.type == AppSwipeActionType.NONE) return null
     return when (action.type) {
@@ -3018,8 +3137,10 @@ private fun resolvePerAppSwipeSummary(
         AppSwipeActionType.OPEN_SPOTLIGHT -> stringResource(R.string.app_gesture_open_spotlight)
         AppSwipeActionType.LAUNCH_APP -> {
             val targetKey = action.targetComponentKey()
-            targetKey?.let { catalogByKey[it]?.label ?: it.packageName }
-                ?: stringResource(R.string.app_gesture_launch_app)
+            targetKey?.let {
+                val fallback = catalogByKey[it]?.label ?: it.packageName
+                settings.effectiveAppLabel(it, fallback)
+            } ?: stringResource(R.string.app_gesture_launch_app)
         }
     }
 }
@@ -3029,6 +3150,7 @@ private fun PerAppSwipeGestureDialog(
     appLabel: String,
     currentAction: PerAppSwipeAction?,
     availableApps: List<AppEntry>,
+    settings: LauncherSettings,
     onDismiss: () -> Unit,
     onSelectAction: (PerAppSwipeAction?) -> Unit,
 ) {
@@ -3163,12 +3285,13 @@ private fun PerAppSwipeGestureDialog(
                             .auroraFocusRing(inputShape),
                     )
                     val trimmed = appSearchQuery.trim()
-                    val filteredApps = remember(availableApps, trimmed) {
+                    val filteredApps = remember(availableApps, trimmed, settings.customAppLabels) {
                         if (trimmed.isEmpty()) {
                             availableApps
                         } else {
                             availableApps.filter {
-                                it.label.contains(trimmed, ignoreCase = true) ||
+                                settings.effectiveAppLabel(it).contains(trimmed, ignoreCase = true) ||
+                                    it.label.contains(trimmed, ignoreCase = true) ||
                                     it.key.packageName.contains(trimmed, ignoreCase = true)
                             }
                         }
@@ -3214,7 +3337,7 @@ private fun PerAppSwipeGestureDialog(
                                         .padding(horizontal = AuroraSpacing.sm, vertical = 6.dp),
                                 ) {
                                     Text(
-                                        text = app.label,
+                                        text = settings.effectiveAppLabel(app),
                                         style = AuroraTypography.bodyMedium,
                                         color = palette.onSurface,
                                         fontWeight = if (isChosenTarget) FontWeight.SemiBold else FontWeight.Normal,
@@ -3498,8 +3621,11 @@ private fun PageManagementOverlay(
     pages: List<WorkspacePage>,
     hiddenPageIds: Set<Long>,
     currentPageId: PageId?,
+    defaultHomePageId: PageId?,
     gridSpec: GridSpec,
     onToggleVisibility: (PageId) -> Unit,
+    onReorderPage: (PageId, Int) -> Unit,
+    onSetDefaultHomePage: (PageId) -> Unit,
     onAddPage: () -> Unit,
     onDeletePage: (PageId) -> Unit,
     onDismiss: () -> Unit,
@@ -3602,6 +3728,7 @@ private fun PageManagementOverlay(
                 itemsIndexed(pages, key = { _, page -> page.id.value }) { idx, page ->
                     val isHidden = page.id.value in hiddenPageIds
                     val isCurrent = page.id == currentPageId
+                    val isMainPage = page.id == defaultHomePageId
                     val itemCount = page.items.size
                     val occupiedCells = remember(page.items, gridSpec) {
                         val set = HashSet<Pair<Int, Int>>()
@@ -3691,6 +3818,34 @@ private fun PageManagementOverlay(
                                 }
                             }
 
+                            if (isMainPage) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(8.dp)
+                                        .zIndex(15f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(darkPalette.accent)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Home,
+                                        contentDescription = null,
+                                        tint = darkPalette.onAccent,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.pages_main_badge),
+                                        style = AuroraTypography.labelSmall,
+                                        color = darkPalette.onAccent,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+
                             if (pages.size > 1) {
                                 val deleteCd = stringResource(R.string.pages_manager_delete)
                                 Box(
@@ -3754,6 +3909,108 @@ private fun PageManagementOverlay(
                                 color = darkPalette.onSurface,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                        }
+
+                        if (pages.size > 1) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                val canMoveLeft = idx > 0
+                                val canMoveRight = idx < pages.lastIndex
+                                IconButton(
+                                    onClick = { onReorderPage(page.id, idx - 1) },
+                                    enabled = canMoveLeft,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (canMoveLeft) darkPalette.surfaceVariant else darkPalette.surfaceVariant.copy(alpha = 0.35f),
+                                        )
+                                        .auroraFocusRing(CircleShape),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                        contentDescription = stringResource(R.string.pages_move_left_cd),
+                                        tint = if (canMoveLeft) darkPalette.onSurface else darkPalette.onSurfaceSecondary.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onReorderPage(page.id, idx + 1) },
+                                    enabled = canMoveRight,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (canMoveRight) darkPalette.surfaceVariant else darkPalette.surfaceVariant.copy(alpha = 0.35f),
+                                        )
+                                        .auroraFocusRing(CircleShape),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        contentDescription = stringResource(R.string.pages_move_right_cd),
+                                        tint = if (canMoveRight) darkPalette.onSurface else darkPalette.onSurfaceSecondary.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        val mainActionShape = RoundedCornerShape(AuroraRadii.input)
+                        if (isMainPage) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .clip(mainActionShape)
+                                    .background(darkPalette.accent.copy(alpha = 0.16f))
+                                    .border(1.dp, darkPalette.accent, mainActionShape)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Home,
+                                    contentDescription = null,
+                                    tint = darkPalette.accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.pages_main_badge),
+                                    style = AuroraTypography.labelMedium,
+                                    color = darkPalette.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .clip(mainActionShape)
+                                    .background(darkPalette.surfaceVariant)
+                                    .border(1.dp, darkPalette.outline.copy(alpha = 0.55f), mainActionShape)
+                                    .auroraFocusRing(mainActionShape)
+                                    .clickable(role = Role.Button) {
+                                        onSetDefaultHomePage(page.id)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.pages_set_main_action),
+                                    style = AuroraTypography.labelMedium,
+                                    color = darkPalette.onSurface,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }

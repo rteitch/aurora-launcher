@@ -274,7 +274,12 @@
     <string name="device_admin_lock_explanation">Aurora Launcher menggunakan izin Administrator Perangkat khusus untuk mengunci layar saat gestur ketuk ganda pada wallpaper.</string>
     <string name="device_admin_prompt_title">Izin Admin Perangkat Dibutuhkan</string>
     <string name="device_admin_prompt_body">Untuk mengunci layar saat ketuk dua kali, aktifkan Administrator Perangkat untuk Aurora Launcher. Tidak menggunakan layanan aksesibilitas.</string>
-    <string name="settings_swipe_down_spotlight">Geser turun di layar utama untuk Spotlight</string>
+    <string name="settings_swipe_down_title">Geser Turun di Layar Utama</string>
+    <string name="settings_swipe_down_spotlight">Pencarian Spotlight</string>
+    <string name="settings_swipe_down_notifications">Panel Notifikasi</string>
+    <string name="settings_swipe_down_control_panel">Kontrol Cepat</string>
+    <string name="settings_swipe_down_none">Tidak Ada</string>
+    <string name="notification_shade_unavailable_notice">Tidak dapat membuka panel notifikasi di perangkat ini.</string>
     <string name="settings_top_right_control">Geser turun dari kanan atas untuk Kontrol Cepat</string>
     <string name="settings_show_app_library">Tampilkan App Library di halaman paling kanan</string>
     <string name="settings_search_history">Simpan riwayat pencarian Spotlight (maks 50)</string>
@@ -429,4 +434,41 @@
 
     <!-- v2.0 App Library Modal -->
     <string name="applibrary_close_cd">Tutup App Library</string>
+
+    <!-- v2.1 Rename App -->
+    <string name="quick_action_rename_app">Ubah Nama</string>
+    <string name="rename_app_dialog_title">Ubah nama %1$s</string>
+    <string name="rename_app_input_label">Nama aplikasi kustom</string>
+    <string name="rename_app_reset_default">Kembalikan ke Nama Bawaan</string>
+    <string name="rename_app_updated_notice">Nama aplikasi diperbarui.</string>
+    <string name="rename_app_reset_notice">Nama aplikasi dikembalikan ke bawaan.</string>
+
+    <!-- v2.1 App Library Sort & Fast Scrubber -->
+    <string name="library_sort_az">A-Z</string>
+    <string name="library_sort_newest">Terbaru</string>
+    <string name="library_sort_most_used">Sering Dipakai</string>
+    <string name="library_scrubber_cd">Indeks cepat abjad</string>
+
+    <!-- v2.1 Dock, Status Bar & Auto-Add Settings -->
+    <string name="settings_show_dock_title">Tampilkan Dock Bawah</string>
+    <string name="settings_show_dock_subtitle">Sematkan aplikasi favorit di bagian bawah layar utama</string>
+    <string name="settings_show_dock_labels_title">Tampilkan Label di Dock</string>
+    <string name="settings_show_dock_labels_subtitle">Tampilkan nama aplikasi di bawah ikon pada dock bawah</string>
+    <string name="settings_hide_status_bar_title">Sembunyikan Bilah Status di Beranda</string>
+    <string name="settings_hide_status_bar_subtitle">Sembunyikan ikon sistem di layar utama; geser dari tepi atas untuk melihat</string>
+    <string name="settings_auto_add_new_apps_title">Tambahkan Aplikasi Baru ke Beranda</string>
+    <string name="settings_auto_add_new_apps_subtitle">Otomatis tempatkan aplikasi yang baru dipasang ke layar utama</string>
+
+    <!-- v2.1 Page Management Reorder & Main Home Page -->
+    <string name="pages_set_main_action">Jadikan Utama</string>
+    <string name="pages_main_badge">Utama</string>
+    <string name="pages_move_left_cd">Geser halaman ke kiri</string>
+    <string name="pages_move_right_cd">Geser halaman ke kanan</string>
+    <string name="pages_main_updated_notice">Halaman utama diperbarui.</string>
+
+    <!-- v2.1 Locked Apps Manager -->
+    <string name="settings_locked_apps_cta">Kelola Aplikasi Terkunci (%1$d terkunci)</string>
+    <string name="settings_locked_apps_title">Aplikasi Terkunci</string>
+    <string name="settings_locked_apps_empty">Belum ada aplikasi terkunci. Tekan lama ikon di layar utama atau App Library untuk menguncinya.</string>
+    <string name="settings_unlock_action">Buka Kunci</string>
 </resources>

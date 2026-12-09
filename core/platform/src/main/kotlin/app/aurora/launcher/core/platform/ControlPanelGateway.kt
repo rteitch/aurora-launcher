@@ -1,5 +1,6 @@
 package app.aurora.launcher.core.platform
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
@@ -153,6 +154,18 @@ open class ControlPanelGateway(
 
     open fun openSoundAndDndSettings(): SystemResult<Unit> =
         launchSettingsIntent(Settings.ACTION_SOUND_SETTINGS)
+
+    @SuppressLint("WrongConstant", "PrivateApi", "DiscouragedPrivateApi")
+    open fun expandNotificationShade(): Boolean {
+        val ctx = context ?: return false
+        return safeSystemCall("expandNotificationShade") {
+            val service = ctx.getSystemService("statusbar") ?: return@safeSystemCall false
+            val statusBarManager = Class.forName("android.app.StatusBarManager")
+            val expandMethod = statusBarManager.getMethod("expandNotificationsPanel")
+            expandMethod.invoke(service)
+            true
+        }.getOrDefault(false)
+    }
 
     private fun launchSettingsIntent(action: String): SystemResult<Unit> {
         val ctx = context ?: return SystemResult.Failure("Context unavailable")

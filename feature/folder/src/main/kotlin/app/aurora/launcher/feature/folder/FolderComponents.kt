@@ -113,6 +113,7 @@ import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.GlassSurface
 import app.aurora.launcher.core.designsystem.IconOverridePickerDialog
 import app.aurora.launcher.core.designsystem.R
+import app.aurora.launcher.core.designsystem.RenameAppDialog
 import app.aurora.launcher.core.designsystem.auroraFocusRing
 import app.aurora.launcher.core.designsystem.resolveIconShape
 import app.aurora.launcher.core.model.AppEntry
@@ -127,6 +128,39 @@ import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.rememberAppIcon
 import kotlinx.coroutines.launch
+
+internal data class FolderModalLayoutMetrics(
+    val isLandscape: Boolean,
+    val isCompactHeight: Boolean,
+    val columns: Int,
+    val maxWidthDp: Int,
+)
+
+internal fun computeFolderModalLayoutMetrics(
+    screenWidthDp: Int,
+    screenHeightDp: Int,
+): FolderModalLayoutMetrics {
+    val isLandscape = screenWidthDp > screenHeightDp && screenWidthDp >= 600
+    val isCompactHeight = screenHeightDp < 500
+    return FolderModalLayoutMetrics(
+        isLandscape = isLandscape,
+        isCompactHeight = isCompactHeight,
+        columns = if (isLandscape) 5 else 3,
+        maxWidthDp = if (isLandscape) 560 else 360,
+    )
+}
+
+internal fun resolveFolderChildLabel(
+    component: ComponentKey,
+    entry: AppEntry?,
+    customAppLabels: Map<String, String>,
+): String {
+    return customAppLabels[component.asCompactKey()]
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: entry?.label
+        ?: component.packageName
+}
 
 internal fun filterVisibleFolderChildren(
     children: List<WorkspaceItem.App>,
@@ -371,6 +405,8 @@ fun FolderOverlayModal(
     onShowMessage: ((String) -> Unit)? = null,
     iconPackGateway: IconPackGateway? = null,
     onAuthenticateBiometric: (suspend (String, String) -> Boolean)? = null,
+    customAppLabels: Map<String, String> = emptyMap(),
+    onRenameApp: ((ComponentKey, String?) -> Unit)? = null,
 ) {
     val visible = folder != null
     val reduceMotion = AuroraTheme.reduceMotion
@@ -396,6 +432,7 @@ fun FolderOverlayModal(
         }
         var selectedChildForAction by remember { mutableStateOf<WorkspaceItem.App?>(null) }
         var childShortcuts by remember { mutableStateOf<List<AppShortcutItem>>(emptyList()) }
+        var renameTarget by remember(activeFolder.id.value) { mutableStateOf<Pair<ComponentKey, String>?>(null) }
         var iconOverrideTarget by remember { mutableStateOf<Pair<ComponentKey, String>?>(null) }
         var uninstallConfirmTarget by remember { mutableStateOf<Pair<ComponentKey, String>?>(null) }
         var pendingPhotoPickTarget by remember { mutableStateOf<ComponentKey?>(null) }
@@ -403,6 +440,8 @@ fun FolderOverlayModal(
 
         val iconUpdatedNotice = stringResource(R.string.icon_override_updated_notice)
         val iconResetNotice = stringResource(R.string.icon_override_reset_notice)
+        val renameUpdatedNotice = stringResource(R.string.rename_app_updated_notice)
+        val renameResetNotice = stringResource(R.string.rename_app_reset_notice)
         val unlockSettingsTitle = stringResource(R.string.biometric_unlock_settings_title)
         val unlockSettingsSubtitle = stringResource(R.string.biometric_unlock_settings_subtitle)
 
@@ -456,6 +495,9 @@ fun FolderOverlayModal(
         BackHandler(enabled = uninstallConfirmTarget != null) {
             uninstallConfirmTarget = null
         }
+        BackHandler(enabled = renameTarget != null) {
+            renameTarget = null
+        }
         BackHandler(enabled = iconOverrideTarget != null) {
             iconOverrideTarget = null
         }
@@ -468,9 +510,16 @@ fun FolderOverlayModal(
         }
 
         val configuration = LocalConfiguration.current
+        val folderLayout = remember(configuration.screenWidthDp, configuration.screenHeightDp) {
+            computeFolderModalLayoutMetrics(
+                screenWidthDp = configuration.screenWidthDp,
+                screenHeightDp = configuration.screenHeightDp,
+            )
+        }
         val maxGridHeight = (configuration.screenHeightDp * 0.54f).coerceIn(132f, 360f).dp
-        val isCompactModal = configuration.screenHeightDp < 500
+        val isCompactModal = folderLayout.isCompactHeight
         val modalPadding = if (isCompactModal) AuroraSpacing.md else AuroraSpacing.lg
+        val effectiveIconSize = if (isCompactModal) iconSize.coerceAtMost(48.dp) else iconSize
 
         Box(
             contentAlignment = Alignment.Center,
@@ -486,6 +535,7 @@ fun FolderOverlayModal(
                         if (keyEvent.type == KeyEventType.KeyUp) {
                             when {
                                 uninstallConfirmTarget != null -> uninstallConfirmTarget = null
+                                renameTarget != null -> renameTarget = null
                                 iconOverrideTarget != null -> iconOverrideTarget = null
                                 selectedChildForAction != null -> selectedChildForAction = null
                                 isEditingTitle -> {
@@ -511,7 +561,7 @@ fun FolderOverlayModal(
                 tier = glassTier,
                 cornerRadius = AuroraRadii.folder,
                 modifier = Modifier
-                    .widthIn(max = 420.dp)
+                    .widthIn(max = folderLayout.maxWidthDp.dp)
                     .fillMaxWidth()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -651,7 +701,7 @@ fun FolderOverlayModal(
 
                     val removeLabel = stringResource(R.string.folder_remove_item)
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(if (isCompactModal) 4 else 3),
+                        columns = GridCells.Fixed(folderLayout.columns),
                         contentPadding = PaddingValues(vertical = AuroraSpacing.xs),
                         verticalArrangement = Arrangement.spacedBy(if (isCompactModal) AuroraSpacing.sm else AuroraSpacing.md),
                         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
@@ -661,7 +711,7 @@ fun FolderOverlayModal(
                     ) {
                         items(visibleChildren, key = { it.id.value }) { child ->
                             val entry = catalogByKey[child.component]
-                            val label = entry?.label ?: child.component.packageName
+                            val label = resolveFolderChildLabel(child.component, entry, customAppLabels)
                             val bmp = rememberAppIcon(
                                 iconLoader = iconLoader,
                                 key = child.component,
@@ -672,7 +722,7 @@ fun FolderOverlayModal(
                             AppIconTile(
                                 label = label,
                                 iconBitmap = bmp,
-                                iconSize = iconSize,
+                                iconSize = effectiveIconSize,
                                 showLabel = true,
                                 iconShape = iconShape,
                                 monochromeEnabled = monochromeIcons,
@@ -698,7 +748,8 @@ fun FolderOverlayModal(
             val actionTarget = selectedChildForAction
             if (actionTarget != null) {
                 val entry = catalogByKey[actionTarget.component]
-                val label = entry?.label ?: actionTarget.component.packageName
+                val originalLabel = entry?.label ?: actionTarget.component.packageName
+                val label = resolveFolderChildLabel(actionTarget.component, entry, customAppLabels)
                 val isLocked = entry?.isLocked == true
                 val isSystemApp = entry?.isSystemApp == true
                 AlertDialog(
@@ -806,6 +857,17 @@ fun FolderOverlayModal(
                                 )
                             }
 
+                            if (onRenameApp != null) {
+                                FolderActionSheetRow(
+                                    label = stringResource(R.string.quick_action_rename_app),
+                                    onClick = {
+                                        val targetKey = actionTarget.component
+                                        selectedChildForAction = null
+                                        renameTarget = targetKey to originalLabel
+                                    },
+                                )
+                            }
+
                             if (onSetIconOverride != null) {
                                 FolderActionSheetRow(
                                     label = stringResource(R.string.quick_action_change_icon),
@@ -834,6 +896,26 @@ fun FolderOverlayModal(
                         TextButton(onClick = { selectedChildForAction = null }) {
                             Text(stringResource(R.string.action_cancel))
                         }
+                    },
+                )
+            }
+
+            val currentRenameTarget = renameTarget
+            if (currentRenameTarget != null && onRenameApp != null) {
+                val (targetKey, originalLabel) = currentRenameTarget
+                RenameAppDialog(
+                    originalLabel = originalLabel,
+                    currentCustomLabel = customAppLabels[targetKey.asCompactKey()],
+                    onDismiss = { renameTarget = null },
+                    onSave = { newLabel ->
+                        renameTarget = null
+                        onRenameApp(targetKey, newLabel)
+                        onShowMessage?.invoke(renameUpdatedNotice)
+                    },
+                    onReset = {
+                        renameTarget = null
+                        onRenameApp(targetKey, null)
+                        onShowMessage?.invoke(renameResetNotice)
                     },
                 )
             }

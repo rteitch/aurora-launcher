@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlin.math.roundToInt
@@ -182,7 +183,11 @@ private fun LauncherShell(
     }
 
     val launchTargetHandler: (LaunchTarget) -> Unit = { target ->
-        val label = state.catalogByKey.values.firstOrNull { it.key.packageName == target.packageName }?.label ?: target.packageName
+        val matchedEntry = when (target) {
+            is LaunchTarget.Component -> state.catalogByKey[target.key]
+            else -> state.catalogByKey.values.firstOrNull { it.key.packageName == target.packageName }
+        }
+        val label = matchedEntry?.let { state.settings.effectiveAppLabel(it) } ?: target.packageName
         viewModel.launchTarget(
             target = target,
             biometricTitle = resources.getString(R.string.biometric_prompt_title, label),
@@ -290,6 +295,19 @@ private fun LauncherShell(
                 controller.isAppearanceLightStatusBars = useDarkBarIcons
                 controller.isAppearanceLightNavigationBars = useDarkBarIcons
 
+                val shouldHideStatusBar = state.isReady &&
+                    state.settings.onboardingCompleted &&
+                    state.settings.hideStatusBarOnHome &&
+                    state.overlay == ShellOverlay.None &&
+                    !isOnAppLibraryPage
+                if (shouldHideStatusBar) {
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.statusBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.statusBars())
+                }
+
                 val win = activity.window
                 val showSystemWallpaper = state.isReady && state.settings.onboardingCompleted && isSystemWallpaper
                 if (showSystemWallpaper) {
@@ -384,6 +402,11 @@ private fun LauncherShell(
                     onOpenFolder = viewModel::openFolder,
                     onOpenSpotlight = viewModel::openSpotlight,
                     onOpenControlPanel = viewModel::openControlPanel,
+                    onExpandNotificationShade = {
+                        viewModel.expandNotificationShade(
+                            resources.getString(R.string.notification_shade_unavailable_notice),
+                        )
+                    },
                     onOpenWidgetPicker = viewModel::openWidgetPicker,
                     onOpenSettings = viewModel::openSettings,
                     onShowMessage = viewModel::showMessage,
@@ -524,6 +547,8 @@ private fun LauncherShell(
                 onShowMessage = viewModel::showMessage,
                 iconPackGateway = viewModel.iconPackGateway,
                 onAuthenticateBiometric = authenticateBiometric,
+                customAppLabels = state.settings.customAppLabels,
+                onRenameApp = viewModel::setCustomAppLabel,
             )
 
             val activeSpotlight = state.overlay as? ShellOverlay.Spotlight
@@ -573,7 +598,7 @@ private fun LauncherShell(
                 runCatching {
                     @Suppress("DEPRECATION")
                     activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
-                }.getOrNull() ?: "2.0.0"
+                }.getOrNull() ?: "2.1.0"
             }
 
             SettingsOverlay(

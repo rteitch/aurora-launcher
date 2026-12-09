@@ -455,5 +455,60 @@ class SpotlightViewModelTest {
         assertTrue(viewModel.shareApp(app1, "Check out Spotify: https://play.google.com/store/apps/details?id=com.spotify.music"))
         assertEquals(listOf(app1.key to app1.label), launcherGateway.sharedApps)
     }
+
+    @Test
+    fun `setCustomAppLabel persists custom label and matches Spotlight search query`() = runTest(testDispatcher) {
+        val appCatalog = FakeAppCatalogRepository(listOf(app1, app2))
+        val settingsRepo = FakeSettingsRepository()
+        val viewModel = SpotlightViewModel(
+            appCatalogRepository = appCatalog,
+            settingsRepository = settingsRepo,
+            searchHistoryRepository = FakeSearchHistoryRepository(),
+            contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(),
+            iconLoader = IconCacheAndLoader(),
+            dispatchers = auroraDispatchers,
+            workspaceRepository = FakeWorkspaceRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.setCustomAppLabel(app1.key, "  Music Hub  ")
+        advanceUntilIdle()
+
+        assertEquals("Music Hub", viewModel.uiState.value.settings.customAppLabels[app1.key.asCompactKey()])
+        assertEquals("Music Hub", viewModel.uiState.value.settings.effectiveAppLabel(app1))
+
+        viewModel.updateQuery("Music Hub")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+
+        val matches = viewModel.uiState.value.results.matchingApps
+        assertEquals(1, matches.size)
+        assertEquals(app1.key, matches.first().key)
+
+        viewModel.setCustomAppLabel(app1.key, null)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.settings.customAppLabels.containsKey(app1.key.asCompactKey()))
+    }
+
+    @Test
+    fun `computeSpotlightLayoutMetrics adapts sheet width and suggested grid for compact landscape`() {
+        val portrait = computeSpotlightLayoutMetrics(screenWidthDp = 411, screenHeightDp = 915)
+        assertFalse(portrait.isCompactLandscape)
+        assertEquals(560, portrait.maxSheetWidthDp)
+        assertEquals(4, portrait.suggestedColumns)
+
+        val landscape = computeSpotlightLayoutMetrics(screenWidthDp = 915, screenHeightDp = 411)
+        assertTrue(landscape.isCompactLandscape)
+        assertEquals(640, landscape.maxSheetWidthDp)
+        assertEquals(6, landscape.suggestedColumns)
+        assertEquals(44, landscape.maxSuggestedIconDp)
+    }
 }
 

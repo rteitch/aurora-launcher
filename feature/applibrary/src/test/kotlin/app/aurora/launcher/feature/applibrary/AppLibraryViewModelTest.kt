@@ -355,6 +355,107 @@ class AppLibraryViewModelTest {
         assertTrue(viewModel.shareApp(appA, "Check out Alpha Chat: https://play.google.com/store/apps/details?id=com.alpha"))
         assertEquals(listOf(appA.key to appA.label), gateway.sharedApps)
     }
+
+    @Test
+    fun `setSortOrder switches sortedApps between alphabetical, newest, and most used`() = runTest(testDispatcher) {
+        val olderFrequent = appA.copy(
+            label = "Zeta Mail",
+            sortKey = "zeta mail",
+            installTimeEpochMs = 1_000L,
+            launchCount = 25,
+        )
+        val newestRare = appB.copy(
+            label = "Beta Game",
+            sortKey = "beta game",
+            installTimeEpochMs = 5_000L,
+            launchCount = 2,
+        )
+        val tieAlpha = AppEntry(
+            key = ComponentKey("com.alpha.notes", "Main", 0L),
+            label = "Alpha Notes",
+            sortKey = "alpha notes",
+            libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE,
+            installTimeEpochMs = 3_000L,
+            launchCount = 25,
+        )
+
+        val viewModel = AppLibraryViewModel(
+            appCatalogRepository = FakeAppCatalogRepository(listOf(olderFrequent, newestRare, tieAlpha)),
+            workspaceRepository = FakeWorkspaceRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            iconLoader = IconCacheAndLoader(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertEquals(AppLibrarySortOrder.ALPHABETICAL, viewModel.uiState.value.sortOrder)
+        assertEquals(
+            listOf(tieAlpha.key, newestRare.key, olderFrequent.key),
+            viewModel.uiState.value.sortedApps.map { it.key },
+        )
+
+        viewModel.setSortOrder(AppLibrarySortOrder.NEWEST)
+        advanceUntilIdle()
+        assertEquals(AppLibrarySortOrder.NEWEST, viewModel.uiState.value.sortOrder)
+        assertEquals(
+            listOf(newestRare.key, tieAlpha.key, olderFrequent.key),
+            viewModel.uiState.value.sortedApps.map { it.key },
+        )
+
+        viewModel.setSortOrder(AppLibrarySortOrder.MOST_USED)
+        advanceUntilIdle()
+        assertEquals(AppLibrarySortOrder.MOST_USED, viewModel.uiState.value.sortOrder)
+        assertEquals(
+            listOf(tieAlpha.key, olderFrequent.key, newestRare.key),
+            viewModel.uiState.value.sortedApps.map { it.key },
+        )
+    }
+
+    @Test
+    fun `setCustomAppLabel updates customAppLabels, re-buckets alphabetical sections, and matches filter`() = runTest(testDispatcher) {
+        val appCatalog = FakeAppCatalogRepository(listOf(appA, appB))
+        val settingsRepo = FakeSettingsRepository()
+        val viewModel = AppLibraryViewModel(
+            appCatalogRepository = appCatalog,
+            workspaceRepository = FakeWorkspaceRepository(),
+            settingsRepository = settingsRepo,
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            iconLoader = IconCacheAndLoader(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.setCustomAppLabel(appA.key, "  Zebra Messenger  ")
+        advanceUntilIdle()
+
+        val renamedState = viewModel.uiState.value
+        assertEquals("Zebra Messenger", renamedState.settings.customAppLabels[appA.key.asCompactKey()])
+        assertEquals("Zebra Messenger", renamedState.settings.effectiveAppLabel(appA))
+        assertEquals(listOf("B", "Z"), renamedState.alphabeticalSections.map { it.first })
+
+        viewModel.updateFilter("Zebra")
+        advanceUntilIdle()
+        assertEquals(listOf(appA.key), viewModel.uiState.value.visibleApps.map { it.key })
+
+        viewModel.updateFilter("")
+        viewModel.setCustomAppLabel(appA.key, null)
+        advanceUntilIdle()
+
+        val resetState = viewModel.uiState.value
+        assertFalse(resetState.settings.customAppLabels.containsKey(appA.key.asCompactKey()))
+        assertEquals(listOf("A", "B"), resetState.alphabeticalSections.map { it.first })
+    }
 }
 
 

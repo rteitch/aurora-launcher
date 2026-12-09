@@ -189,4 +189,47 @@ class FolderComponentsTest {
         assertEquals(spec, overrides[childApp1.component])
         assertNull(overrides[childApp2.component])
     }
+
+    @Test
+    fun computeFolderModalLayoutMetricsAdaptsColumnsAndWidthForLandscape() {
+        val portraitPhone = computeFolderModalLayoutMetrics(screenWidthDp = 411, screenHeightDp = 915)
+        assertFalse(portraitPhone.isLandscape)
+        assertFalse(portraitPhone.isCompactHeight)
+        assertEquals(3, portraitPhone.columns)
+        assertEquals(360, portraitPhone.maxWidthDp)
+
+        val landscapePhone = computeFolderModalLayoutMetrics(screenWidthDp = 800, screenHeightDp = 360)
+        assertTrue(landscapePhone.isLandscape)
+        assertTrue(landscapePhone.isCompactHeight)
+        assertEquals(5, landscapePhone.columns)
+        assertEquals(560, landscapePhone.maxWidthDp)
+
+        val tabletLandscape = computeFolderModalLayoutMetrics(screenWidthDp = 1280, screenHeightDp = 800)
+        assertTrue(tabletLandscape.isLandscape)
+        assertFalse(tabletLandscape.isCompactHeight)
+        assertEquals(5, tabletLandscape.columns)
+        assertEquals(560, tabletLandscape.maxWidthDp)
+
+        val foldablePortrait = computeFolderModalLayoutMetrics(screenWidthDp = 673, screenHeightDp = 841)
+        assertFalse(foldablePortrait.isLandscape)
+        assertEquals(3, foldablePortrait.columns)
+        assertEquals(360, foldablePortrait.maxWidthDp)
+    }
+
+    @Test
+    fun resolveFolderChildLabelUsesCustomLabelWithFallback() {
+        val entry = AppEntry(
+            key = childApp1.component,
+            label = "Original App",
+            sortKey = "original app",
+        )
+        val customLabels = mapOf(
+            childApp1.component.asCompactKey() to "  Work Chat  ",
+            childApp2.component.asCompactKey() to "   ",
+        )
+
+        assertEquals("Work Chat", resolveFolderChildLabel(childApp1.component, entry, customLabels))
+        assertEquals("Original App", resolveFolderChildLabel(childApp1.component, entry, emptyMap()))
+        assertEquals("com.example.app2", resolveFolderChildLabel(childApp2.component, null, customLabels))
+    }
 }

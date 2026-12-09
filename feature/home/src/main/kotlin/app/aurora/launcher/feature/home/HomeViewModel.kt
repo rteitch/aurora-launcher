@@ -565,6 +565,22 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun setCustomAppLabel(key: ComponentKey, customLabel: String?) {
+        val compactKey = key.asCompactKey()
+        val trimmed = customLabel?.trim()?.take(40)?.takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            settingsRepository.updateSettings { cur ->
+                val updated = cur.customAppLabels.toMutableMap()
+                if (trimmed == null) {
+                    updated.remove(compactKey)
+                } else {
+                    updated[compactKey] = trimmed
+                }
+                cur.copy(customAppLabels = updated)
+            }
+        }
+    }
+
     fun setPerAppSwipeAction(key: ComponentKey, action: PerAppSwipeAction?) {
         val compactKey = key.asCompactKey()
         viewModelScope.launch {
@@ -623,6 +639,28 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun reorderPage(pageId: PageId, targetIndex: Int) {
+        if (uiState.value.settings.desktopLocked) return
+        val prevSnap = uiState.value.workspace
+        viewModelScope.launch {
+            val reordered = workspaceRepository.reorderPage(pageId, targetIndex)
+            if (reordered) {
+                pushUndo(prevSnap)
+            }
+        }
+    }
+
+    fun setDefaultHomePage(pageId: PageId) {
+        viewModelScope.launch {
+            settingsRepository.updateSettings { cur ->
+                cur.copy(
+                    defaultHomePageId = pageId.value,
+                    hiddenPageIds = cur.hiddenPageIds - setOf(pageId.value),
+                )
+            }
+        }
+    }
+
     fun deletePage(pageId: PageId, onResult: (Boolean) -> Unit = {}) {
         if (uiState.value.settings.desktopLocked) {
             onResult(false)
@@ -640,9 +678,21 @@ class HomeViewModel @Inject constructor(
             if (ok) {
                 pushUndo(prevSnap)
                 settingsRepository.updateSettings { cur ->
-                    if (pageId.value in cur.hiddenPageIds) {
-                        cur.copy(hiddenPageIds = cur.hiddenPageIds - setOf(pageId.value))
-                    } else cur
+                    val updatedHidden = if (pageId.value in cur.hiddenPageIds) {
+                        cur.hiddenPageIds - setOf(pageId.value)
+                    } else {
+                        cur.hiddenPageIds
+                    }
+                    val updatedDefault = if (cur.defaultHomePageId == pageId.value) {
+                        null
+                    } else {
+                        cur.defaultHomePageId
+                    }
+                    if (updatedHidden != cur.hiddenPageIds || updatedDefault != cur.defaultHomePageId) {
+                        cur.copy(hiddenPageIds = updatedHidden, defaultHomePageId = updatedDefault)
+                    } else {
+                        cur
+                    }
                 }
             }
             onResult(ok)
