@@ -46,6 +46,7 @@
             android:stateNotNeeded="true"
             android:resumeWhilePausing="true"
             android:screenOrientation="unspecified"
+            android:theme="@style/Theme.AuroraLauncher"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density">
             <intent-filter>

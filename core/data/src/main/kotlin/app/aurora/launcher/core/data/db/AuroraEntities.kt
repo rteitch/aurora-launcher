@@ -173,17 +173,21 @@ data class ShortcutPinEntity(
 
 @Entity(
     tableName = "icon_override",
-    primaryKeys = ["package_name", "activity_class"],
+    primaryKeys = ["package_name", "activity_class", "user_serial"],
 )
 data class IconOverrideEntity(
     @ColumnInfo(name = "package_name")
     val packageName: String,
     @ColumnInfo(name = "activity_class")
     val activityClass: String,
+    @ColumnInfo(name = "user_serial")
+    val userSerial: Long = 0L,
     @ColumnInfo(name = "pack_id")
-    val packId: String,
+    val packId: String? = null,
     @ColumnInfo(name = "drawable_name")
-    val drawableName: String,
+    val drawableName: String? = null,
+    @ColumnInfo(name = "custom_image_path")
+    val customImagePath: String? = null,
 )
 
 @Entity(
@@ -197,6 +201,25 @@ data class AppUsageDailyEntity(
     val day: Long,
     @ColumnInfo(name = "launches")
     val launches: Int = 0,
+)
+
+@Entity(
+    tableName = "app_usage_slot",
+    primaryKeys = ["package_name", "activity_class", "user_serial", "time_bucket"],
+)
+data class AppUsageSlotEntity(
+    @ColumnInfo(name = "package_name")
+    val packageName: String,
+    @ColumnInfo(name = "activity_class")
+    val activityClass: String,
+    @ColumnInfo(name = "user_serial")
+    val userSerial: Long = 0L,
+    @ColumnInfo(name = "time_bucket")
+    val timeBucket: String,
+    @ColumnInfo(name = "launch_count")
+    val launchCount: Int = 0,
+    @ColumnInfo(name = "last_launch_at")
+    val lastLaunchAt: Long = 0L,
 )
 
 @Entity(tableName = "search_history")

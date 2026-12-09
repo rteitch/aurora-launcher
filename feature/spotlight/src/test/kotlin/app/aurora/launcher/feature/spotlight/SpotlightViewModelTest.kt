@@ -2,11 +2,16 @@ package app.aurora.launcher.feature.spotlight
 
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.model.AppEntry
+import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
+import app.aurora.launcher.core.platform.BiometricAuthGateway
+import app.aurora.launcher.core.platform.ContactSearchResult as PlatformContactSearchResult
 import app.aurora.launcher.core.platform.ContactsAndSettingsSearchGateway
 import app.aurora.launcher.core.platform.IconCacheAndLoader
+import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.testing.FakeAppCatalogRepository
 import app.aurora.launcher.core.testing.FakeLauncherAppsGateway
 import app.aurora.launcher.core.testing.FakeSearchHistoryRepository
@@ -26,6 +31,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -84,6 +90,8 @@ class SpotlightViewModelTest {
             dispatchers = auroraDispatchers,
             workspaceRepository = workspaceRepo,
             launcherAppsGateway = launcherGateway,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -123,6 +131,8 @@ class SpotlightViewModelTest {
             dispatchers = auroraDispatchers,
             workspaceRepository = workspaceRepo,
             launcherAppsGateway = launcherGateway,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -155,6 +165,8 @@ class SpotlightViewModelTest {
             dispatchers = auroraDispatchers,
             workspaceRepository = workspaceRepo,
             launcherAppsGateway = launcherGateway,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -190,6 +202,8 @@ class SpotlightViewModelTest {
             dispatchers = auroraDispatchers,
             workspaceRepository = workspaceRepo,
             launcherAppsGateway = launcherGateway,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
 
         viewModel.openAppInfo(app1.key)
@@ -216,6 +230,8 @@ class SpotlightViewModelTest {
             dispatchers = auroraDispatchers,
             workspaceRepository = workspaceRepo,
             launcherAppsGateway = launcherGateway,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
 
         viewModel.uninstallApp(app1.key)
@@ -224,9 +240,9 @@ class SpotlightViewModelTest {
     }
 
     @Test
-    fun `setAppLocked and setAppHidden update appCatalogRepository`() = runTest(testDispatcher) {
+    fun `setAppLocked and setAppHidden update appCatalogRepository and auto-enable biometric lock`() = runTest(testDispatcher) {
         val appCatalog = FakeAppCatalogRepository(listOf(app1, app2))
-        val settingsRepo = FakeSettingsRepository()
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(biometricAppLockEnabled = false))
         val searchHistory = FakeSearchHistoryRepository()
         val gateway = ContactsAndSettingsSearchGateway()
         val iconLoader = IconCacheAndLoader()
@@ -242,12 +258,15 @@ class SpotlightViewModelTest {
             dispatchers = auroraDispatchers,
             workspaceRepository = workspaceRepo,
             launcherAppsGateway = launcherGateway,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
 
         viewModel.setAppLocked(app1.key, true)
         advanceUntilIdle()
         val lockedApp = appCatalog.allApps.first().first { it.key == app1.key }
         assertTrue(lockedApp.isLocked)
+        assertTrue(settingsRepo.currentSettings.biometricAppLockEnabled)
 
         viewModel.setAppHidden(app1.key, true)
         advanceUntilIdle()
@@ -275,6 +294,8 @@ class SpotlightViewModelTest {
             dispatchers = auroraDispatchers,
             workspaceRepository = workspaceRepo,
             launcherAppsGateway = launcherGateway,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -289,6 +310,150 @@ class SpotlightViewModelTest {
         advanceUntilIdle()
 
         assertEquals(false, addSuccess)
+    }
+
+    @Test
+    fun `refreshPermissions immediately refreshes contacts search results`() = runTest(testDispatcher) {
+        var granted = false
+        val fakeContactsGateway = object : ContactsAndSettingsSearchGateway() {
+            override fun isContactsPermissionDeclaredInPackage(): Boolean = true
+            override fun hasContactsPermission(): Boolean = granted
+            override suspend fun searchContacts(query: String, limit: Int): List<PlatformContactSearchResult> {
+                return if (granted && query.contains("ali", ignoreCase = true)) {
+                    listOf(PlatformContactSearchResult(1L, "Alice", "content://contacts/1"))
+                } else {
+                    emptyList()
+                }
+            }
+        }
+
+        val appCatalog = FakeAppCatalogRepository(listOf(app1))
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(includeContactsInSearch = true))
+        val searchHistory = FakeSearchHistoryRepository()
+        val viewModel = SpotlightViewModel(
+            appCatalogRepository = appCatalog,
+            settingsRepository = settingsRepo,
+            searchHistoryRepository = searchHistory,
+            contactsAndSettingsGateway = fakeContactsGateway,
+            iconLoader = IconCacheAndLoader(),
+            dispatchers = auroraDispatchers,
+            workspaceRepository = FakeWorkspaceRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        viewModel.updateQuery("Alice")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.hasContactsPermission)
+        assertTrue(viewModel.uiState.value.results.matchingContacts.isEmpty())
+
+        granted = true
+        viewModel.refreshPermissions()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.hasContactsPermission)
+        assertEquals(1, viewModel.uiState.value.results.matchingContacts.size)
+        assertEquals("Alice", viewModel.uiState.value.results.matchingContacts.first().displayName)
+    }
+
+    @Test
+    fun `quick settings results carry human-readable titles instead of raw ids`() = runTest(testDispatcher) {
+        val appCatalog = FakeAppCatalogRepository(listOf(app1))
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(includeSettingsInSearch = true))
+        val viewModel = SpotlightViewModel(
+            appCatalogRepository = appCatalog,
+            settingsRepository = settingsRepo,
+            searchHistoryRepository = FakeSearchHistoryRepository(),
+            contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(),
+            iconLoader = IconCacheAndLoader(),
+            dispatchers = auroraDispatchers,
+            workspaceRepository = FakeWorkspaceRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        viewModel.updateQuery("wifi settings")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+
+        val settingsMatches = viewModel.uiState.value.results.matchingSettings
+        assertTrue(settingsMatches.isNotEmpty())
+        assertEquals("wifi", settingsMatches.first().id)
+        assertEquals("Wi-Fi & Internet", settingsMatches.first().title)
+    }
+
+    @Test
+    fun `refreshShortcuts populates matchingShortcuts and v2 actions work in SpotlightViewModel`() = runTest(testDispatcher) {
+        val shortcut = AppShortcutItem(
+            id = "liked_songs",
+            packageName = app1.key.packageName,
+            userSerial = 0L,
+            shortLabel = "Liked Songs",
+            longLabel = "Play Liked Songs",
+            isDynamic = true,
+        )
+        val launcherGateway = FakeLauncherAppsGateway(
+            stubShortcutsByPackage = mapOf(app1.key.packageName to listOf(shortcut)),
+        )
+        val appCatalog = FakeAppCatalogRepository(listOf(app1, app2))
+        val viewModel = SpotlightViewModel(
+            appCatalogRepository = appCatalog,
+            settingsRepository = FakeSettingsRepository(),
+            searchHistoryRepository = FakeSearchHistoryRepository(),
+            contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(),
+            iconLoader = IconCacheAndLoader(),
+            dispatchers = auroraDispatchers,
+            workspaceRepository = FakeWorkspaceRepository(),
+            launcherAppsGateway = launcherGateway,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.refreshShortcuts()
+        viewModel.updateQuery("liked")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+
+        val shortcutMatches = viewModel.uiState.value.results.matchingShortcuts
+        assertEquals(1, shortcutMatches.size)
+        assertEquals("liked_songs", shortcutMatches.first().shortcut.id)
+        assertEquals("Spotify", shortcutMatches.first().appLabel)
+
+        viewModel.launchShortcut(shortcut)
+        assertEquals(1, launcherGateway.launchedShortcuts.size)
+        assertEquals(Triple(app1.key.packageName, "liked_songs", 0L), launcherGateway.launchedShortcuts.first())
+
+        val now = System.currentTimeMillis()
+        appCatalog.recordAppLaunch(app2.key, now)
+        advanceUntilIdle()
+        assertEquals(listOf(app2.key), viewModel.uiState.value.contextualRecommended.map { it.key })
+
+        val spec = IconOverrideSpec(component = app1.key, customImagePath = "/tmp/spot.png")
+        viewModel.setIconOverride(spec)
+        advanceUntilIdle()
+        assertEquals(spec, viewModel.uiState.value.iconOverrides[app1.key])
+
+        viewModel.clearIconOverride(app1.key)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.iconOverrides.containsKey(app1.key))
+
+        assertTrue(viewModel.shareApp(app1, "Check out Spotify: https://play.google.com/store/apps/details?id=com.spotify.music"))
+        assertEquals(listOf(app1.key to app1.label), launcherGateway.sharedApps)
     }
 }
 

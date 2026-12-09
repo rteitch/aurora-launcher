@@ -111,11 +111,12 @@ class CoreModelEnginesTest {
         val emptyPageTwo = WorkspacePage(PageId(2L), 1, emptyList())
 
         val normalized = GridOccupancyEngine.normalizeSnapshot(
-            WorkspaceSnapshot(
+            snapshot = WorkspaceSnapshot(
                 pages = listOf(WorkspacePage(pageOne, 0, listOf(singleFolder)), emptyPageTwo),
                 dockItems = emptyList(),
                 gridSpec = spec4x6,
             ),
+            pruneEmptyPages = true,
         )
 
         assertEquals(1, normalized.pages.size)
@@ -408,5 +409,145 @@ class CoreModelEnginesTest {
             secondPackage = "com.roblox.client",
         )
         assertEquals(null, mixed)
+    }
+
+    @Test
+    fun `normalizeSnapshot preserves intentional empty pages by default`() {
+        val app = WorkspaceItem.App(
+            id = ItemId(1L),
+            placement = LeafPlacement.Desktop(pageOne, 0, 1),
+            component = ComponentKey("pkg.a", "Main", 0L),
+        )
+        val blankPage = WorkspacePage(PageId(2L), 1, emptyList())
+        val snapshot = WorkspaceSnapshot(
+            pages = listOf(WorkspacePage(pageOne, 0, listOf(app)), blankPage),
+            dockItems = emptyList(),
+            gridSpec = spec4x6,
+        )
+
+        val normalized = GridOccupancyEngine.normalizeSnapshot(snapshot)
+        assertEquals(2, normalized.pages.size)
+        assertEquals(PageId(2L), normalized.pages[1].id)
+        assertTrue(normalized.pages[1].items.isEmpty())
+    }
+
+    @Test
+    fun `packWorkspace and reflowWorkspace reserve page 0 row 0 when Smart Glance is enabled`() {
+        val app1 = WorkspaceItem.App(
+            id = ItemId(1L),
+            placement = LeafPlacement.Desktop(pageOne, 0, 0),
+            component = ComponentKey("pkg.a", "Main", 0L),
+        )
+        val app2 = WorkspaceItem.App(
+            id = ItemId(2L),
+            placement = LeafPlacement.Desktop(pageOne, 3, 2),
+            component = ComponentKey("pkg.b", "Main", 0L),
+        )
+        val snapshot = WorkspaceSnapshot(
+            pages = listOf(WorkspacePage(pageOne, 0, listOf(app1, app2))),
+            dockItems = emptyList(),
+            gridSpec = spec4x6,
+        )
+
+        val packed = GridOccupancyEngine.packWorkspace(snapshot, reservePage0TopRow = true)
+        val packedBounds = packed.pages[0].items.map { GridOccupancyEngine.itemDesktopBounds(it)!! }
+        assertTrue(packedBounds.all { it.second >= 1 })
+        assertEquals(0 to 1, packedBounds[0].first to packedBounds[0].second)
+        assertEquals(1 to 1, packedBounds[1].first to packedBounds[1].second)
+
+        val reflowed = GridOccupancyEngine.reflowWorkspace(
+            snapshot = snapshot,
+            targetSpec = GridSpec(columns = 5, rows = 5, dockSlots = 4),
+            nextPageIdGenerator = { pos -> PageId(50L + pos) },
+            reservePage0TopRow = true,
+        )
+        assertTrue(reflowed.pages[0].items.all { (GridOccupancyEngine.itemDesktopBounds(it)?.second ?: 0) >= 1 })
+    }
+
+    @Test
+    fun `shiftPage0TopRowDown relocates row 0 items to free lower cells and updates WidgetStack child coordinates`() {
+        val topApp = WorkspaceItem.App(
+            id = ItemId(1L),
+            placement = LeafPlacement.Desktop(pageOne, 0, 0),
+            component = ComponentKey("pkg.top", "Main", 0L),
+        )
+        val childW1 = WorkspaceItem.Widget(
+            id = ItemId(21L),
+            pageId = pageOne,
+            cellX = 1,
+            cellY = 0,
+            spanX = 2,
+            spanY = 1,
+            appWidgetId = AppWidgetId(201),
+            provider = ComponentKey("pkg.w1", "W1", 0L),
+        )
+        val childW2 = childW1.copy(id = ItemId(22L), appWidgetId = AppWidgetId(202))
+        val topStack = WorkspaceItem.WidgetStack(
+            id = ItemId(20L),
+            pageId = pageOne,
+            cellX = 1,
+            cellY = 0,
+            spanX = 2,
+            spanY = 1,
+            activeIndex = 0,
+            widgets = listOf(childW1, childW2),
+        )
+        val lowerApp = WorkspaceItem.App(
+            id = ItemId(2L),
+            placement = LeafPlacement.Desktop(pageOne, 0, 1),
+            component = ComponentKey("pkg.low", "Main", 0L),
+        )
+        val snapshot = WorkspaceSnapshot(
+            pages = listOf(WorkspacePage(pageOne, 0, listOf(topApp, topStack, lowerApp))),
+            dockItems = emptyList(),
+            gridSpec = spec4x6,
+        )
+
+        val shifted = GridOccupancyEngine.shiftPage0TopRowDown(snapshot)
+        assertTrue(shifted.pages[0].items.none { GridOccupancyEngine.itemDesktopBounds(it)?.second == 0 })
+
+        val movedStack = shifted.pages.flatMap { it.items }.filterIsInstance<WorkspaceItem.WidgetStack>().single()
+        assertTrue(movedStack.cellY >= 1)
+        assertTrue(movedStack.widgets.all { it.pageId == movedStack.pageId && it.cellX == movedStack.cellX && it.cellY == movedStack.cellY })
+    }
+
+    @Test
+    fun `AppLibraryClassifier classifies miHoYo packages case-insensitively as GAMES`() {
+        assertEquals(
+            LibraryGroup.GAMES,
+            AppLibraryClassifier.classify(packageName = "com.miHoYo.GenshinImpact"),
+        )
+    }
+
+    @Test
+    fun `SpotlightSearchEngine supports typo-tolerant fuzzy matching and multi-word quick settings`() {
+        val gmail = AppEntry(ComponentKey("com.google.android.gm", "Main", 0L), "Gmail", "gmail")
+        val whatsapp = AppEntry(ComponentKey("com.whatsapp", "Main", 0L), "WhatsApp", "whatsapp")
+        val chrome = AppEntry(ComponentKey("com.android.chrome", "Main", 0L), "Chrome", "chrome")
+        val wifiSetting = QuickSettingAction(
+            id = "wifi",
+            title = "Wi-Fi & Internet",
+            subtitle = "android.settings.WIFI_SETTINGS",
+            keywords = listOf("wifi", "wi-fi", "internet", "jaringan"),
+        )
+        val bluetoothSetting = QuickSettingAction(
+            id = "bluetooth",
+            title = "Bluetooth Devices",
+            subtitle = "android.settings.BLUETOOTH_SETTINGS",
+            keywords = listOf("bluetooth", "perangkat"),
+        )
+
+        val apps = listOf(gmail, whatsapp, chrome)
+        val settings = listOf(wifiSetting, bluetoothSetting)
+
+        assertEquals(listOf(gmail), SpotlightSearchEngine.search("gmal", apps).matchingApps)
+        assertEquals(listOf(whatsapp), SpotlightSearchEngine.search("whtsap", apps).matchingApps)
+        assertEquals(listOf(chrome), SpotlightSearchEngine.search("chorme", apps).matchingApps)
+
+        val wifiMultiWord = SpotlightSearchEngine.search("wifi settings", apps, quickSettings = settings)
+        assertEquals(listOf(wifiSetting), wifiMultiWord.matchingSettings)
+
+        val idMultiWord = SpotlightSearchEngine.search("pengaturan bluetooth", apps, quickSettings = settings)
+        assertEquals(listOf(bluetoothSetting), idMultiWord.matchingSettings)
     }
 }

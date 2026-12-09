@@ -33,14 +33,14 @@ open class ContactsAndSettingsSearchGateway(
     private val dispatchers: AuroraDispatchers? = null,
 ) {
     private val settingsShortcuts = listOf(
-        QuickSettingShortcut("wifi", Settings.ACTION_WIFI_SETTINGS, listOf("wifi", "wi-fi", "internet", "jaringan")),
-        QuickSettingShortcut("bluetooth", Settings.ACTION_BLUETOOTH_SETTINGS, listOf("bluetooth", "perangkat")),
-        QuickSettingShortcut("display", Settings.ACTION_DISPLAY_SETTINGS, listOf("display", "layar", "brightness", "kecerahan")),
-        QuickSettingShortcut("sound", Settings.ACTION_SOUND_SETTINGS, listOf("sound", "suara", "volume", "audio")),
-        QuickSettingShortcut("battery", Intent.ACTION_POWER_USAGE_SUMMARY, listOf("battery", "baterai", "daya")),
-        QuickSettingShortcut("storage", Settings.ACTION_INTERNAL_STORAGE_SETTINGS, listOf("storage", "penyimpanan", "memori")),
-        QuickSettingShortcut("apps", Settings.ACTION_APPLICATION_SETTINGS, listOf("apps", "aplikasi")),
-        QuickSettingShortcut("security", Settings.ACTION_SECURITY_SETTINGS, listOf("security", "keamanan", "biometrik")),
+        QuickSettingShortcut("wifi", Settings.ACTION_WIFI_SETTINGS, listOf("wifi", "wi-fi", "internet", "jaringan", "hotspot")),
+        QuickSettingShortcut("bluetooth", Settings.ACTION_BLUETOOTH_SETTINGS, listOf("bluetooth", "perangkat", "devices")),
+        QuickSettingShortcut("display", Settings.ACTION_DISPLAY_SETTINGS, listOf("display", "layar", "brightness", "kecerahan", "screen")),
+        QuickSettingShortcut("sound", Settings.ACTION_SOUND_SETTINGS, listOf("sound", "suara", "volume", "audio", "vibration", "getar")),
+        QuickSettingShortcut("battery", Intent.ACTION_POWER_USAGE_SUMMARY, listOf("battery", "baterai", "daya", "power")),
+        QuickSettingShortcut("storage", Settings.ACTION_INTERNAL_STORAGE_SETTINGS, listOf("storage", "penyimpanan", "memori", "memory")),
+        QuickSettingShortcut("apps", Settings.ACTION_APPLICATION_SETTINGS, listOf("apps", "aplikasi", "installed")),
+        QuickSettingShortcut("security", Settings.ACTION_SECURITY_SETTINGS, listOf("security", "keamanan", "biometrik", "lock", "kunci", "pin", "fingerprint")),
     )
 
     open fun isContactsPermissionDeclaredInPackage(): Boolean {
@@ -116,8 +116,28 @@ open class ContactsAndSettingsSearchGateway(
     open fun matchSystemSettings(query: String): List<QuickSettingShortcut> {
         val trimmed = query.trim().lowercase()
         if (trimmed.length < 2) return emptyList()
+        val genericTokens = setOf("setting", "settings", "pengaturan", "setelan", "system", "sistem")
+        val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
         return settingsShortcuts.filter { item ->
-            item.keywords.any { kw -> kw.contains(trimmed) || trimmed.contains(kw) }
+            if (item.keywords.any { kw -> kw.contains(trimmed) || trimmed.contains(kw) }) {
+                true
+            } else if (tokens.size >= 2) {
+                var matchedSpecific = false
+                val allCovered = tokens.all { token ->
+                    val hit = item.keywords.any { kw ->
+                        kw == token || (token.length >= 2 && kw.contains(token)) || (kw.length >= 2 && token.contains(kw))
+                    }
+                    if (hit) {
+                        matchedSpecific = true
+                        true
+                    } else {
+                        token in genericTokens
+                    }
+                }
+                allCovered && matchedSpecific
+            } else {
+                false
+            }
         }
     }
 

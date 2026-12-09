@@ -1,8 +1,13 @@
 package app.aurora.launcher.feature.spotlight
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -13,10 +18,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +32,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,20 +43,22 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
@@ -65,6 +76,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,12 +97,14 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -103,6 +117,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -112,28 +127,38 @@ import app.aurora.launcher.core.data.repository.AppCatalogRepository
 import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.data.repository.SearchHistoryRepository
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
+import app.aurora.launcher.core.data.usecase.LaunchTarget
 import app.aurora.launcher.core.designsystem.AppIconTile
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.GlassSurface
+import app.aurora.launcher.core.designsystem.IconOverridePickerDialog
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.auroraFocusRing
+import app.aurora.launcher.core.designsystem.resolveIconShape
 import app.aurora.launcher.core.model.AppEntry
-import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.CalculationResult
+import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContactSearchResult
 import app.aurora.launcher.core.model.GlassTier
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.IconShapeOption
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.QuickSettingAction
+import app.aurora.launcher.core.model.ShortcutSearchResult
 import app.aurora.launcher.core.model.SpotlightResults
 import app.aurora.launcher.core.model.SpotlightSearchEngine
+import app.aurora.launcher.core.model.ViewportClassifier
+import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.ContactsAndSettingsSearchGateway
 import app.aurora.launcher.core.platform.IconCacheAndLoader
+import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.LauncherAppsGateway
 import app.aurora.launcher.core.platform.rememberAppIcon
+import app.aurora.launcher.core.platform.rememberShortcutIcon
 import kotlin.math.roundToInt
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.FlowPreview
@@ -142,10 +167,29 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+private tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {
+    is FragmentActivity -> this
+    is ContextWrapper -> baseContext.findFragmentActivity()
+    else -> null
+}
+
+internal fun defaultQuickSettingTitle(id: String): String = when (id) {
+    "wifi" -> "Wi-Fi & Internet"
+    "bluetooth" -> "Bluetooth Devices"
+    "display" -> "Display & Brightness"
+    "sound" -> "Sound & Vibration"
+    "battery" -> "Battery Usage"
+    "storage" -> "Device Storage"
+    "apps" -> "Installed Apps"
+    "security" -> "Security & Lock Screen"
+    else -> id.replaceFirstChar { it.uppercase() }
+}
 
 data class SpotlightUiState(
     val rawQuery: String = "",
@@ -154,23 +198,28 @@ data class SpotlightUiState(
     val settings: LauncherSettings = LauncherSettings(),
     val isContactsSupported: Boolean = false,
     val hasContactsPermission: Boolean = false,
+    val iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
+    val contextualRecommended: List<AppEntry> = emptyList(),
 )
 
 @OptIn(FlowPreview::class)
 @HiltViewModel
 class SpotlightViewModel @Inject constructor(
     private val appCatalogRepository: AppCatalogRepository,
-    settingsRepository: LauncherSettingsRepository,
+    private val settingsRepository: LauncherSettingsRepository,
     private val searchHistoryRepository: SearchHistoryRepository,
     private val contactsAndSettingsGateway: ContactsAndSettingsSearchGateway,
     val iconLoader: IconCacheAndLoader,
     private val dispatchers: AuroraDispatchers,
     private val workspaceRepository: WorkspaceRepository,
     private val launcherAppsGateway: LauncherAppsGateway,
+    val biometricAuthGateway: BiometricAuthGateway,
+    val iconPackGateway: IconPackGateway,
 ) : ViewModel() {
 
     private val queryFlow = MutableStateFlow("")
     private val contactsPermFlow = MutableStateFlow(contactsAndSettingsGateway.hasContactsPermission())
+    private val cachedShortcutsFlow = MutableStateFlow<List<ShortcutSearchResult>>(emptyList())
     private val isContactsDeclared: Boolean by lazy {
         contactsAndSettingsGateway.isContactsPermissionDeclaredInPackage()
     }
@@ -183,9 +232,28 @@ class SpotlightViewModel @Inject constructor(
         appCatalogRepository.allApps,
         settingsRepository.settings,
         searchHistoryRepository.recentQueries,
-    ) { rawQuery, effectiveQuery, apps, settings, history ->
+        contactsPermFlow,
+        appCatalogRepository.iconOverrides,
+        appCatalogRepository.contextualRecommendedApps,
+        cachedShortcutsFlow,
+    ) { args: Array<Any?> ->
+        val rawQuery = args[0] as String
+        val effectiveQuery = args[1] as String
+        @Suppress("UNCHECKED_CAST")
+        val apps = args[2] as List<AppEntry>
+        val settings = args[3] as LauncherSettings
+        @Suppress("UNCHECKED_CAST")
+        val history = args[4] as List<String>
+        val permFlag = args[5] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val iconOverrides = args[6] as Map<ComponentKey, IconOverrideSpec>
+        @Suppress("UNCHECKED_CAST")
+        val contextualRecommended = args[7] as List<AppEntry>
+        @Suppress("UNCHECKED_CAST")
+        val cachedShortcuts = args[8] as List<ShortcutSearchResult>
+
         val contactsSupported = isContactsDeclared
-        val hasPerm = contactsSupported && (contactsPermFlow.value || contactsAndSettingsGateway.hasContactsPermission())
+        val hasPerm = contactsSupported && (permFlag || contactsAndSettingsGateway.hasContactsPermission())
         val contacts = if (contactsSupported && settings.includeContactsInSearch && hasPerm && effectiveQuery.isNotBlank()) {
             contactsAndSettingsGateway.searchContacts(effectiveQuery).map {
                 ContactSearchResult(
@@ -202,7 +270,7 @@ class SpotlightViewModel @Inject constructor(
             contactsAndSettingsGateway.matchSystemSettings(effectiveQuery).map {
                 QuickSettingAction(
                     id = it.id,
-                    title = it.id,
+                    title = defaultQuickSettingTitle(it.id),
                     subtitle = it.settingsAction,
                     keywords = it.keywords,
                 )
@@ -216,6 +284,7 @@ class SpotlightViewModel @Inject constructor(
             apps = apps,
             quickSettings = quickSettings,
             contacts = contacts,
+            shortcuts = cachedShortcuts,
         )
 
         SpotlightUiState(
@@ -225,6 +294,8 @@ class SpotlightViewModel @Inject constructor(
             settings = settings,
             isContactsSupported = contactsSupported,
             hasContactsPermission = hasPerm,
+            iconOverrides = iconOverrides,
+            contextualRecommended = contextualRecommended.filter { !it.isHidden }.take(8),
         )
     }.flowOn(dispatchers.io)
      .stateIn(
@@ -239,6 +310,53 @@ class SpotlightViewModel @Inject constructor(
 
     fun refreshPermissions() {
         contactsPermFlow.value = contactsAndSettingsGateway.hasContactsPermission()
+    }
+
+    fun refreshShortcuts() {
+        viewModelScope.launch(dispatchers.io) {
+            val apps = appCatalogRepository.allApps.first()
+            val labelByPkgUser = apps.associate { (it.key.packageName to it.key.userSerial) to it.label }
+            val rawShortcuts = launcherAppsGateway.queryAllAppShortcuts(apps)
+            cachedShortcutsFlow.value = rawShortcuts.map { shortcut ->
+                val appLabel = labelByPkgUser[shortcut.packageName to shortcut.userSerial]
+                    ?: apps.firstOrNull { it.key.packageName == shortcut.packageName }?.label
+                    ?: shortcut.packageName
+                ShortcutSearchResult(shortcut = shortcut, appLabel = appLabel)
+            }
+        }
+    }
+
+    fun launchShortcut(shortcut: AppShortcutItem) {
+        launcherAppsGateway.launchShortcut(
+            packageName = shortcut.packageName,
+            shortcutId = shortcut.id,
+            userSerial = shortcut.userSerial,
+        )
+    }
+
+    fun shareApp(app: AppEntry, formattedMessage: String): Boolean {
+        return launcherAppsGateway.shareApp(app.key, app.label, formattedMessage)
+    }
+
+    fun setIconOverride(spec: IconOverrideSpec) {
+        viewModelScope.launch {
+            val oldOverride = uiState.value.iconOverrides[spec.component]
+            appCatalogRepository.setIconOverride(spec)
+            val oldPath = oldOverride?.customImagePath
+            if (!oldPath.isNullOrBlank() && oldPath != spec.customImagePath) {
+                iconLoader.deleteCustomIconOverrideFile(oldPath)
+            }
+            iconLoader.evict(spec.component, uiState.value.settings.selectedIconPackPackage, oldOverride)
+        }
+    }
+
+    fun clearIconOverride(key: ComponentKey) {
+        viewModelScope.launch {
+            val oldOverride = uiState.value.iconOverrides[key]
+            appCatalogRepository.clearIconOverride(key)
+            iconLoader.deleteCustomIconOverrideFile(oldOverride?.customImagePath)
+            iconLoader.evict(key, uiState.value.settings.selectedIconPackPackage, oldOverride)
+        }
     }
 
     fun commitQueryToHistoryIfEnabled() {
@@ -269,8 +387,13 @@ class SpotlightViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
-            val spec = uiState.value.settings.effectiveGridSpec(isTablet)
-            val added = workspaceRepository.addAppToHome(app.key, spec)
+            val settings = uiState.value.settings
+            val spec = settings.effectiveGridSpec(isTablet)
+            val added = workspaceRepository.addAppToHome(
+                component = app.key,
+                gridSpec = spec,
+                reservePage0TopRow = settings.showSmartHeaderOnPage1,
+            )
             onResult(added)
         }
     }
@@ -286,6 +409,11 @@ class SpotlightViewModel @Inject constructor(
     fun setAppLocked(key: ComponentKey, locked: Boolean) {
         viewModelScope.launch {
             appCatalogRepository.setAppLocked(key, locked)
+            if (locked) {
+                settingsRepository.updateSettings { current ->
+                    if (current.biometricAppLockEnabled) current else current.copy(biometricAppLockEnabled = true)
+                }
+            }
         }
     }
 
@@ -306,30 +434,65 @@ fun SpotlightOverlay(
     onLaunchApp: (ComponentKey) -> Unit,
     onShowMessage: (String) -> Unit = {},
     viewModel: SpotlightViewModel = hiltViewModel(),
+    onLaunchShortcut: ((LaunchTarget) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
+    val rootFocusRequester = remember { FocusRequester() }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
-    val isTablet = configuration.screenWidthDp >= 600
+    val isTablet = ViewportClassifier.isTabletViewport(
+        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+        screenWidthDp = configuration.screenWidthDp,
+        screenHeightDp = configuration.screenHeightDp,
+    )
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val addedNotice = stringResource(R.string.home_grid_added_notice)
     val fullNotice = stringResource(R.string.home_grid_full_notice)
     val lockedNotice = stringResource(R.string.home_grid_locked_notice)
     val calculationCopiedNotice = stringResource(R.string.spotlight_calculation_copied)
+    val iconUpdatedNotice = stringResource(R.string.icon_override_updated_notice)
+    val iconResetNotice = stringResource(R.string.icon_override_reset_notice)
+    val unlockSettingsTitle = stringResource(R.string.biometric_unlock_settings_title)
+    val unlockSettingsSubtitle = stringResource(R.string.biometric_unlock_settings_subtitle)
     var actionTargetApp by remember { mutableStateOf<AppEntry?>(null) }
+    var iconOverrideTargetApp by remember { mutableStateOf<AppEntry?>(null) }
+    var pendingPhotoPickTarget by remember { mutableStateOf<ComponentKey?>(null) }
     var uninstallConfirmTarget by remember { mutableStateOf<AppEntry?>(null) }
 
     val dismissWithFocusClear: () -> Unit = {
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
         actionTargetApp = null
+        iconOverrideTargetApp = null
         uninstallConfirmTarget = null
         onDismiss()
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        val targetKey = pendingPhotoPickTarget
+        pendingPhotoPickTarget = null
+        if (uri != null && targetKey != null) {
+            scope.launch {
+                val importedPath = viewModel.iconLoader.importCustomIconFromUri(uri, targetKey)
+                if (importedPath != null) {
+                    viewModel.setIconOverride(
+                        IconOverrideSpec(
+                            component = targetKey,
+                            customImagePath = importedPath,
+                        ),
+                    )
+                    onShowMessage(iconUpdatedNotice)
+                }
+            }
+        }
     }
 
     val contactsPermLauncher = rememberLauncherForActivityResult(
@@ -341,14 +504,22 @@ fun SpotlightOverlay(
     LaunchedEffect(visible, initialQuery) {
         if (visible) {
             viewModel.refreshPermissions()
+            viewModel.refreshShortcuts()
             if (initialQuery.isNotEmpty()) {
                 viewModel.updateQuery(initialQuery)
             }
-            runCatching { focusRequester.requestFocus() }
+            val focusedInput = runCatching {
+                focusRequester.requestFocus()
+                true
+            }.getOrDefault(false)
+            if (!focusedInput) {
+                runCatching { rootFocusRequester.requestFocus() }
+            }
         } else {
             keyboardController?.hide()
             focusManager.clearFocus(force = true)
             actionTargetApp = null
+            iconOverrideTargetApp = null
             uninstallConfirmTarget = null
             viewModel.updateQuery("")
         }
@@ -357,6 +528,9 @@ fun SpotlightOverlay(
     if (visible) {
         BackHandler(onBack = dismissWithFocusClear)
     }
+    BackHandler(enabled = uninstallConfirmTarget != null) { uninstallConfirmTarget = null }
+    BackHandler(enabled = iconOverrideTargetApp != null) { iconOverrideTargetApp = null }
+    BackHandler(enabled = actionTargetApp != null) { actionTargetApp = null }
 
     AnimatedVisibility(
         visible = visible,
@@ -368,11 +542,20 @@ fun SpotlightOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.54f))
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
                 .imePadding()
+                .focusRequester(rootFocusRequester)
+                .focusable()
                 .onPreviewKeyEvent { ev ->
-                    if (ev.type == KeyEventType.KeyUp && ev.key == Key.Escape) {
-                        dismissWithFocusClear()
+                    if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                        if (ev.type == KeyEventType.KeyUp) {
+                            when {
+                                uninstallConfirmTarget != null -> uninstallConfirmTarget = null
+                                iconOverrideTargetApp != null -> iconOverrideTargetApp = null
+                                actionTargetApp != null -> actionTargetApp = null
+                                else -> dismissWithFocusClear()
+                            }
+                        }
                         true
                     } else {
                         false
@@ -429,7 +612,15 @@ fun SpotlightOverlay(
                             },
                             trailingIcon = {
                                 if (state.rawQuery.isNotEmpty()) {
-                                    IconButton(onClick = { viewModel.updateQuery("") }) {
+                                    IconButton(
+                                        onClick = { viewModel.updateQuery("") },
+                                        modifier = Modifier
+                                            .defaultMinSize(
+                                                minWidth = AuroraSpacing.minTouchTarget,
+                                                minHeight = AuroraSpacing.minTouchTarget,
+                                            )
+                                            .auroraFocusRing(CircleShape),
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Outlined.Clear,
                                             contentDescription = stringResource(R.string.action_clear),
@@ -441,10 +632,19 @@ fun SpotlightOverlay(
                             keyboardActions = KeyboardActions(
                                 onSearch = {
                                     val topApp = state.results.matchingApps.firstOrNull()
+                                    val topShortcut = state.results.matchingShortcuts.firstOrNull()
                                     if (topApp != null) {
                                         viewModel.commitQueryToHistoryIfEnabled()
                                         dismissWithFocusClear()
                                         onLaunchApp(topApp.key)
+                                    } else if (topShortcut != null) {
+                                        viewModel.commitQueryToHistoryIfEnabled()
+                                        dismissWithFocusClear()
+                                        if (onLaunchShortcut != null) {
+                                            onLaunchShortcut(LaunchTarget.Dynamic(topShortcut.shortcut))
+                                        } else {
+                                            viewModel.launchShortcut(topShortcut.shortcut)
+                                        }
                                     } else {
                                         val calc = state.results.calculationResult
                                         if (calc != null) {
@@ -465,10 +665,12 @@ fun SpotlightOverlay(
 
                         IconButton(
                             onClick = dismissWithFocusClear,
-                            modifier = Modifier.defaultMinSize(
-                                minWidth = AuroraSpacing.minTouchTarget,
-                                minHeight = AuroraSpacing.minTouchTarget,
-                            ),
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
@@ -488,16 +690,42 @@ fun SpotlightOverlay(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         if (state.rawQuery.isBlank()) {
-                            if (state.results.suggestedApps.isNotEmpty()) {
+                            val useContextualRecs = state.settings.contextualRecommendationsEnabled &&
+                                state.contextualRecommended.isNotEmpty()
+                            val headerApps = if (useContextualRecs) {
+                                state.contextualRecommended
+                            } else {
+                                state.results.suggestedApps
+                            }
+                            val headerTitleRes = if (useContextualRecs) {
+                                R.string.spotlight_section_recommended
+                            } else {
+                                R.string.spotlight_section_suggested
+                            }
+
+                            if (headerApps.isEmpty() && state.recentQueries.isEmpty()) {
+                                item(key = "initial_empty_hint") {
+                                    Text(
+                                        text = stringResource(R.string.spotlight_empty_hint),
+                                        style = AuroraTypography.bodyMedium,
+                                        color = palette.onSurfaceSecondary,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = AuroraSpacing.md, horizontal = AuroraSpacing.xs),
+                                    )
+                                }
+                            }
+
+                            if (headerApps.isNotEmpty()) {
                                 item(key = "header_suggested") {
                                     Text(
-                                        text = stringResource(R.string.spotlight_section_suggested),
+                                        text = stringResource(headerTitleRes),
                                         style = AuroraTypography.titleMedium,
                                         color = palette.onSurfaceSecondary,
                                     )
                                 }
                                 item(key = "grid_suggested") {
-                                    val chunked = state.results.suggestedApps.chunked(4)
+                                    val chunked = headerApps.chunked(4)
                                     Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
                                         chunked.forEach { rowApps ->
                                             Row(
@@ -505,7 +733,12 @@ fun SpotlightOverlay(
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 rowApps.forEach { app ->
-                                                    val bmp = rememberAppIcon(viewModel.iconLoader, app.key, pack)
+                                                    val bmp = rememberAppIcon(
+                                                        iconLoader = viewModel.iconLoader,
+                                                        key = app.key,
+                                                        iconPackPackage = pack,
+                                                        overrideSpec = state.iconOverrides[app.key],
+                                                    )
                                                     AppIconTile(
                                                         label = app.label,
                                                         iconBitmap = bmp,
@@ -549,8 +782,16 @@ fun SpotlightOverlay(
                                             text = stringResource(R.string.spotlight_section_history),
                                             style = AuroraTypography.titleMedium,
                                             color = palette.onSurfaceSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
                                         )
-                                        TextButton(onClick = viewModel::clearHistory) {
+                                        TextButton(
+                                            onClick = viewModel::clearHistory,
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                        ) {
                                             Text(
                                                 text = stringResource(R.string.spotlight_clear_history),
                                                 color = palette.accent,
@@ -566,6 +807,7 @@ fun SpotlightOverlay(
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
                                             .clip(RoundedCornerShape(AuroraRadii.input))
+                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
                                             .clickable { viewModel.updateQuery(q) }
                                             .padding(horizontal = AuroraSpacing.sm, vertical = AuroraSpacing.xs),
                                     ) {
@@ -578,6 +820,9 @@ fun SpotlightOverlay(
                                             text = q,
                                             style = AuroraTypography.bodyLarge,
                                             color = palette.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
                                         )
                                     }
                                 }
@@ -590,7 +835,8 @@ fun SpotlightOverlay(
                                         shape = RoundedCornerShape(AuroraRadii.input),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                                     ) {
                                         Text(
                                             text = stringResource(R.string.spotlight_contacts_permission_cta),
@@ -601,11 +847,13 @@ fun SpotlightOverlay(
                             }
 
                             val hasAnyMatch = state.results.matchingApps.isNotEmpty() ||
+                                state.results.matchingShortcuts.isNotEmpty() ||
                                 state.results.matchingSettings.isNotEmpty() ||
                                 state.results.matchingContacts.isNotEmpty() ||
                                 state.results.calculationResult != null
+                            val isResultsSettled = state.results.query == state.rawQuery.trim()
 
-                            if (!hasAnyMatch) {
+                            if (isResultsSettled && !hasAnyMatch) {
                                 item(key = "empty_search") {
                                     Column(
                                         verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
@@ -658,7 +906,12 @@ fun SpotlightOverlay(
                                     )
                                 }
                                 items(state.results.matchingApps.take(12), key = { it.key.asCompactKey() }) { app ->
-                                    val bmp = rememberAppIcon(viewModel.iconLoader, app.key, pack)
+                                    val bmp = rememberAppIcon(
+                                        iconLoader = viewModel.iconLoader,
+                                        key = app.key,
+                                        iconPackPackage = pack,
+                                        overrideSpec = state.iconOverrides[app.key],
+                                    )
                                     SwipeableAppSearchResultRow(
                                         app = app,
                                         iconBitmap = bmp,
@@ -697,6 +950,92 @@ fun SpotlightOverlay(
                                 }
                             }
 
+                            if (state.results.matchingShortcuts.isNotEmpty()) {
+                                item(key = "header_shortcuts") {
+                                    Text(
+                                        text = stringResource(R.string.spotlight_section_shortcuts),
+                                        style = AuroraTypography.titleMedium,
+                                        color = palette.onSurfaceSecondary,
+                                    )
+                                }
+                                items(
+                                    items = state.results.matchingShortcuts.take(8),
+                                    key = { "sc_${it.shortcut.packageName}_${it.shortcut.userSerial}_${it.shortcut.id}" },
+                                ) { match ->
+                                    val sc = match.shortcut
+                                    val shortcutBmp = rememberShortcutIcon(
+                                        iconLoader = viewModel.iconLoader,
+                                        packageName = sc.packageName,
+                                        shortcutId = sc.id,
+                                        userSerial = sc.userSerial,
+                                        iconPackPackage = pack,
+                                    )
+                                    val resolvedIconShape = remember(iconShape) { resolveIconShape(iconShape) }
+                                    val displayLabel = sc.shortLabel.ifBlank { sc.longLabel }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 52.dp)
+                                            .clip(RoundedCornerShape(AuroraRadii.input))
+                                            .background(palette.surface)
+                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
+                                            .clickable(role = Role.Button) {
+                                                viewModel.commitQueryToHistoryIfEnabled()
+                                                dismissWithFocusClear()
+                                                if (onLaunchShortcut != null) {
+                                                    onLaunchShortcut(LaunchTarget.Dynamic(sc))
+                                                } else {
+                                                    viewModel.launchShortcut(sc)
+                                                }
+                                            }
+                                            .padding(horizontal = AuroraSpacing.sm, vertical = AuroraSpacing.xs),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(resolvedIconShape)
+                                                .background(palette.surfaceVariant),
+                                        ) {
+                                            if (shortcutBmp != null) {
+                                                Image(
+                                                    bitmap = shortcutBmp,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Bolt,
+                                                    contentDescription = null,
+                                                    tint = palette.accent,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = displayLabel,
+                                                style = AuroraTypography.bodyLarge,
+                                                color = palette.onSurface,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = match.appLabel,
+                                                style = AuroraTypography.labelMedium,
+                                                color = palette.onSurfaceSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             if (state.results.matchingSettings.isNotEmpty()) {
                                 item(key = "header_settings") {
                                     Text(
@@ -706,7 +1045,7 @@ fun SpotlightOverlay(
                                     )
                                 }
                                 items(state.results.matchingSettings, key = { "set_${it.id}" }) { setting ->
-                                    val localizedLabel = localizedSettingTitle(setting.id)
+                                    val localizedLabel = localizedSettingTitle(setting.id, setting.title)
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
@@ -739,6 +1078,9 @@ fun SpotlightOverlay(
                                             text = localizedLabel,
                                             style = AuroraTypography.bodyLarge,
                                             color = palette.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
                                         )
                                     }
                                 }
@@ -761,6 +1103,7 @@ fun SpotlightOverlay(
                                             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
                                             .clip(RoundedCornerShape(AuroraRadii.input))
                                             .border(1.dp, palette.outline.copy(alpha = 0.2f), RoundedCornerShape(AuroraRadii.input))
+                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
                                             .clickable {
                                                 viewModel.commitQueryToHistoryIfEnabled()
                                                 viewModel.openContact(contact.lookupUri)
@@ -785,6 +1128,9 @@ fun SpotlightOverlay(
                                             text = contact.displayName,
                                             style = AuroraTypography.bodyLarge,
                                             color = palette.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
                                         )
                                     }
                                 }
@@ -802,7 +1148,10 @@ fun SpotlightOverlay(
             onDismissRequest = { actionTargetApp = null },
             title = { Text(currentActionApp.label) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
                     ActionSheetRow(stringResource(R.string.quick_action_add_to_home)) {
                         if (state.settings.desktopLocked) {
                             onShowMessage(lockedNotice)
@@ -813,6 +1162,21 @@ fun SpotlightOverlay(
                         }
                         actionTargetApp = null
                     }
+                    ActionSheetRow(stringResource(R.string.quick_action_change_icon)) {
+                        val target = currentActionApp
+                        actionTargetApp = null
+                        iconOverrideTargetApp = target
+                    }
+                    val shareMessage = stringResource(
+                        R.string.share_app_message,
+                        currentActionApp.label,
+                        currentActionApp.key.packageName,
+                    )
+                    ActionSheetRow(stringResource(R.string.quick_action_share_app)) {
+                        val target = currentActionApp
+                        actionTargetApp = null
+                        viewModel.shareApp(target, shareMessage)
+                    }
                     ActionSheetRow(
                         if (currentActionApp.isLocked) {
                             stringResource(R.string.quick_action_unlock_app)
@@ -820,8 +1184,27 @@ fun SpotlightOverlay(
                             stringResource(R.string.quick_action_lock_app)
                         },
                     ) {
-                        viewModel.setAppLocked(currentActionApp.key, !currentActionApp.isLocked)
+                        val target = currentActionApp
                         actionTargetApp = null
+                        if (target.isLocked) {
+                            val activity = context.findFragmentActivity()
+                            if (activity != null && viewModel.biometricAuthGateway.isAuthenticationAvailable()) {
+                                scope.launch {
+                                    val authenticated = viewModel.biometricAuthGateway.authenticate(
+                                        activity = activity,
+                                        title = unlockSettingsTitle,
+                                        subtitle = unlockSettingsSubtitle,
+                                    )
+                                    if (authenticated) {
+                                        viewModel.setAppLocked(target.key, false)
+                                    }
+                                }
+                            } else {
+                                viewModel.setAppLocked(target.key, false)
+                            }
+                        } else {
+                            viewModel.setAppLocked(target.key, true)
+                        }
                     }
                     ActionSheetRow(stringResource(R.string.quick_action_hide_app)) {
                         viewModel.setAppHidden(currentActionApp.key, true)
@@ -849,15 +1232,73 @@ fun SpotlightOverlay(
         )
     }
 
+    val currentIconOverrideApp = iconOverrideTargetApp
+    if (currentIconOverrideApp != null) {
+        IconOverridePickerDialog(
+            appLabel = currentIconOverrideApp.label,
+            activeIconPackPackage = state.settings.selectedIconPackPackage,
+            hasOverride = state.iconOverrides.containsKey(currentIconOverrideApp.key),
+            onDismiss = { iconOverrideTargetApp = null },
+            onPickPhoto = {
+                pendingPhotoPickTarget = currentIconOverrideApp.key
+                iconOverrideTargetApp = null
+                runCatching {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                }
+            },
+            onLoadPackDrawables = { pack ->
+                viewModel.iconPackGateway.listDrawablesInPack(pack)
+            },
+            onLoadPackDrawablePreview = { pack, drawableName ->
+                viewModel.iconLoader.loadPackDrawablePreview(pack, drawableName)
+            },
+            onSelectPackDrawable = { pack, drawableName ->
+                iconOverrideTargetApp = null
+                viewModel.setIconOverride(
+                    IconOverrideSpec(
+                        component = currentIconOverrideApp.key,
+                        iconPackPackage = pack,
+                        drawableName = drawableName,
+                    ),
+                )
+                onShowMessage(iconUpdatedNotice)
+            },
+            onResetDefault = {
+                iconOverrideTargetApp = null
+                viewModel.clearIconOverride(currentIconOverrideApp.key)
+                onShowMessage(iconResetNotice)
+            },
+        )
+    }
+
+    // Uninstall confirmation protected by filterTouchesWhenObscured (section 11.3)
+    val hostView = LocalView.current
     val confirmingApp = uninstallConfirmTarget
+    DisposableEffect(confirmingApp != null) {
+        val prev = hostView.filterTouchesWhenObscured
+        if (confirmingApp != null) hostView.filterTouchesWhenObscured = true
+        onDispose { hostView.filterTouchesWhenObscured = prev }
+    }
     if (confirmingApp != null) {
         AlertDialog(
             onDismissRequest = { uninstallConfirmTarget = null },
             title = {
-                Text(stringResource(R.string.quick_action_uninstall_confirm_title, confirmingApp.label))
+                val dialogView = LocalView.current
+                DisposableEffect(dialogView) {
+                    val prev = dialogView.filterTouchesWhenObscured
+                    dialogView.filterTouchesWhenObscured = true
+                    onDispose { dialogView.filterTouchesWhenObscured = prev }
+                }
+                Text(
+                    text = stringResource(R.string.quick_action_uninstall_confirm_title, confirmingApp.label),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             },
             text = {
-                Text(stringResource(R.string.quick_action_uninstall_confirm_body, confirmingApp.label))
+                Text(stringResource(R.string.quick_action_uninstall_confirm_body))
             },
             confirmButton = {
                 TextButton(
@@ -871,6 +1312,7 @@ fun SpotlightOverlay(
                     Text(
                         text = stringResource(R.string.quick_action_uninstall),
                         color = palette.error,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             },
@@ -910,69 +1352,75 @@ private fun SwipeableAppSearchResultRow(
 
     val actionButtonsWidthDp = if (!app.isSystemApp) 168.dp else 112.dp
     val maxSwipePx = with(density) { -actionButtonsWidthDp.toPx() }
+    val actionsRevealed = offsetX.value < -4f
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(AuroraRadii.input)),
     ) {
-        Row(
-            modifier = Modifier
-                .matchParentSize()
-                .padding(horizontal = AuroraSpacing.xs),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(
-                onClick = {
-                    coroutineScope.launch { offsetX.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) }
-                    onQuickAction(SpotlightQuickAction.ADD_TO_HOME)
-                },
+        if (actionsRevealed) {
+            Row(
                 modifier = Modifier
-                    .size(44.dp)
-                    .background(palette.accent.copy(alpha = 0.15f), CircleShape),
+                    .matchParentSize()
+                    .padding(horizontal = AuroraSpacing.xs),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = stringResource(R.string.quick_action_add_to_home),
-                    tint = palette.accent,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Spacer(modifier = Modifier.width(AuroraSpacing.xs))
-            IconButton(
-                onClick = {
-                    coroutineScope.launch { offsetX.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) }
-                    onQuickAction(SpotlightQuickAction.APP_INFO)
-                },
-                modifier = Modifier
-                    .size(44.dp)
-                    .background(palette.surfaceVariant, CircleShape),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = stringResource(R.string.quick_action_app_info),
-                    tint = palette.onSurface,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            if (!app.isSystemApp) {
+                IconButton(
+                    onClick = {
+                        coroutineScope.launch { offsetX.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) }
+                        onQuickAction(SpotlightQuickAction.ADD_TO_HOME)
+                    },
+                    modifier = Modifier
+                        .size(AuroraSpacing.minTouchTarget)
+                        .background(palette.accent.copy(alpha = 0.15f), CircleShape)
+                        .auroraFocusRing(CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = stringResource(R.string.quick_action_add_to_home),
+                        tint = palette.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
                 Spacer(modifier = Modifier.width(AuroraSpacing.xs))
                 IconButton(
                     onClick = {
                         coroutineScope.launch { offsetX.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) }
-                        onQuickAction(SpotlightQuickAction.UNINSTALL)
+                        onQuickAction(SpotlightQuickAction.APP_INFO)
                     },
                     modifier = Modifier
-                        .size(44.dp)
-                        .background(palette.error.copy(alpha = 0.15f), CircleShape),
+                        .size(AuroraSpacing.minTouchTarget)
+                        .background(palette.surfaceVariant, CircleShape)
+                        .auroraFocusRing(CircleShape),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = stringResource(R.string.quick_action_uninstall),
-                        tint = palette.error,
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = stringResource(R.string.quick_action_app_info),
+                        tint = palette.onSurface,
                         modifier = Modifier.size(20.dp),
                     )
+                }
+                if (!app.isSystemApp) {
+                    Spacer(modifier = Modifier.width(AuroraSpacing.xs))
+                    IconButton(
+                        onClick = {
+                            coroutineScope.launch { offsetX.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) }
+                            onQuickAction(SpotlightQuickAction.UNINSTALL)
+                        },
+                        modifier = Modifier
+                            .size(AuroraSpacing.minTouchTarget)
+                            .background(palette.error.copy(alpha = 0.15f), CircleShape)
+                            .auroraFocusRing(CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = stringResource(R.string.quick_action_uninstall),
+                            tint = palette.error,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1067,6 +1515,9 @@ private fun SwipeableAppSearchResultRow(
                 style = AuroraTypography.bodyLarge,
                 color = palette.onSurface,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -1078,12 +1529,14 @@ private fun ActionSheetRow(
     onClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
+    val rowShape = RoundedCornerShape(AuroraRadii.input)
     Box(
         contentAlignment = Alignment.CenterStart,
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-            .clip(RoundedCornerShape(AuroraRadii.input))
+            .clip(rowShape)
+            .auroraFocusRing(rowShape)
             .clickable(onClick = onClick)
             .padding(horizontal = AuroraSpacing.sm),
     ) {
@@ -1091,12 +1544,14 @@ private fun ActionSheetRow(
             text = label,
             style = AuroraTypography.bodyLarge,
             color = palette.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
 @Composable
-private fun localizedSettingTitle(id: String): String = when (id) {
+private fun localizedSettingTitle(id: String, fallback: String): String = when (id) {
     "wifi" -> stringResource(R.string.spotlight_setting_wifi)
     "bluetooth" -> stringResource(R.string.spotlight_setting_bluetooth)
     "display" -> stringResource(R.string.spotlight_setting_display)
@@ -1105,7 +1560,7 @@ private fun localizedSettingTitle(id: String): String = when (id) {
     "storage" -> stringResource(R.string.spotlight_setting_storage)
     "apps" -> stringResource(R.string.spotlight_setting_apps)
     "security" -> stringResource(R.string.spotlight_setting_security)
-    else -> id
+    else -> fallback
 }
 
 @Composable
@@ -1116,7 +1571,7 @@ private fun CalculationResultCard(
 ) {
     val palette = AuroraTheme.palette
     val shape = RoundedCornerShape(AuroraRadii.card)
-    val copyActionLabel = stringResource(R.string.spotlight_calculation_copied)
+    val copyActionLabel = stringResource(R.string.spotlight_calc_copy_action)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
@@ -1126,6 +1581,7 @@ private fun CalculationResultCard(
             .clip(shape)
             .background(palette.surfaceVariant.copy(alpha = 0.85f))
             .border(1.dp, palette.glassHairline.copy(alpha = 0.40f), shape)
+            .auroraFocusRing(shape)
             .clickable(
                 onClick = onClick,
                 role = Role.Button,

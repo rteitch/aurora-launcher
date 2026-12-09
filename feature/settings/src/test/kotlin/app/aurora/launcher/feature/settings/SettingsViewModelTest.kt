@@ -1,16 +1,24 @@
 package app.aurora.launcher.feature.settings
 
+import android.net.Uri
 import app.aurora.launcher.core.common.AuroraDispatchers
+import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.GridPreset
+import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
+import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.SwipeUpAction
 import app.aurora.launcher.core.model.ThemeMode
 import app.aurora.launcher.core.model.WallpaperStyle
+import app.aurora.launcher.core.model.WorkspacePage
+import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.ContactsAndSettingsSearchGateway
+import app.aurora.launcher.core.platform.CustomWallpaperImportResult
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.NotificationBadgeGateway
@@ -66,11 +74,35 @@ class SettingsViewModelTest {
         Dispatchers.resetMain()
     }
 
+    private class TestWallpaperGateway(
+        var importResult: SystemResult<CustomWallpaperImportResult> = SystemResult.Failure("Decode failed"),
+        var presentPaths: MutableSet<String> = mutableSetOf(),
+    ) : WallpaperGateway() {
+        var deleteCalls: Int = 0
+
+        override suspend fun importCustomWallpaperFromUri(uri: Uri): SystemResult<CustomWallpaperImportResult> = importResult
+
+        override fun deleteCustomWallpapers() {
+            deleteCalls++
+            presentPaths.clear()
+        }
+
+        override fun isCustomWallpaperPresent(path: String?): Boolean = path != null && path in presentPaths
+    }
+
+    private class TestBiometricGateway(
+        private val available: Boolean,
+    ) : BiometricAuthGateway() {
+        override fun isAuthenticationAvailable(): Boolean = available
+    }
+
     private fun createViewModel(
         settingsRepo: FakeSettingsRepository = FakeSettingsRepository(),
         appCatalogRepo: FakeAppCatalogRepository = FakeAppCatalogRepository(listOf(hiddenApp)),
         workspaceRepo: FakeWorkspaceRepository = FakeWorkspaceRepository(),
         backupRepo: FakeBackupRepository = FakeBackupRepository(),
+        wallpaperGateway: WallpaperGateway = WallpaperGateway(),
+        biometricGateway: BiometricAuthGateway = BiometricAuthGateway(),
     ): SettingsViewModel {
         return SettingsViewModel(
             context = null,
@@ -78,13 +110,13 @@ class SettingsViewModelTest {
             appCatalogRepository = appCatalogRepo,
             workspaceRepository = workspaceRepo,
             backupRepository = backupRepo,
-            wallpaperGateway = WallpaperGateway(),
+            wallpaperGateway = wallpaperGateway,
             roleGateway = RoleGateway(),
             iconPackGateway = IconPackGateway(),
             iconLoader = IconCacheAndLoader(),
             badgeGateway = NotificationBadgeGateway(),
             contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(),
-            biometricGateway = BiometricAuthGateway(),
+            biometricGateway = biometricGateway,
             widgetHostManager = AppWidgetHostManager(),
             dispatchers = auroraDispatchers,
         )
@@ -205,6 +237,154 @@ class SettingsViewModelTest {
 
         assertEquals("Restored 0 items", viewModel.uiState.value.statusBanner)
         assertEquals("test-passphrase", backupRepo.lastImportPassphrase)
+    }
+
+    @Test
+    fun `clearCustomWallpaper and handleMissingCustomWallpaper reset custom wallpaper state cleanly`() = runTest(testDispatcher) {
+        val gateway = TestWallpaperGateway(presentPaths = mutableSetOf("/files/wallpaper_custom_1.jpg"))
+        val settingsRepo = FakeSettingsRepository(
+            LauncherSettings(
+                wallpaperStyle = WallpaperStyle.CUSTOM_IMAGE,
+                customWallpaperPath = "/files/wallpaper_custom_1.jpg",
+                customWallpaperIsLight = true,
+            ),
+        )
+        val viewModel = createViewModel(settingsRepo = settingsRepo, wallpaperGateway = gateway)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.hasValidCustomWallpaper)
+        assertFalse(viewModel.uiState.value.isCustomWallpaperMissing)
+
+        viewModel.clearCustomWallpaper()
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.deleteCalls)
+        assertEquals(WallpaperStyle.BOREALIS_TWILIGHT, viewModel.uiState.value.settings.wallpaperStyle)
+        assertNull(viewModel.uiState.value.settings.customWallpaperPath)
+        assertFalse(viewModel.uiState.value.settings.customWallpaperIsLight)
+
+        // Simulate missing custom file fallback
+        settingsRepo.updateSettings {
+            it.copy(
+                wallpaperStyle = WallpaperStyle.CUSTOM_IMAGE,
+                customWallpaperPath = "/files/deleted.jpg",
+                customWallpaperIsLight = true,
+            )
+        }
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isCustomWallpaperMissing)
+
+        viewModel.handleMissingCustomWallpaper("Custom wallpaper missing")
+        advanceUntilIdle()
+        assertEquals(WallpaperStyle.BOREALIS_TWILIGHT, viewModel.uiState.value.settings.wallpaperStyle)
+        assertNull(viewModel.uiState.value.settings.customWallpaperPath)
+        assertEquals("Custom wallpaper missing", viewModel.uiState.value.statusBanner)
+    }
+
+    @Test
+    fun `changeDockSlots, changeAdaptiveTabletGrid, and restoreSnapshot sync workspace GridSpec`() = runTest(testDispatcher) {
+        val workspaceRepo = FakeWorkspaceRepository(
+            WorkspaceSnapshot(
+                pages = listOf(WorkspacePage(PageId(1L), 0, emptyList())),
+                dockItems = emptyList(),
+                gridSpec = GridSpec(columns = 5, rows = 5, dockSlots = 5),
+            ),
+        )
+        val viewModel = createViewModel(workspaceRepo = workspaceRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.changeDockSlots(5, isTablet = false)
+        advanceUntilIdle()
+        assertEquals(5, viewModel.uiState.value.settings.dockSlots)
+        assertEquals(5, workspaceRepo.current.value.gridSpec.dockSlots)
+
+        viewModel.changeAdaptiveTabletGrid(false, isTablet = true)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.settings.adaptiveTabletGrid)
+
+        // Restore snapshot whose GridSpec is 5x5 with 5 dock slots -> syncs settings + shows notice
+        workspaceRepo.current.value = workspaceRepo.current.value.copy(
+            gridSpec = GridSpec(columns = 5, rows = 5, dockSlots = 5),
+        )
+        viewModel.restoreSnapshot(snapshotId = 1L, restoredNotice = "Snapshot restored.")
+        advanceUntilIdle()
+        assertEquals(GridPreset.GRID_5X5, viewModel.uiState.value.settings.gridPreset)
+        assertEquals(5, viewModel.uiState.value.settings.dockSlots)
+        assertEquals("Snapshot restored.", viewModel.uiState.value.statusBanner)
+    }
+
+    @Test
+    fun `authenticateForProtectedAction allows when unavailable and blocks null activity when available`() = runTest(testDispatcher) {
+        var grantedWhenUnavailable = false
+        val unlockedVm = createViewModel(biometricGateway = TestBiometricGateway(available = false))
+        unlockedVm.authenticateForProtectedAction(
+            activity = null,
+            title = "Verify",
+            subtitle = "Confirm",
+            onGranted = { grantedWhenUnavailable = true },
+        )
+        advanceUntilIdle()
+        assertTrue(grantedWhenUnavailable)
+
+        var grantedWithoutActivity = false
+        val lockedVm = createViewModel(biometricGateway = TestBiometricGateway(available = true))
+        lockedVm.authenticateForProtectedAction(
+            activity = null,
+            title = "Verify",
+            subtitle = "Confirm",
+            onGranted = { grantedWithoutActivity = true },
+        )
+        advanceUntilIdle()
+        assertFalse(grantedWithoutActivity)
+    }
+
+    @Test
+    fun `swipeUpAction and wallpaperDimAlpha update cleanly`() = runTest(testDispatcher) {
+        val viewModel = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.updateSettings {
+            it.copy(
+                swipeUpAction = SwipeUpAction.SPOTLIGHT,
+                wallpaperDimAlpha = 0.35f,
+            )
+        }
+        advanceUntilIdle()
+
+        assertEquals(SwipeUpAction.SPOTLIGHT, viewModel.uiState.value.settings.swipeUpAction)
+        assertEquals(0.35f, viewModel.uiState.value.settings.wallpaperDimAlpha, 0.0001f)
+    }
+
+    @Test
+    fun `wallpaperParallaxEnabled and contextualRecommendationsEnabled toggle cleanly`() = runTest(testDispatcher) {
+        val viewModel = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.settings.wallpaperParallaxEnabled)
+        assertTrue(viewModel.uiState.value.settings.contextualRecommendationsEnabled)
+
+        viewModel.updateSettings {
+            it.copy(
+                wallpaperParallaxEnabled = false,
+                contextualRecommendationsEnabled = false,
+            )
+        }
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.settings.wallpaperParallaxEnabled)
+        assertFalse(viewModel.uiState.value.settings.contextualRecommendationsEnabled)
     }
 }
 

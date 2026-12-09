@@ -3,14 +3,17 @@ package app.aurora.launcher.feature.settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,21 +22,35 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.foundation.focusable
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,6 +74,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -66,9 +85,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -93,16 +115,20 @@ import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
+import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.auroraFocusRing
+import app.aurora.launcher.core.designsystem.evictWallpaperBitmapCache
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.DoubleTapAction
 import app.aurora.launcher.core.model.GlassIntensity
 import app.aurora.launcher.core.model.GlassTier
 import app.aurora.launcher.core.model.GridPreset
+import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.IconShapeOption
 import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.SwipeUpAction
 import app.aurora.launcher.core.model.ThemeMode
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.platform.AppWidgetHostManager
@@ -151,6 +177,8 @@ data class SettingsUiState(
     val badgeCapability: BadgeServiceCapability = BadgeServiceCapability.UNSUPPORTED_IN_BUILD,
     val isContactsSearchSupported: Boolean = false,
     val isBiometricAvailable: Boolean = false,
+    val hasValidCustomWallpaper: Boolean = false,
+    val isCustomWallpaperMissing: Boolean = false,
     val statusBanner: String? = null,
     val canUndoLastGridChange: Boolean = false,
 )
@@ -202,6 +230,8 @@ class SettingsViewModel @Inject constructor(
             isPowerSaveMode = signals.isPowerSaveMode,
             isLiveWallpaperActive = signals.isLiveWallpaperActive,
         )
+        val hasCustomFile = wallpaperGateway.isCustomWallpaperPresent(settings.customWallpaperPath)
+        val customMissing = settings.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE && !hasCustomFile
         SettingsUiState(
             settings = settings,
             hiddenApps = apps.filter { it.isHidden },
@@ -211,6 +241,8 @@ class SettingsViewModel @Inject constructor(
             badgeCapability = capabilities.badgeCapability,
             isContactsSearchSupported = capabilities.isContactsSupported,
             isBiometricAvailable = biometricGateway.isAuthenticationAvailable(),
+            hasValidCustomWallpaper = hasCustomFile,
+            isCustomWallpaperMissing = customMissing,
             statusBanner = banner,
             canUndoLastGridChange = canUndo,
         )
@@ -255,39 +287,162 @@ class SettingsViewModel @Inject constructor(
             val oldSpec = current.effectiveGridSpec(isTablet)
             val updated = current.copy(gridPreset = newPreset)
             val newSpec = updated.effectiveGridSpec(isTablet)
-            workspaceRepository.reflowToGrid(oldSpec, newSpec)
+            workspaceRepository.reflowToGrid(
+                currentSpec = oldSpec,
+                targetSpec = newSpec,
+                reservePage0TopRow = current.showSmartHeaderOnPage1,
+            )
             settingsRepository.updateSettings { it.copy(gridPreset = newPreset) }
             bannerFlow.value = noticeMessage to true
         }
     }
 
-    fun undoLatestSnapshot() {
+    fun changeDockSlots(newSlots: Int, isTablet: Boolean) {
         viewModelScope.launch {
-            workspaceRepository.restoreLatestSnapshot()
-            bannerFlow.value = null to false
+            val current = uiState.value.settings
+            val clamped = newSlots.coerceIn(4, 5)
+            if (current.dockSlots == clamped) return@launch
+            val oldSpec = current.effectiveGridSpec(isTablet)
+            val updated = current.copy(dockSlots = clamped)
+            val newSpec = updated.effectiveGridSpec(isTablet)
+            if (oldSpec != newSpec) {
+                workspaceRepository.reflowToGrid(
+                    currentSpec = oldSpec,
+                    targetSpec = newSpec,
+                    reservePage0TopRow = current.showSmartHeaderOnPage1,
+                )
+            }
+            settingsRepository.updateSettings { it.copy(dockSlots = clamped) }
         }
     }
 
-    fun restoreSnapshot(snapshotId: Long) {
+    fun changeAdaptiveTabletGrid(enabled: Boolean, isTablet: Boolean) {
         viewModelScope.launch {
-            workspaceRepository.restoreSnapshotById(snapshotId)
+            val current = uiState.value.settings
+            if (current.adaptiveTabletGrid == enabled) return@launch
+            val oldSpec = current.effectiveGridSpec(isTablet)
+            val updated = current.copy(adaptiveTabletGrid = enabled)
+            val newSpec = updated.effectiveGridSpec(isTablet)
+            if (oldSpec != newSpec) {
+                workspaceRepository.reflowToGrid(
+                    currentSpec = oldSpec,
+                    targetSpec = newSpec,
+                    reservePage0TopRow = current.showSmartHeaderOnPage1,
+                )
+            }
+            settingsRepository.updateSettings { it.copy(adaptiveTabletGrid = enabled) }
         }
     }
 
-    fun pickCustomWallpaper(uri: Uri) {
+    fun undoLatestSnapshot(restoredNotice: String? = null) {
         viewModelScope.launch {
-            when (val res = wallpaperGateway.copyCustomWallpaperFromUri(uri)) {
+            val restoredSpec = workspaceRepository.restoreLatestSnapshotWithSpec()
+            syncSettingsWithRestoredSpec(restoredSpec)
+            bannerFlow.value = restoredNotice to false
+        }
+    }
+
+    fun restoreSnapshot(snapshotId: Long, restoredNotice: String? = null) {
+        viewModelScope.launch {
+            val restoredSpec = workspaceRepository.restoreSnapshotByIdWithSpec(snapshotId)
+            syncSettingsWithRestoredSpec(restoredSpec)
+            if (restoredNotice != null) {
+                bannerFlow.value = restoredNotice to false
+            }
+        }
+    }
+
+    private suspend fun syncSettingsWithRestoredSpec(spec: GridSpec?) {
+        if (spec == null) return
+        settingsRepository.updateSettings { cur ->
+            val matchedPreset = GridPreset.entries.firstOrNull {
+                it.columns == spec.columns && it.rows == spec.rows && it != GridPreset.TABLET_6X5
+            } ?: cur.gridPreset
+            cur.copy(
+                gridPreset = matchedPreset,
+                dockSlots = spec.dockSlots.coerceIn(4, 5),
+            )
+        }
+    }
+
+    fun pickCustomWallpaper(uri: Uri, errorMessage: String? = null) {
+        viewModelScope.launch {
+            when (val res = wallpaperGateway.importCustomWallpaperFromUri(uri)) {
                 is SystemResult.Success -> {
+                    evictWallpaperBitmapCache()
                     settingsRepository.updateSettings {
                         it.copy(
                             wallpaperStyle = WallpaperStyle.CUSTOM_IMAGE,
-                            customWallpaperPath = res.data,
+                            customWallpaperPath = res.data.path,
+                            customWallpaperIsLight = res.data.isLightBackdrop,
                         )
                     }
                 }
                 is SystemResult.Failure -> {
-                    bannerFlow.value = res.reason to false
+                    bannerFlow.value = (errorMessage ?: res.reason) to false
                 }
+            }
+        }
+    }
+
+    fun clearCustomWallpaper() {
+        viewModelScope.launch {
+            wallpaperGateway.deleteCustomWallpapers()
+            evictWallpaperBitmapCache()
+            settingsRepository.updateSettings { cur ->
+                cur.copy(
+                    wallpaperStyle = if (cur.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE) {
+                        WallpaperStyle.BOREALIS_TWILIGHT
+                    } else {
+                        cur.wallpaperStyle
+                    },
+                    customWallpaperPath = null,
+                    customWallpaperIsLight = false,
+                )
+            }
+        }
+    }
+
+    fun handleMissingCustomWallpaper(fallbackNotice: String) {
+        viewModelScope.launch {
+            val current = uiState.value.settings
+            if (current.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE &&
+                !wallpaperGateway.isCustomWallpaperPresent(current.customWallpaperPath)
+            ) {
+                evictWallpaperBitmapCache()
+                settingsRepository.updateSettings { cur ->
+                    cur.copy(
+                        wallpaperStyle = WallpaperStyle.BOREALIS_TWILIGHT,
+                        customWallpaperPath = null,
+                        customWallpaperIsLight = false,
+                    )
+                }
+                bannerFlow.value = fallbackNotice to false
+            }
+        }
+    }
+
+    fun createSystemWallpaperPickerIntent(): Intent = wallpaperGateway.createSystemWallpaperPickerIntent()
+
+    fun authenticateForProtectedAction(
+        activity: FragmentActivity?,
+        title: String,
+        subtitle: String,
+        onGranted: () -> Unit,
+    ) {
+        if (!biometricGateway.isAuthenticationAvailable()) {
+            onGranted()
+            return
+        }
+        val hostActivity = activity ?: return
+        viewModelScope.launch {
+            val authenticated = biometricGateway.authenticate(
+                activity = hostActivity,
+                title = title,
+                subtitle = subtitle,
+            )
+            if (authenticated) {
+                onGranted()
             }
         }
     }
@@ -306,9 +461,18 @@ class SettingsViewModel @Inject constructor(
         roleGateway.openHomeLauncherChooser()
     }
 
-    fun exportBackupToUri(uri: Uri, successMsg: String, passphrase: String? = null) {
+    fun exportBackupToUri(
+        uri: Uri,
+        successMsg: String,
+        passphrase: String? = null,
+        isTabletViewport: Boolean = false,
+    ) {
         viewModelScope.launch {
-            val json = backupRepository.exportBackupJson(uiState.value.settings, passphrase)
+            val json = backupRepository.exportBackupJson(
+                currentSettings = uiState.value.settings,
+                passphrase = passphrase,
+                isTabletViewport = isTabletViewport,
+            )
             val writeRes = withContext(dispatchers.io) {
                 val ctx = context ?: return@withContext SystemResult.Failure("No context available")
                 safeSystemCall("exportBackup") {
@@ -389,6 +553,8 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val deletedWidgetIds = backupRepository.wipeAllLocalData()
             deletedWidgetIds.forEach { widgetHostManager.deleteWidgetId(it.value) }
+            wallpaperGateway.deleteCustomWallpapers()
+            evictWallpaperBitmapCache()
             iconLoader.invalidateAll()
             onDone()
         }
@@ -475,10 +641,13 @@ private fun SettingsMainContent(
 ) {
     val palette = AuroraTheme.palette
     val context = LocalContext.current
+    val hostActivity = remember(context) { context.findFragmentActivity() }
     val resources = LocalResources.current
     val hostView = LocalView.current
+    val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
 
     var showWipeConfirm by remember { mutableStateOf(false) }
+    var pendingRestoreSnapshot by remember { mutableStateOf<SnapshotSummary?>(null) }
     var showExportPasswordDialog by remember { mutableStateOf(false) }
     var exportPassphrase by remember { mutableStateOf("") }
     var showDecryptDialog by remember { mutableStateOf(false) }
@@ -487,7 +656,7 @@ private fun SettingsMainContent(
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+        runCatching { focusRequester.requestFocus() }
     }
 
     // Protect destructive wipe confirmation against tapjacking overlays (section 11.3).
@@ -498,15 +667,26 @@ private fun SettingsMainContent(
     }
 
     val exportedLabel = stringResource(R.string.settings_backup_exported)
-    val importedFmt = stringResource(R.string.settings_backup_imported, 0)
-    val failedFmt = stringResource(R.string.settings_backup_failed, "")
     val diagCopiedLabel = stringResource(R.string.settings_diagnostics_copied)
     val biometricUnavailableMsg = stringResource(R.string.biometric_unavailable_notice)
+    val biometricSettingsTitle = stringResource(R.string.biometric_unlock_settings_title)
+    val biometricSettingsSubtitle = stringResource(R.string.biometric_unlock_settings_subtitle)
+    val wallpaperImportErrorMsg = stringResource(R.string.settings_wallpaper_import_error)
+    val wallpaperMissingMsg = stringResource(R.string.settings_wallpaper_missing_fallback)
+    val snapshotRestoredMsg = stringResource(R.string.settings_snapshot_restored_notice)
+
+    LaunchedEffect(state.isCustomWallpaperMissing) {
+        if (state.isCustomWallpaperMissing) {
+            viewModel.handleMissingCustomWallpaper(wallpaperMissingMsg)
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
+        contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri != null) viewModel.pickCustomWallpaper(uri)
+        if (uri != null) {
+            viewModel.pickCustomWallpaper(uri, errorMessage = wallpaperImportErrorMsg)
+        }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -514,7 +694,12 @@ private fun SettingsMainContent(
     ) { uri ->
         if (uri != null) {
             val pass = exportPassphrase.takeIf { it.isNotBlank() }
-            viewModel.exportBackupToUri(uri, exportedLabel, pass)
+            viewModel.exportBackupToUri(
+                uri = uri,
+                successMsg = exportedLabel,
+                passphrase = pass,
+                isTabletViewport = isTabletViewport,
+            )
         }
         exportPassphrase = ""
     }
@@ -537,25 +722,34 @@ private fun SettingsMainContent(
         }
     }
 
+    val activeTierDisplayName = when (state.activeGlassTier) {
+        GlassTier.TIER_A_AGSL -> stringResource(R.string.settings_glass_tier_a)
+        GlassTier.TIER_B_BLUR -> stringResource(R.string.settings_glass_tier_b)
+        GlassTier.TIER_C_SOLID -> stringResource(R.string.settings_glass_tier_c)
+    }
+
     Box(
         contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .windowInsetsPadding(safeInsets)
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
                     if (ev.type == KeyEventType.KeyDown) {
                         when {
-                            showExportPasswordDialog -> showExportPasswordDialog = false
+                            showExportPasswordDialog -> {
+                                showExportPasswordDialog = false
+                                exportPassphrase = ""
+                            }
                             showDecryptDialog -> {
                                 showDecryptDialog = false
                                 pendingImportRawJson = null
                                 decryptPassphrase = ""
                             }
+                            pendingRestoreSnapshot != null -> pendingRestoreSnapshot = null
                             showWipeConfirm -> showWipeConfirm = false
                             else -> onClose()
                         }
@@ -582,13 +776,20 @@ private fun SettingsMainContent(
                     text = stringResource(R.string.settings_title),
                     style = AuroraTypography.headlineMedium,
                     color = palette.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = AuroraSpacing.sm),
                 )
                 IconButton(
                     onClick = onClose,
-                    modifier = Modifier.defaultMinSize(
-                        minWidth = AuroraSpacing.minTouchTarget,
-                        minHeight = AuroraSpacing.minTouchTarget,
-                    ),
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = AuroraSpacing.minTouchTarget,
+                            minHeight = AuroraSpacing.minTouchTarget,
+                        )
+                        .auroraFocusRing(CircleShape),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
@@ -617,11 +818,17 @@ private fun SettingsMainContent(
                         modifier = Modifier.weight(1f),
                     )
                     if (state.canUndoLastGridChange) {
-                        TextButton(onClick = viewModel::undoLatestSnapshot) {
+                        TextButton(
+                            onClick = { viewModel.undoLatestSnapshot(restoredNotice = snapshotRestoredMsg) },
+                            modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                        ) {
                             Text(stringResource(R.string.action_undo), color = palette.accent)
                         }
                     } else {
-                        TextButton(onClick = viewModel::dismissBanner) {
+                        TextButton(
+                            onClick = viewModel::dismissBanner,
+                            modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                        ) {
                             Text(stringResource(R.string.action_close), color = palette.accent)
                         }
                     }
@@ -645,7 +852,10 @@ private fun SettingsMainContent(
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurfaceSecondary,
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        ) {
                             listOf(
                                 ThemeMode.SYSTEM to R.string.settings_theme_system,
                                 ThemeMode.LIGHT to R.string.settings_theme_light,
@@ -683,7 +893,7 @@ private fun SettingsMainContent(
                             }
                         }
                         Text(
-                            text = stringResource(R.string.settings_active_tier, state.activeGlassTier.name),
+                            text = stringResource(R.string.settings_active_tier, activeTierDisplayName),
                             style = AuroraTypography.labelMedium,
                             color = palette.accent,
                         )
@@ -693,36 +903,239 @@ private fun SettingsMainContent(
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurfaceSecondary,
                         )
-                        FlowRow(
+
+                        LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            contentPadding = PaddingValues(vertical = AuroraSpacing.xs),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            listOf(
-                                WallpaperStyle.BOREALIS_TWILIGHT to R.string.settings_wallpaper_borealis,
-                                WallpaperStyle.IVORY_MIST to R.string.settings_wallpaper_ivory,
-                                WallpaperStyle.SLATE_HORIZON to R.string.settings_wallpaper_slate,
-                                WallpaperStyle.AURA_FLOW to R.string.settings_wallpaper_aura_flow,
-                                WallpaperStyle.IRIDESCENT_STRATA to R.string.settings_wallpaper_iridescent_strata,
-                            ).forEach { (ws, resId) ->
-                                SettingsPill(
-                                    label = stringResource(resId),
-                                    selected = state.settings.wallpaperStyle == ws,
-                                    onClick = { viewModel.updateSettings { it.copy(wallpaperStyle = ws) } },
+                            items(
+                                items = WallpaperStyle.curatedPresets,
+                                key = { it.name },
+                            ) { style ->
+                                WallpaperPreviewCard(
+                                    label = stringResource(wallpaperLabelRes(style)),
+                                    toneTag = stringResource(
+                                        if (style.isLightBackdrop) {
+                                            R.string.settings_wallpaper_light_tag
+                                        } else {
+                                            R.string.settings_wallpaper_dark_tag
+                                        },
+                                    ),
+                                    selected = state.settings.wallpaperStyle == style,
+                                    onClick = { viewModel.updateSettings { it.copy(wallpaperStyle = style) } },
+                                ) {
+                                    ProceduralWallpaperCanvas(
+                                        style = style,
+                                        customWallpaperPath = null,
+                                        potatoMode = state.settings.potatoModeEnabled,
+                                        dimAlpha = state.settings.wallpaperDimAlpha,
+                                        maxDecodeDimension = 480,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+
+                            item(key = WallpaperStyle.SYSTEM_WALLPAPER.name) {
+                                WallpaperPreviewCard(
+                                    label = stringResource(R.string.settings_wallpaper_system),
+                                    toneTag = stringResource(
+                                        if (palette.isDark) {
+                                            R.string.settings_wallpaper_dark_tag
+                                        } else {
+                                            R.string.settings_wallpaper_light_tag
+                                        },
+                                    ),
+                                    selected = state.settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER,
+                                    onClick = {
+                                        viewModel.updateSettings {
+                                            it.copy(wallpaperStyle = WallpaperStyle.SYSTEM_WALLPAPER)
+                                        }
+                                    },
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.linearGradient(
+                                                    colors = listOf(
+                                                        palette.surfaceVariant,
+                                                        palette.accent.copy(alpha = 0.28f),
+                                                        palette.surface,
+                                                    ),
+                                                ),
+                                            ),
+                                    ) {
+                                        if (state.settings.wallpaperDimAlpha > 0f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Color.Black.copy(
+                                                            alpha = state.settings.wallpaperDimAlpha.coerceIn(0f, 0.55f),
+                                                        ),
+                                                    ),
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Outlined.Wallpaper,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(30.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            item(key = WallpaperStyle.CUSTOM_IMAGE.name) {
+                                WallpaperPreviewCard(
+                                    label = stringResource(R.string.settings_wallpaper_pick_photo),
+                                    toneTag = if (state.hasValidCustomWallpaper) {
+                                        stringResource(
+                                            if (state.settings.customWallpaperIsLight) {
+                                                R.string.settings_wallpaper_light_tag
+                                            } else {
+                                                R.string.settings_wallpaper_dark_tag
+                                            },
+                                        )
+                                    } else {
+                                        null
+                                    },
+                                    selected = state.settings.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE &&
+                                        state.hasValidCustomWallpaper,
+                                    onClick = {
+                                        if (state.hasValidCustomWallpaper) {
+                                            viewModel.updateSettings {
+                                                it.copy(wallpaperStyle = WallpaperStyle.CUSTOM_IMAGE)
+                                            }
+                                        } else {
+                                            photoPicker.launch(
+                                                PickVisualMediaRequest(
+                                                    ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                ) {
+                                    if (state.hasValidCustomWallpaper) {
+                                        ProceduralWallpaperCanvas(
+                                            style = WallpaperStyle.CUSTOM_IMAGE,
+                                            customWallpaperPath = state.settings.customWallpaperPath,
+                                            potatoMode = state.settings.potatoModeEnabled,
+                                            dimAlpha = state.settings.wallpaperDimAlpha,
+                                            maxDecodeDimension = 480,
+                                            onCustomWallpaperMissing = {
+                                                viewModel.handleMissingCustomWallpaper(wallpaperMissingMsg)
+                                            },
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(palette.surfaceVariant),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.AddPhotoAlternate,
+                                                contentDescription = null,
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(30.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (state.isCustomWallpaperMissing) {
+                            Text(
+                                text = wallpaperMissingMsg,
+                                style = AuroraTypography.bodyMedium,
+                                color = palette.error,
+                            )
+                        }
+
+                        if (state.settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(viewModel.createSystemWallpaperPickerIntent())
+                                    }
+                                },
+                                shape = RoundedCornerShape(AuroraRadii.input),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_wallpaper_system_picker_cta),
+                                    color = palette.accent,
                                 )
                             }
                         }
+
                         OutlinedButton(
-                            onClick = { photoPicker.launch("image/*") },
+                            onClick = {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                    ),
+                                )
+                            },
                             shape = RoundedCornerShape(AuroraRadii.input),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
                             Text(
                                 text = stringResource(R.string.settings_wallpaper_pick_photo),
                                 color = palette.accent,
                             )
                         }
+
+                        if (state.hasValidCustomWallpaper || !state.settings.customWallpaperPath.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = viewModel::clearCustomWallpaper,
+                                shape = RoundedCornerShape(AuroraRadii.input),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_wallpaper_clear_custom),
+                                    color = palette.error,
+                                )
+                            }
+                        }
+
+                        val dimPercent = (state.settings.wallpaperDimAlpha.coerceIn(0f, 0.55f) * 100f).roundToInt()
+                        Text(
+                            text = stringResource(R.string.settings_wallpaper_dim_label, dimPercent),
+                            style = AuroraTypography.bodyMedium,
+                            color = palette.onSurface,
+                        )
+                        Slider(
+                            value = state.settings.wallpaperDimAlpha.coerceIn(0f, 0.55f),
+                            onValueChange = { v ->
+                                viewModel.updateSettings {
+                                    it.copy(wallpaperDimAlpha = v.coerceIn(0f, 0.55f))
+                                }
+                            },
+                            valueRange = 0f..0.55f,
+                            modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                        )
+
+                        SettingsSwitchRow(
+                            label = stringResource(R.string.settings_wallpaper_parallax_title),
+                            subtitle = stringResource(R.string.settings_wallpaper_parallax_subtitle),
+                            checked = state.settings.wallpaperParallaxEnabled,
+                            onCheckedChange = { v -> viewModel.updateSettings { it.copy(wallpaperParallaxEnabled = v) } },
+                        )
                     }
                 }
 
@@ -734,7 +1147,10 @@ private fun SettingsMainContent(
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurfaceSecondary,
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        ) {
                             listOf(
                                 GridPreset.GRID_4X5 to "4 x 5",
                                 GridPreset.GRID_4X6 to "4 x 6",
@@ -760,17 +1176,19 @@ private fun SettingsMainContent(
                         SettingsSwitchRow(
                             label = stringResource(R.string.settings_grid_adaptive_tablet),
                             checked = state.settings.adaptiveTabletGrid,
-                            onCheckedChange = { v -> viewModel.updateSettings { it.copy(adaptiveTabletGrid = v) } },
+                            onCheckedChange = { v -> viewModel.changeAdaptiveTabletGrid(v, isTabletViewport) },
                         )
 
                         SettingsSwitchRow(
                             label = stringResource(R.string.settings_autoreflow_title),
+                            subtitle = stringResource(R.string.settings_autoreflow_subtitle),
                             checked = state.settings.autoReflowGrid,
                             onCheckedChange = { v -> viewModel.updateSettings { it.copy(autoReflowGrid = v) } },
                         )
 
                         SettingsSwitchRow(
                             label = stringResource(R.string.settings_smart_header_title),
+                            subtitle = stringResource(R.string.settings_smart_header_subtitle),
                             checked = state.settings.showSmartHeaderOnPage1,
                             onCheckedChange = { v -> viewModel.updateSettings { it.copy(showSmartHeaderOnPage1 = v) } },
                         )
@@ -784,6 +1202,7 @@ private fun SettingsMainContent(
                             value = state.settings.iconSizeDp.toFloat(),
                             onValueChange = { v -> viewModel.updateSettings { it.copy(iconSizeDp = v.roundToInt()) } },
                             valueRange = 52f..68f,
+                            modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         )
 
                         SettingsSwitchRow(
@@ -797,12 +1216,15 @@ private fun SettingsMainContent(
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurfaceSecondary,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        ) {
                             listOf(4, 5).forEach { slots ->
                                 SettingsPill(
                                     label = "$slots",
                                     selected = state.settings.dockSlots == slots,
-                                    onClick = { viewModel.updateSettings { it.copy(dockSlots = slots) } },
+                                    onClick = { viewModel.changeDockSlots(slots, isTabletViewport) },
                                 )
                             }
                         }
@@ -817,7 +1239,10 @@ private fun SettingsMainContent(
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurfaceSecondary,
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        ) {
                             listOf(
                                 IconShapeOption.SQUIRCLE to R.string.settings_shape_squircle,
                                 IconShapeOption.CIRCLE to R.string.settings_shape_circle,
@@ -881,6 +1306,12 @@ private fun SettingsMainContent(
                             onCheckedChange = { v -> viewModel.updateSettings { it.copy(showAppLibraryPage = v) } },
                         )
                         SettingsSwitchRow(
+                            label = stringResource(R.string.settings_contextual_recs_title),
+                            subtitle = stringResource(R.string.settings_contextual_recs_subtitle),
+                            checked = state.settings.contextualRecommendationsEnabled,
+                            onCheckedChange = { v -> viewModel.updateSettings { it.copy(contextualRecommendationsEnabled = v) } },
+                        )
+                        SettingsSwitchRow(
                             label = stringResource(R.string.settings_search_history),
                             checked = state.settings.saveSearchHistory,
                             onCheckedChange = { v -> viewModel.updateSettings { it.copy(saveSearchHistory = v) } },
@@ -896,6 +1327,29 @@ private fun SettingsMainContent(
                                 checked = state.settings.includeContactsInSearch,
                                 onCheckedChange = { v -> viewModel.updateSettings { it.copy(includeContactsInSearch = v) } },
                             )
+                        }
+
+                        Text(
+                            text = stringResource(R.string.settings_swipe_up_label),
+                            style = AuroraTypography.titleSmall,
+                            color = palette.onSurface,
+                            modifier = Modifier.padding(top = AuroraSpacing.sm),
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        ) {
+                            listOf(
+                                SwipeUpAction.APP_LIBRARY to R.string.settings_swipe_up_app_library,
+                                SwipeUpAction.SPOTLIGHT to R.string.settings_swipe_up_spotlight,
+                                SwipeUpAction.NONE to R.string.settings_swipe_up_none,
+                            ).forEach { (action, resId) ->
+                                SettingsPill(
+                                    label = stringResource(resId),
+                                    selected = state.settings.swipeUpAction == action,
+                                    onClick = { viewModel.updateSettings { it.copy(swipeUpAction = action) } },
+                                )
+                            }
                         }
 
                         Text(
@@ -926,20 +1380,17 @@ private fun SettingsMainContent(
                     }
                 }
 
+                // 5. Privacy & App Security
                 item(key = "grp_privacy") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_privacy)) {
                         if (state.badgeCapability != BadgeServiceCapability.UNSUPPORTED_IN_BUILD) {
                             SettingsSwitchRow(
                                 label = stringResource(R.string.settings_badges_toggle),
+                                subtitle = stringResource(R.string.settings_badges_subtitle),
                                 checked = state.settings.notificationBadgesEnabled,
                                 onCheckedChange = { v ->
                                     viewModel.updateSettings { it.copy(notificationBadgesEnabled = v) }
                                 },
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_badges_subtitle),
-                                style = AuroraTypography.bodyMedium,
-                                color = palette.onSurfaceSecondary,
                             )
                             if (state.settings.notificationBadgesEnabled && state.badgeCapability == BadgeServiceCapability.PERMISSION_REQUIRED) {
                                 OutlinedButton(
@@ -947,7 +1398,8 @@ private fun SettingsMainContent(
                                     shape = RoundedCornerShape(AuroraRadii.input),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                        .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                        .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                                 ) {
                                     Text(
                                         text = stringResource(R.string.settings_badges_grant_cta),
@@ -959,27 +1411,45 @@ private fun SettingsMainContent(
 
                         SettingsSwitchRow(
                             label = stringResource(R.string.settings_biometric_toggle),
+                            subtitle = stringResource(R.string.settings_biometric_subtitle),
                             checked = state.settings.biometricAppLockEnabled,
                             onCheckedChange = { v ->
-                                if (v && !state.isBiometricAvailable) {
-                                    android.widget.Toast.makeText(context, biometricUnavailableMsg, android.widget.Toast.LENGTH_SHORT).show()
+                                if (v) {
+                                    if (!state.isBiometricAvailable) {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            biometricUnavailableMsg,
+                                            android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
+                                    } else {
+                                        viewModel.updateSettings { it.copy(biometricAppLockEnabled = true) }
+                                    }
                                 } else {
-                                    viewModel.updateSettings { it.copy(biometricAppLockEnabled = v) }
+                                    viewModel.authenticateForProtectedAction(
+                                        activity = hostActivity,
+                                        title = biometricSettingsTitle,
+                                        subtitle = biometricSettingsSubtitle,
+                                    ) {
+                                        viewModel.updateSettings { it.copy(biometricAppLockEnabled = false) }
+                                    }
                                 }
                             },
                         )
-                        Text(
-                            text = stringResource(R.string.settings_biometric_subtitle),
-                            style = AuroraTypography.bodyMedium,
-                            color = palette.onSurfaceSecondary,
-                        )
 
                         OutlinedButton(
-                            onClick = onOpenHiddenApps,
+                            onClick = {
+                                viewModel.authenticateForProtectedAction(
+                                    activity = hostActivity,
+                                    title = biometricSettingsTitle,
+                                    subtitle = biometricSettingsSubtitle,
+                                    onGranted = onOpenHiddenApps,
+                                )
+                            },
                             shape = RoundedCornerShape(AuroraRadii.input),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
                             Text(
                                 text = stringResource(R.string.settings_hidden_apps_cta, state.hiddenApps.size),
@@ -992,7 +1462,8 @@ private fun SettingsMainContent(
                             shape = RoundedCornerShape(AuroraRadii.input),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
                             Text(
                                 text = stringResource(R.string.settings_wipe_data_cta),
@@ -1006,7 +1477,10 @@ private fun SettingsMainContent(
                 item(key = "grp_backup") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_backup)) {
                         Button(
-                            onClick = { showExportPasswordDialog = true },
+                            onClick = {
+                                exportPassphrase = ""
+                                showExportPasswordDialog = true
+                            },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.accent,
                                 contentColor = palette.onAccent,
@@ -1014,7 +1488,8 @@ private fun SettingsMainContent(
                             shape = RoundedCornerShape(AuroraRadii.input),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
                             Text(stringResource(R.string.settings_export_backup))
                         }
@@ -1024,7 +1499,8 @@ private fun SettingsMainContent(
                             shape = RoundedCornerShape(AuroraRadii.input),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
                             Text(
                                 text = stringResource(R.string.settings_import_backup),
@@ -1059,8 +1535,16 @@ private fun SettingsMainContent(
                                         text = dateFmt.format(Date(snap.createdAtEpochMs)),
                                         style = AuroraTypography.bodyMedium,
                                         color = palette.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = AuroraSpacing.sm),
                                     )
-                                    TextButton(onClick = { viewModel.restoreSnapshot(snap.id) }) {
+                                    TextButton(
+                                        onClick = { pendingRestoreSnapshot = snap },
+                                        modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                    ) {
                                         Text(
                                             text = stringResource(R.string.settings_restore_snapshot),
                                             color = palette.accent,
@@ -1076,7 +1560,8 @@ private fun SettingsMainContent(
                             shape = RoundedCornerShape(AuroraRadii.input),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
                             Text(
                                 text = stringResource(R.string.settings_switch_launcher),
@@ -1121,6 +1606,7 @@ private fun SettingsMainContent(
                     }
                 }
 
+                // 8. About & Legal
                 item(key = "grp_about") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_about)) {
                         Row(
@@ -1132,6 +1618,9 @@ private fun SettingsMainContent(
                                 text = stringResource(R.string.settings_version_label, versionName),
                                 style = AuroraTypography.titleMedium,
                                 color = palette.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                         OutlinedButton(
@@ -1139,7 +1628,8 @@ private fun SettingsMainContent(
                             shape = RoundedCornerShape(AuroraRadii.input),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
                             Text(stringResource(R.string.settings_privacy_policy_cta), color = palette.onSurface)
                         }
@@ -1148,7 +1638,8 @@ private fun SettingsMainContent(
                             shape = RoundedCornerShape(AuroraRadii.input),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
                             Text(stringResource(R.string.settings_licenses_cta), color = palette.onSurface)
                         }
@@ -1168,7 +1659,8 @@ private fun SettingsMainContent(
                             shape = RoundedCornerShape(AuroraRadii.input),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
                             Text(stringResource(R.string.settings_copy_diagnostics), color = palette.accent)
                         }
@@ -1176,6 +1668,37 @@ private fun SettingsMainContent(
                 }
             }
         }
+    }
+
+    val snapshotToRestore = pendingRestoreSnapshot
+    if (snapshotToRestore != null) {
+        AlertDialog(
+            onDismissRequest = { pendingRestoreSnapshot = null },
+            title = { Text(stringResource(R.string.settings_snapshot_restore_confirm_title)) },
+            text = { Text(stringResource(R.string.settings_snapshot_restore_confirm_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRestoreSnapshot = null
+                        viewModel.restoreSnapshot(
+                            snapshotId = snapshotToRestore.id,
+                            restoredNotice = snapshotRestoredMsg,
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accent,
+                        contentColor = palette.onAccent,
+                    ),
+                ) {
+                    Text(stringResource(R.string.settings_restore_snapshot))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestoreSnapshot = null }) {
+                    Text(stringResource(R.string.action_cancel), color = palette.accent)
+                }
+            },
+        )
     }
 
     if (showWipeConfirm) {
@@ -1203,7 +1726,10 @@ private fun SettingsMainContent(
 
     if (showExportPasswordDialog) {
         AlertDialog(
-            onDismissRequest = { showExportPasswordDialog = false },
+            onDismissRequest = {
+                showExportPasswordDialog = false
+                exportPassphrase = ""
+            },
             title = { Text(stringResource(R.string.settings_backup_passphrase_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
@@ -1236,7 +1762,12 @@ private fun SettingsMainContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showExportPasswordDialog = false }) {
+                TextButton(
+                    onClick = {
+                        showExportPasswordDialog = false
+                        exportPassphrase = ""
+                    },
+                ) {
                     Text(stringResource(R.string.action_cancel), color = palette.accent)
                 }
             },
@@ -1248,6 +1779,7 @@ private fun SettingsMainContent(
             onDismissRequest = {
                 showDecryptDialog = false
                 pendingImportRawJson = null
+                decryptPassphrase = ""
             },
             title = { Text(stringResource(R.string.settings_backup_decrypt_title)) },
             text = {
@@ -1270,15 +1802,17 @@ private fun SettingsMainContent(
                 Button(
                     onClick = {
                         val raw = pendingImportRawJson
+                        val pass = decryptPassphrase
+                        showDecryptDialog = false
+                        pendingImportRawJson = null
+                        decryptPassphrase = ""
                         if (raw != null) {
-                            showDecryptDialog = false
                             viewModel.importBackupRawJson(
                                 rawJson = raw,
-                                passphrase = decryptPassphrase,
+                                passphrase = pass,
                                 onSuccessFormat = { count -> resources.getString(R.string.settings_backup_imported, count) },
                                 onErrorFormat = { err -> resources.getString(R.string.settings_backup_failed, err) },
                             )
-                            pendingImportRawJson = null
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -1290,15 +1824,120 @@ private fun SettingsMainContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    showDecryptDialog = false
-                    pendingImportRawJson = null
-                }) {
+                TextButton(
+                    onClick = {
+                        showDecryptDialog = false
+                        pendingImportRawJson = null
+                        decryptPassphrase = ""
+                    },
+                ) {
                     Text(stringResource(R.string.action_cancel), color = palette.accent)
                 }
             },
         )
     }
+}
+
+@Composable
+private fun WallpaperPreviewCard(
+    label: String,
+    toneTag: String?,
+    selected: Boolean,
+    onClick: () -> Unit,
+    previewContent: @Composable () -> Unit,
+) {
+    val palette = AuroraTheme.palette
+    val cardShape = RoundedCornerShape(AuroraRadii.input)
+    Column(
+        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+        modifier = Modifier
+            .width(102.dp)
+            .clip(cardShape)
+            .auroraFocusRing(cardShape)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(2.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(9f / 16f)
+                .clip(cardShape)
+                .border(
+                    width = if (selected) 2.5.dp else 1.dp,
+                    color = if (selected) palette.accent else palette.outline.copy(alpha = 0.35f),
+                    shape = cardShape,
+                ),
+        ) {
+            previewContent()
+
+            if (toneTag != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.iconLabelScrim)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = toneTag,
+                        style = AuroraTypography.labelSmall,
+                        color = palette.iconLabelText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (selected) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                        .border(1.dp, palette.onAccent, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Check,
+                        contentDescription = null,
+                        tint = palette.onAccent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = label,
+            style = AuroraTypography.labelMedium,
+            color = if (selected) palette.accent else palette.onSurface,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
+    }
+}
+
+private fun wallpaperLabelRes(style: WallpaperStyle): Int = when (style) {
+    WallpaperStyle.BOREALIS_TWILIGHT -> R.string.settings_wallpaper_borealis
+    WallpaperStyle.IVORY_MIST -> R.string.settings_wallpaper_ivory
+    WallpaperStyle.SLATE_HORIZON -> R.string.settings_wallpaper_slate
+    WallpaperStyle.GLACIER_MORNING -> R.string.settings_wallpaper_glacier_morning
+    WallpaperStyle.NORDIC_PINE -> R.string.settings_wallpaper_nordic_pine
+    WallpaperStyle.NORDIC_DUNE -> R.string.settings_wallpaper_nordic_dune
+    WallpaperStyle.OBSIDIAN_EMBER -> R.string.settings_wallpaper_obsidian_ember
+    WallpaperStyle.AURA_FLOW -> R.string.settings_wallpaper_aura_flow
+    WallpaperStyle.IRIDESCENT_STRATA -> R.string.settings_wallpaper_iridescent_strata
+    WallpaperStyle.SYSTEM_WALLPAPER -> R.string.settings_wallpaper_system
+    WallpaperStyle.CUSTOM_IMAGE -> R.string.settings_wallpaper_pick_photo
 }
 
 @Composable
@@ -1308,70 +1947,105 @@ private fun HiddenAppsSubScreen(
     onBack: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
+    val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
     BackHandler(onBack = onBack)
-    Column(
+    Box(
+        contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(AuroraSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+            .windowInsetsPadding(safeInsets)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                    if (ev.type == KeyEventType.KeyDown) onBack()
+                    true
+                } else {
+                    false
+                }
+            },
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+        Column(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxSize()
+                .padding(AuroraSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.defaultMinSize(
-                    minWidth = AuroraSpacing.minTouchTarget,
-                    minHeight = AuroraSpacing.minTouchTarget,
-                ),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = stringResource(R.string.action_close),
-                    tint = palette.onBackground,
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = AuroraSpacing.minTouchTarget,
+                            minHeight = AuroraSpacing.minTouchTarget,
+                        )
+                        .auroraFocusRing(CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = stringResource(R.string.action_back),
+                        tint = palette.onBackground,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.settings_hidden_apps_title),
+                    style = AuroraTypography.headlineMedium,
+                    color = palette.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
             }
-            Text(
-                text = stringResource(R.string.settings_hidden_apps_title),
-                style = AuroraTypography.headlineMedium,
-                color = palette.onBackground,
-            )
-        }
 
-        if (hiddenApps.isEmpty()) {
-            Text(
-                text = stringResource(R.string.settings_hidden_apps_empty),
-                style = AuroraTypography.bodyLarge,
-                color = palette.onSurfaceSecondary,
-                modifier = Modifier.padding(AuroraSpacing.md),
-            )
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
-                items(hiddenApps, key = { it.key.asCompactKey() }) { app ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(AuroraRadii.card))
-                            .background(palette.surface)
-                            .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
-                    ) {
-                        Text(
-                            text = app.label,
-                            style = AuroraTypography.bodyLarge,
-                            color = palette.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = { onUnhide(app.key) }) {
+            if (hiddenApps.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.settings_hidden_apps_empty),
+                    style = AuroraTypography.bodyLarge,
+                    color = palette.onSurfaceSecondary,
+                    modifier = Modifier.padding(AuroraSpacing.md),
+                )
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+                    items(hiddenApps, key = { it.key.asCompactKey() }) { app ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(AuroraRadii.card))
+                                .background(palette.surface)
+                                .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
+                        ) {
                             Text(
-                                text = stringResource(R.string.settings_unhide_action),
-                                color = palette.accent,
+                                text = app.label,
+                                style = AuroraTypography.bodyLarge,
+                                color = palette.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = AuroraSpacing.sm),
                             )
+                            TextButton(
+                                onClick = { onUnhide(app.key) },
+                                modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_unhide_action),
+                                    color = palette.accent,
+                                )
+                            }
                         }
                     }
                 }
@@ -1387,52 +2061,82 @@ private fun StaticInfoSubScreen(
     onBack: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
+    val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
     BackHandler(onBack = onBack)
-    Column(
+    Box(
+        contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(AuroraSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+            .windowInsetsPadding(safeInsets)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                    if (ev.type == KeyEventType.KeyDown) onBack()
+                    true
+                } else {
+                    false
+                }
+            },
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+        Column(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxSize()
+                .padding(AuroraSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.defaultMinSize(
-                    minWidth = AuroraSpacing.minTouchTarget,
-                    minHeight = AuroraSpacing.minTouchTarget,
-                ),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = stringResource(R.string.action_close),
-                    tint = palette.onBackground,
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = AuroraSpacing.minTouchTarget,
+                            minHeight = AuroraSpacing.minTouchTarget,
+                        )
+                        .auroraFocusRing(CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = stringResource(R.string.action_back),
+                        tint = palette.onBackground,
+                    )
+                }
+                Text(
+                    text = title,
+                    style = AuroraTypography.titleLarge,
+                    color = palette.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
             }
-            Text(
-                text = title,
-                style = AuroraTypography.titleLarge,
-                color = palette.onBackground,
-            )
-        }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(AuroraRadii.card))
-                .background(palette.surface)
-                .padding(AuroraSpacing.lg),
-        ) {
-            Text(
-                text = body,
-                style = AuroraTypography.bodyLarge,
-                color = palette.onSurface,
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(AuroraRadii.card))
+                    .background(palette.surface)
+                    .verticalScroll(rememberScrollState())
+                    .padding(AuroraSpacing.lg),
+            ) {
+                Text(
+                    text = body,
+                    style = AuroraTypography.bodyLarge,
+                    color = palette.onSurface,
+                )
+            }
         }
     }
 }
@@ -1471,13 +2175,21 @@ private fun SettingsSwitchRow(
     subtitle: String? = null,
 ) {
     val palette = AuroraTheme.palette
+    val rowShape = RoundedCornerShape(AuroraRadii.input)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-            .clickable { onCheckedChange(!checked) },
+            .clip(rowShape)
+            .auroraFocusRing(rowShape)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(vertical = AuroraSpacing.xs),
     ) {
         Column(
             modifier = Modifier
@@ -1499,7 +2211,7 @@ private fun SettingsSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
         )
     }
 }
@@ -1515,11 +2227,15 @@ private fun SettingsPill(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .defaultMinSize(minHeight = 42.dp)
+            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
             .clip(shape)
             .background(if (selected) palette.accent else palette.surfaceVariant)
             .auroraFocusRing(shape)
-            .clickable(onClick = onClick)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
             .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.xs),
     ) {
         Text(
@@ -1529,4 +2245,10 @@ private fun SettingsPill(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         )
     }
+}
+
+private tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {
+    is FragmentActivity -> this
+    is ContextWrapper -> baseContext.findFragmentActivity()
+    else -> null
 }

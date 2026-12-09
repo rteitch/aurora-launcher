@@ -1,11 +1,16 @@
 package app.aurora.launcher.feature.applibrary
 
+import app.aurora.launcher.core.data.repository.ProfileEnvironmentState
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
+import app.aurora.launcher.core.model.ProfileBadge
+import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.IconCacheAndLoader
+import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.testing.FakeAppCatalogRepository
 import app.aurora.launcher.core.testing.FakeLauncherAppsGateway
 import app.aurora.launcher.core.testing.FakeSettingsRepository
@@ -78,7 +83,11 @@ class AppLibraryViewModelTest {
             settingsRepository = settingsRepo,
             launcherAppsGateway = gateway,
             iconLoader = iconLoader,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
+
+        assertTrue(viewModel.uiState.value.isLoading)
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
@@ -86,6 +95,7 @@ class AppLibraryViewModelTest {
         advanceUntilIdle()
 
         val state = viewModel.uiState.value
+        assertFalse(state.isLoading)
         assertEquals(2, state.visibleApps.size)
         assertTrue(state.visibleApps.none { it.isHidden })
         assertTrue(state.grouped.containsKey(LibraryGroup.SOCIAL))
@@ -107,6 +117,8 @@ class AppLibraryViewModelTest {
             settingsRepository = settingsRepo,
             launcherAppsGateway = gateway,
             iconLoader = iconLoader,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -133,6 +145,8 @@ class AppLibraryViewModelTest {
             settingsRepository = settingsRepo,
             launcherAppsGateway = gateway,
             iconLoader = iconLoader,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -146,14 +160,15 @@ class AppLibraryViewModelTest {
         advanceUntilIdle()
 
         assertTrue(viewModel.uiState.value.isPrivateSpaceLocked)
-        assertFalse(viewModel.unlockPrivateSpace())
+        assertTrue(viewModel.unlockPrivateSpace())
+        assertEquals(1, gateway.unlockPrivateSpaceCallCount)
     }
 
     @Test
     fun `work profile apps activate hasWorkProfile and quiet mode toggles workProfileQuietMode`() = runTest(testDispatcher) {
         val workApp = appA.copy(
             key = ComponentKey("com.work.app", "Main", 10L),
-            profileBadge = app.aurora.launcher.core.model.ProfileBadge.WORK,
+            profileBadge = ProfileBadge.WORK,
         )
         val appCatalog = FakeAppCatalogRepository(listOf(appA, workApp))
         val workspaceRepo = FakeWorkspaceRepository()
@@ -167,6 +182,8 @@ class AppLibraryViewModelTest {
             settingsRepository = settingsRepo,
             launcherAppsGateway = gateway,
             iconLoader = iconLoader,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -198,6 +215,8 @@ class AppLibraryViewModelTest {
             settingsRepository = settingsRepo,
             launcherAppsGateway = gateway,
             iconLoader = iconLoader,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -212,6 +231,129 @@ class AppLibraryViewModelTest {
         advanceUntilIdle()
 
         assertFalse(addResult == true)
+    }
+
+    @Test
+    fun `profileEnvironment exposes paused work profile even with zero work apps and separates unlocked private space`() = runTest(testDispatcher) {
+        val privateApp = appA.copy(
+            key = ComponentKey("com.private.vault", "Main", 20L),
+            label = "Private Notes",
+            sortKey = "private notes",
+            profileBadge = ProfileBadge.PRIVATE,
+        )
+        val appCatalog = FakeAppCatalogRepository(listOf(appA, privateApp))
+        appCatalog.syncInstalledApps(
+            installed = listOf(appA, privateApp),
+            isPrivateSpaceLocked = false,
+            profileEnvironment = ProfileEnvironmentState(
+                hasWorkProfile = true,
+                workProfileUserSerial = 10L,
+                isWorkProfilePaused = true,
+                hasPrivateSpace = true,
+                privateSpaceUserSerial = 20L,
+                isPrivateSpaceLocked = false,
+            ),
+        )
+        val workspaceRepo = FakeWorkspaceRepository()
+        val settingsRepo = FakeSettingsRepository()
+        val gateway = FakeLauncherAppsGateway()
+        val iconLoader = IconCacheAndLoader()
+
+        val viewModel = AppLibraryViewModel(
+            appCatalogRepository = appCatalog,
+            workspaceRepository = workspaceRepo,
+            settingsRepository = settingsRepo,
+            launcherAppsGateway = gateway,
+            iconLoader = iconLoader,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state.hasWorkProfile)
+        assertTrue(state.isWorkProfilePaused)
+        assertEquals(10L, state.workProfileUserSerial)
+        assertTrue(state.hasPrivateSpace)
+        assertFalse(state.isPrivateSpaceLocked)
+        assertEquals(1, state.visibleApps.size)
+        assertEquals(appA.key, state.visibleApps.first().key)
+        assertEquals(1, state.privateSpaceApps.size)
+        assertEquals(privateApp.key, state.privateSpaceApps.first().key)
+
+        assertTrue(viewModel.lockPrivateSpace())
+        assertEquals(1, gateway.lockPrivateSpaceCallCount)
+        assertTrue(viewModel.setWorkProfileQuietMode(false))
+        assertEquals(10L to false, gateway.quietModeSettings.first())
+    }
+
+    @Test
+    fun `locking an app automatically enables biometricAppLockEnabled setting`() = runTest(testDispatcher) {
+        val appCatalog = FakeAppCatalogRepository(listOf(appA))
+        val workspaceRepo = FakeWorkspaceRepository()
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(biometricAppLockEnabled = false))
+        val gateway = FakeLauncherAppsGateway()
+        val iconLoader = IconCacheAndLoader()
+
+        val viewModel = AppLibraryViewModel(
+            appCatalogRepository = appCatalog,
+            workspaceRepository = workspaceRepo,
+            settingsRepository = settingsRepo,
+            launcherAppsGateway = gateway,
+            iconLoader = iconLoader,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        viewModel.setAppLocked(appA.key, true)
+        advanceUntilIdle()
+
+        assertTrue(settingsRepo.currentSettings.biometricAppLockEnabled)
+    }
+
+    @Test
+    fun `contextualRecommended, iconOverrides, and shareApp work end-to-end in AppLibraryViewModel`() = runTest(testDispatcher) {
+        val appCatalog = FakeAppCatalogRepository(listOf(appA, appB))
+        val workspaceRepo = FakeWorkspaceRepository()
+        val settingsRepo = FakeSettingsRepository()
+        val gateway = FakeLauncherAppsGateway()
+        val iconLoader = IconCacheAndLoader()
+
+        val viewModel = AppLibraryViewModel(
+            appCatalogRepository = appCatalog,
+            workspaceRepository = workspaceRepo,
+            settingsRepository = settingsRepo,
+            launcherAppsGateway = gateway,
+            iconLoader = iconLoader,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val now = System.currentTimeMillis()
+        appCatalog.recordAppLaunch(appB.key, now)
+        advanceUntilIdle()
+        assertEquals(listOf(appB.key), viewModel.uiState.value.contextualRecommended.map { it.key })
+
+        val spec = IconOverrideSpec(component = appA.key, iconPackPackage = "com.pack", drawableName = "ic_alpha")
+        viewModel.setIconOverride(spec)
+        advanceUntilIdle()
+        assertEquals(spec, viewModel.uiState.value.iconOverrides[appA.key])
+
+        viewModel.clearIconOverride(appA.key)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.iconOverrides.containsKey(appA.key))
+
+        assertTrue(viewModel.shareApp(appA, "Check out Alpha Chat: https://play.google.com/store/apps/details?id=com.alpha"))
+        assertEquals(listOf(appA.key to appA.label), gateway.sharedApps)
     }
 }
 

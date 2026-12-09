@@ -1,9 +1,16 @@
 package app.aurora.launcher.feature.widgets
 
+import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.LeafPlacement
+import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.WidgetProviderCandidate
+import app.aurora.launcher.core.model.WorkspaceItem
+import app.aurora.launcher.core.model.WorkspacePage
+import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.WidgetSpanCalculator
 import app.aurora.launcher.core.testing.FakeSettingsRepository
@@ -158,5 +165,113 @@ class WidgetPickerViewModelTest {
         viewModel.restoreSmartHeader {}
         advanceUntilIdle()
         assertFalse(settingsRepo.currentSettings.showSmartHeaderOnPage1)
+    }
+
+    @Test
+    fun `restoreSmartHeader clears page 0 top row atomically`() = runTest(testDispatcher) {
+        val gridSpec = GridSpec(4, 6, 4)
+        val page1 = PageId(1L)
+        val topRowApp = WorkspaceItem.App(
+            id = ItemId(10L),
+            placement = LeafPlacement.Desktop(page1, cellX = 0, cellY = 0),
+            component = ComponentKey("com.example.top", "Main", 0L),
+        )
+        val workspaceRepo = FakeWorkspaceRepository(
+            initialSnapshot = WorkspaceSnapshot(
+                pages = listOf(WorkspacePage(page1, 0, listOf(topRowApp))),
+                dockItems = emptyList(),
+                gridSpec = gridSpec,
+            ),
+        )
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(showSmartHeaderOnPage1 = false))
+        val viewModel = WidgetPickerViewModel(
+            hostManager = TestAppWidgetHostManager(),
+            workspaceRepository = workspaceRepo,
+            settingsRepository = settingsRepo,
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var finished = false
+        viewModel.restoreSmartHeader(gridSpec) { finished = true }
+        advanceUntilIdle()
+
+        assertTrue(finished)
+        assertTrue(settingsRepo.currentSettings.showSmartHeaderOnPage1)
+        val shiftedItems = workspaceRepo.current.value.pages.first().items
+        assertTrue(
+            shiftedItems.none { item ->
+                item is WorkspaceItem.App && (item.placement as? LeafPlacement.Desktop)?.cellY == 0
+            },
+        )
+    }
+
+    @Test
+    fun `classifyWidgetCategory separates clock system and third-party widgets`() {
+        val systemCand = candidate1.copy(
+            provider = ComponentKey("com.android.settings", "BatteryWidget", 0L),
+            appLabel = "Settings",
+            widgetLabel = "Battery",
+            description = "Battery status",
+        )
+        val appCand = candidate1.copy(
+            provider = ComponentKey("com.spotify.music", "PlayerWidget", 0L),
+            appLabel = "Spotify",
+            widgetLabel = "Now Playing",
+            description = "Music player controls",
+        )
+
+        assertEquals(WidgetCategoryFilter.CLOCK, classifyWidgetCategory(candidate1))
+        assertEquals(WidgetCategoryFilter.SYSTEM, classifyWidgetCategory(systemCand))
+        assertEquals(WidgetCategoryFilter.OTHER, classifyWidgetCategory(appCand))
+    }
+
+    @Test
+    fun `computeWidgetResizeBounds clamps widget dimensions to widget and grid limits`() {
+        val widget = WorkspaceItem.Widget(
+            id = ItemId(1L),
+            pageId = PageId(1L),
+            cellX = 0,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            appWidgetId = AppWidgetId(7),
+            provider = candidate1.provider,
+            minSpanX = 2,
+            minSpanY = 2,
+            maxSpanX = 5,
+            maxSpanY = 3,
+        )
+        val bounds = computeWidgetResizeBounds(widget, GridSpec(4, 6, 4))
+
+        assertEquals(2, bounds.minW)
+        assertEquals(4, bounds.maxW) // clamped by gridSpec.columns = 4
+        assertEquals(2, bounds.minH)
+        assertEquals(3, bounds.maxH) // clamped by widget.maxSpanY = 3
+        assertFalse(bounds.allowsPreset(4, 1))
+        assertFalse(bounds.allowsPreset(4, 4))
+        assertTrue(bounds.allowsPreset(2, 2))
+        assertTrue(bounds.allowsPreset(4, 3))
+    }
+
+    @Test
+    fun `resolveWidgetStackDisplayLabel prefers widget label then provider label then numbered fallback`() {
+        val base = WorkspaceItem.Widget(
+            id = ItemId(1L),
+            pageId = PageId(1L),
+            cellX = 0,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            appWidgetId = AppWidgetId(7),
+            provider = candidate1.provider,
+            label = "World Clock",
+        )
+        assertEquals("World Clock", resolveWidgetStackDisplayLabel(base, 0, "Provider Clock"))
+        assertEquals("Provider Clock", resolveWidgetStackDisplayLabel(base.copy(label = "  "), 1, "Provider Clock"))
+        assertEquals("Widget #3", resolveWidgetStackDisplayLabel(base.copy(label = ""), 2, null))
     }
 }

@@ -22,6 +22,7 @@
     <string name="action_done">Selesai</string>
     <string name="action_cancel">Batal</string>
     <string name="action_close">Tutup</string>
+    <string name="action_back">Kembali</string>
     <string name="action_undo">Urungkan</string>
     <string name="action_redo">Ulangi</string>
     <string name="action_remove">Hapus</string>
@@ -34,7 +35,7 @@
     <!-- Home & Edit Mode -->
     <string name="home_loading">Memuat ruang kerja Anda...</string>
     <string name="home_empty_title">Ruang kerja masih kosong</string>
-    <string name="home_empty_body">Geser ke App Library untuk menambahkan aplikasi ke layar utama, atau pulihkan pintasan awal di Pengaturan.</string>
+    <string name="home_empty_body">Geser ke App Library lalu tekan lama aplikasi mana saja untuk menambahkannya ke layar utama.</string>
     <string name="home_page_indicator_cd">Halaman %1$d dari %2$d</string>
     <string name="home_app_library_indicator_cd">Halaman App Library</string>
     <string name="edit_bar_widgets">Widget</string>
@@ -50,6 +51,8 @@
     <string name="home_grid_added_notice">Ditambahkan ke layar utama.</string>
     <string name="home_grid_full_notice">Tidak ada sel kosong yang tersisa di ruang kerja.</string>
     <string name="home_grid_locked_notice">Tata letak layar utama dikunci di Pengaturan.</string>
+    <string name="home_page_delete_full_notice">Tidak dapat menghapus halaman karena halaman lain tidak cukup ruang.</string>
+    <string name="home_page_max_limit_notice">Batas maksimum halaman ruang kerja tercapai.</string>
 
     <!-- Accessibility custom actions (E23) -->
     <string name="a11y_enter_edit_mode">Edit tata letak layar utama</string>
@@ -62,6 +65,15 @@
     <string name="a11y_move_dialog_title">Pindahkan %1$s</string>
     <string name="a11y_move_to_dock">Pindahkan ke Dock</string>
     <string name="a11y_remove_from_home">Hapus dari Layar Utama</string>
+    <string name="a11y_badge_work">Profil kerja</string>
+    <string name="a11y_badge_clone">Profil ganda</string>
+    <string name="a11y_badge_locked">Terkunci</string>
+    <string name="a11y_badge_suspended">Dijeda</string>
+    <string name="a11y_badge_unread">%1$d notifikasi belum dibaca</string>
+    <string name="a11y_folder_summary">%1$s, folder, %2$d aplikasi</string>
+    <string name="a11y_folder_overflow_cd">Buka kategori %1$s</string>
+    <string name="a11y_move_cell_cd">Kolom %1$d, Baris %2$d</string>
+    <string name="a11y_page_label">Halaman %1$d</string>
 
     <!-- Quick Actions Menu (UC-06, UC-16) -->
     <string name="quick_action_remove_home">Hapus dari Layar Utama</string>
@@ -107,6 +119,7 @@
     <string name="library_empty_body">Periksa ejaan kata kunci atau cek daftar Aplikasi Tersembunyi di Pengaturan.</string>
     <string name="library_category_picker_title">Pilih kategori untuk %1$s</string>
     <string name="library_category_auto">Klasifikasi otomatis</string>
+    <string name="applibrary_loading">Memuat aplikasi...</string>
 
     <!-- Spotlight (UC-08) -->
     <string name="spotlight_placeholder">Cari aplikasi atau pintasan</string>
@@ -117,6 +130,8 @@
     <string name="spotlight_section_contacts">Kontak</string>
     <string name="spotlight_section_calculation">Kalkulasi &amp; Konversi</string>
     <string name="spotlight_calculation_copied">Hasil disalin ke papan klip.</string>
+    <string name="spotlight_calc_copy_action">Salin hasil</string>
+    <string name="spotlight_empty_hint">Ketik untuk mencari aplikasi, pengaturan, atau hitungan cepat seperti 24 * 7.</string>
     <string name="spotlight_clear_history">Hapus Riwayat</string>
     <string name="spotlight_empty_title">Tidak ada hasil untuk \"%1$s\"</string>
     <string name="spotlight_empty_body">Coba ketik inisial seperti \"gm\" atau telusuri daftar lengkap di App Library.</string>
@@ -145,6 +160,12 @@
     <string name="widgets_resize_smaller_h">Kecilkan tinggi</string>
     <string name="widgets_resize_larger_h">Perbesar tinggi</string>
     <string name="widgets_stack_next">Widget berikutnya di tumpukan</string>
+    <string name="widgets_needs_config_cta">Ketuk untuk mengatur widget</string>
+    <string name="widgets_rebind_needed">Widget dipulihkan dari cadangan. Hapus lalu tambahkan kembali untuk mengaktifkan.</string>
+    <string name="widgets_category_all">Semua</string>
+    <string name="widgets_category_clock">Jam &amp; Tanggal</string>
+    <string name="widgets_category_system">Sistem</string>
+    <string name="widgets_category_other">Aplikasi</string>
 
     <!-- Control Panel (UC-11) -->
     <string name="control_panel_title">Kontrol Cepat</string>
@@ -167,6 +188,13 @@
     <string name="biometric_prompt_title">Buka %1$s</string>
     <string name="biometric_prompt_subtitle">Verifikasi identitas Anda untuk membuka aplikasi terkunci</string>
     <string name="biometric_unavailable_notice">Atur kunci layar PIN atau sidik jari di Pengaturan Android terlebih dahulu.</string>
+    <string name="biometric_unlock_settings_title">Verifikasi Identitas</string>
+    <string name="biometric_unlock_settings_subtitle">Konfirmasi identitas Anda untuk mengubah kunci aplikasi atau melihat aplikasi tersembunyi</string>
+    <string name="private_space_locked_title">Ruang Privat</string>
+    <string name="private_space_locked_desc">Ketuk untuk membuka aplikasi privat tersembunyi</string>
+    <string name="private_space_section_title">Ruang Privat</string>
+    <string name="private_space_lock_cta">Kunci Ruang Privat</string>
+    <string name="private_space_action_failed">Tidak dapat mengubah status kunci Ruang Privat.</string>
 
     <!-- Pin Request Activity (section 8.3 & 11.3) -->
     <string name="pin_request_title">Tambahkan pintasan ke Layar Utama?</string>
@@ -188,13 +216,29 @@
     <string name="settings_glass_medium">Sedang</string>
     <string name="settings_glass_high">Tinggi</string>
     <string name="settings_active_tier">Tingkat efek aktif: %1$s</string>
+    <string name="settings_glass_tier_a">Tingkat A (AGSL + Blur)</string>
+    <string name="settings_glass_tier_b">Tingkat B (Blur)</string>
+    <string name="settings_glass_tier_c">Tingkat C (Padat)</string>
     <string name="settings_wallpaper_label">Wallpaper Layar Utama</string>
     <string name="settings_wallpaper_borealis">Senja Borealis</string>
     <string name="settings_wallpaper_ivory">Kabut Gading</string>
     <string name="settings_wallpaper_slate">Ufuk Sabak</string>
-    <string name="settings_wallpaper_aura_flow">Aura Flow</string>
-    <string name="settings_wallpaper_iridescent_strata">Iridescent Strata</string>
+    <string name="settings_wallpaper_aura_flow">Aliran Aura</string>
+    <string name="settings_wallpaper_iridescent_strata">Strata Kilau</string>
+    <string name="settings_wallpaper_nordic_pine">Pinus Nordik</string>
+    <string name="settings_wallpaper_obsidian_ember">Bara Obsidian</string>
+    <string name="settings_wallpaper_glacier_morning">Pagi Gletser</string>
+    <string name="settings_wallpaper_nordic_dune">Bukit Nordik</string>
+    <string name="settings_wallpaper_system">Wallpaper Sistem / Hidup</string>
+    <string name="settings_wallpaper_system_picker_cta">Ganti Wallpaper Sistem</string>
     <string name="settings_wallpaper_pick_photo">Pilih Foto Sendiri</string>
+    <string name="settings_wallpaper_clear_custom">Hapus Foto Kustom</string>
+    <string name="settings_wallpaper_dim_label">Redupkan Wallpaper (%1$d%%)</string>
+    <string name="settings_wallpaper_missing_fallback">Berkas wallpaper kustom tidak tersedia. Beralih ke bawaan.</string>
+    <string name="settings_wallpaper_import_error">Tidak dapat mengimpor foto yang dipilih.</string>
+    <string name="settings_wallpaper_changed_notice">Wallpaper diganti ke %1$s.</string>
+    <string name="settings_wallpaper_light_tag">Terang</string>
+    <string name="settings_wallpaper_dark_tag">Gelap</string>
 
     <string name="settings_group_grid">Grid &amp; Dock</string>
     <string name="settings_grid_preset_label">Ukuran Grid Layar Utama</string>
@@ -223,6 +267,10 @@
     <string name="settings_double_tap_control">Kontrol Cepat</string>
     <string name="settings_double_tap_settings">Pengaturan</string>
     <string name="settings_double_tap_app_library">App Library</string>
+    <string name="settings_swipe_up_label">Geser ke Atas di Layar Utama</string>
+    <string name="settings_swipe_up_app_library">App Library</string>
+    <string name="settings_swipe_up_spotlight">Pencarian Spotlight</string>
+    <string name="settings_swipe_up_none">Tidak Ada</string>
     <string name="device_admin_lock_explanation">Aurora Launcher menggunakan izin Administrator Perangkat khusus untuk mengunci layar saat gestur ketuk ganda pada wallpaper.</string>
     <string name="device_admin_prompt_title">Izin Admin Perangkat Dibutuhkan</string>
     <string name="device_admin_prompt_body">Untuk mengunci layar saat ketuk dua kali, aktifkan Administrator Perangkat untuk Aurora Launcher. Tidak menggunakan layanan aksesibilitas.</string>
@@ -256,6 +304,9 @@
     <string name="settings_snapshots_label">Snapshot Otomatis Terakhir</string>
     <string name="settings_snapshots_empty">Snapshot dibuat otomatis sebelum perubahan grid dan tata letak.</string>
     <string name="settings_restore_snapshot">Pulihkan</string>
+    <string name="settings_snapshot_restore_confirm_title">Pulihkan snapshot ini?</string>
+    <string name="settings_snapshot_restore_confirm_body">Tata letak layar utama Anda saat ini akan diganti dengan snapshot tersimpan ini.</string>
+    <string name="settings_snapshot_restored_notice">Snapshot berhasil dipulihkan.</string>
     <string name="settings_switch_launcher">Ganti Aplikasi Launcher Utama</string>
     <string name="settings_switch_launcher_sub">Buka pengaturan Aplikasi Default Android untuk beralih kembali kapan saja.</string>
 
@@ -314,6 +365,7 @@
     <string name="settings_potato_mode_subtitle">Paksa rendering solid, kurangi memori wallpaper, dan maksimalkan performa</string>
     <string name="control_ram_boost">Segarkan Memori</string>
     <string name="control_ram_boost_done">Berhasil menyegarkan %1$d MB memori.</string>
+    <string name="control_ram_boost_clean">Cache ikon berhasil dibersihkan.</string>
     <string name="library_tab_personal">Pribadi</string>
     <string name="library_tab_work">Kerja</string>
     <string name="library_work_paused_title">Profil kerja dijeda</string>
@@ -324,4 +376,57 @@
     <string name="settings_backup_decrypt_title">Dekripsi Cadangan</string>
     <string name="settings_backup_decrypt_prompt">Masukkan kata sandi untuk membuka cadangan ini:</string>
     <string name="settings_backup_decrypt_wrong_pass">Kata sandi salah atau berkas cadangan rusak</string>
+
+    <!-- v2.0 Share App -->
+    <string name="quick_action_share_app">Bagikan Aplikasi</string>
+    <string name="share_app_message">Coba %1$s: https://play.google.com/store/apps/details?id=%2$s</string>
+
+    <!-- v2.0 Per-App Icon Override -->
+    <string name="quick_action_change_icon">Ubah Ikon</string>
+    <string name="icon_override_dialog_title">Ubah ikon untuk %1$s</string>
+    <string name="icon_override_pick_photo">Pilih Foto dari Galeri</string>
+    <string name="icon_override_pick_from_pack">Pilih dari Paket Ikon</string>
+    <string name="icon_override_reset_default">Kembalikan ke Ikon Bawaan</string>
+    <string name="icon_override_updated_notice">Ikon aplikasi diperbarui.</string>
+    <string name="icon_override_reset_notice">Ikon aplikasi dikembalikan ke bawaan.</string>
+    <string name="icon_override_no_pack_hint">Pilih paket ikon di Pengaturan Launcher untuk memilih ikon dari paket.</string>
+    <string name="icon_override_search_hint">Cari ikon</string>
+
+    <!-- v2.0 Per-App Swipe-Up Gesture -->
+    <string name="quick_action_swipe_gesture">Aksi Geser Atas</string>
+    <string name="app_gesture_dialog_title">Geser ke atas pada %1$s</string>
+    <string name="app_gesture_none">Tidak Ada</string>
+    <string name="app_gesture_open_app_info">Buka Info Aplikasi</string>
+    <string name="app_gesture_open_spotlight">Buka Pencarian Spotlight</string>
+    <string name="app_gesture_launch_app">Buka Aplikasi Lain</string>
+    <string name="app_gesture_pick_target_app">Pilih aplikasi tujuan</string>
+    <string name="app_gesture_updated_notice">Gestur geser ke atas disimpan.</string>
+    <string name="app_gesture_active_badge">Geser atas: %1$s</string>
+
+    <!-- v2.0 Widget Stack Management -->
+    <string name="widget_stack_manage_cd">Kelola tumpukan widget</string>
+    <string name="widget_stack_manage_title">Kelola Tumpukan Widget</string>
+    <string name="widget_stack_move_up">Pindah ke atas</string>
+    <string name="widget_stack_move_down">Pindah ke bawah</string>
+    <string name="widget_stack_unstack">Pisahkan ke Layar Utama</string>
+    <string name="widget_stack_unstacked_notice">Widget dipisahkan dari tumpukan.</string>
+    <string name="widget_stack_unstack_no_space">Ruang kosong di halaman ini tidak cukup untuk memisahkan widget.</string>
+    <string name="widget_stack_count_label">%1$d widget di tumpukan</string>
+
+    <!-- v2.0 Folder Quick Actions -->
+    <string name="folder_child_options_title">Opsi untuk %1$s</string>
+
+    <!-- v2.0 Spotlight & Contextual Recommendations -->
+    <string name="spotlight_section_shortcuts">Pintasan Aplikasi</string>
+    <string name="spotlight_section_recommended">Rekomendasi Saat Ini</string>
+    <string name="library_group_recommended">Rekomendasi</string>
+
+    <!-- v2.0 Settings Toggles -->
+    <string name="settings_wallpaper_parallax_title">Paralaks Kedalaman Wallpaper</string>
+    <string name="settings_wallpaper_parallax_subtitle">Geser lapisan wallpaper secara halus saat berpindah halaman layar utama</string>
+    <string name="settings_contextual_recs_title">Rekomendasi Aplikasi Kontekstual</string>
+    <string name="settings_contextual_recs_subtitle">Sarankan aplikasi secara lokal berdasarkan kebiasaan buka menurut waktu</string>
+
+    <!-- v2.0 App Library Modal -->
+    <string name="applibrary_close_cd">Tutup App Library</string>
 </resources>

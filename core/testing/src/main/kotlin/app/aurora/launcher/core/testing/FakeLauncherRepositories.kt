@@ -4,6 +4,7 @@ import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.data.repository.AppCatalogRepository
 import app.aurora.launcher.core.data.repository.BackupRepository
 import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
+import app.aurora.launcher.core.data.repository.ProfileEnvironmentState
 import app.aurora.launcher.core.data.repository.SearchHistoryRepository
 import app.aurora.launcher.core.data.repository.SnapshotSummary
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
@@ -11,14 +12,17 @@ import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
+import app.aurora.launcher.core.model.ContextualRecommendationEngine
 import app.aurora.launcher.core.model.DropResolution
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.UsageSlotSignal
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
@@ -48,14 +52,36 @@ class FakeAppCatalogRepository(
 ) : AppCatalogRepository {
     private val state = MutableStateFlow(initialApps)
     private val privateSpaceLockedFlow = MutableStateFlow(false)
+    private val profileEnvironmentFlow = MutableStateFlow(ProfileEnvironmentState())
+    private val iconOverridesState = MutableStateFlow<Map<ComponentKey, IconOverrideSpec>>(emptyMap())
+    private val usageSlotsState = MutableStateFlow<List<UsageSlotSignal>>(emptyList())
+
     override val allApps: Flow<List<AppEntry>> = state
     override val recentlyAddedApps: Flow<List<AppEntry>> = state.map { it.filter { a -> !a.isHidden }.take(8) }
     override val frequentlyUsedApps: Flow<List<AppEntry>> = state.map { it.filter { a -> !a.isHidden && a.launchCount > 0 }.take(8) }
+    override val contextualRecommendedApps: Flow<List<AppEntry>> = combine(state, usageSlotsState) { apps, signals ->
+        val now = System.currentTimeMillis()
+        ContextualRecommendationEngine.rankRecommendations(
+            apps = apps,
+            slotSignals = signals,
+            currentBucket = ContextualRecommendationEngine.bucketForEpochMs(now),
+            nowEpochMs = now,
+            limit = 8,
+        )
+    }
+    override val iconOverrides: Flow<Map<ComponentKey, IconOverrideSpec>> = iconOverridesState
     override val isPrivateSpaceLocked: Flow<Boolean> = privateSpaceLockedFlow
+    override val profileEnvironment: Flow<ProfileEnvironmentState> = profileEnvironmentFlow
 
-    override suspend fun syncInstalledApps(installed: List<AppEntry>, isPrivateSpaceLocked: Boolean) {
+    override suspend fun syncInstalledApps(
+        installed: List<AppEntry>,
+        isPrivateSpaceLocked: Boolean,
+        profileEnvironment: ProfileEnvironmentState,
+    ) {
         state.value = installed
-        privateSpaceLockedFlow.value = isPrivateSpaceLocked
+        val effectivePrivateLocked = isPrivateSpaceLocked || profileEnvironment.isPrivateSpaceLocked
+        privateSpaceLockedFlow.value = effectivePrivateLocked
+        profileEnvironmentFlow.value = profileEnvironment.copy(isPrivateSpaceLocked = effectivePrivateLocked)
     }
     override suspend fun purgePrivateSpaceApps() {
         state.update { list -> list.filter { it.profileBadge.name != "PRIVATE" } }
@@ -63,6 +89,17 @@ class FakeAppCatalogRepository(
     override suspend fun recordAppLaunch(key: ComponentKey, epochMs: Long) {
         state.update { list ->
             list.map { if (it.key == key) it.copy(launchCount = it.launchCount + 1, lastLaunchEpochMs = epochMs) else it }
+        }
+        val bucket = ContextualRecommendationEngine.bucketForEpochMs(epochMs)
+        usageSlotsState.update { slots ->
+            val existing = slots.firstOrNull { it.key == key && it.timeBucket == bucket }
+            val updated = UsageSlotSignal(
+                key = key,
+                timeBucket = bucket,
+                launchCount = (existing?.launchCount ?: 0) + 1,
+                lastLaunchEpochMs = epochMs,
+            )
+            slots.filterNot { it.key == key && it.timeBucket == bucket } + updated
         }
     }
     override suspend fun setAppHidden(key: ComponentKey, hidden: Boolean) {
@@ -73,6 +110,12 @@ class FakeAppCatalogRepository(
     }
     override suspend fun setCategoryOverride(key: ComponentKey, group: LibraryGroup?) {
         state.update { list -> list.map { if (it.key == key) it.copy(userGroupOverride = group) else it } }
+    }
+    override suspend fun setIconOverride(spec: IconOverrideSpec) {
+        iconOverridesState.update { it + (spec.component to spec) }
+    }
+    override suspend fun clearIconOverride(key: ComponentKey) {
+        iconOverridesState.update { it - key }
     }
 }
 
@@ -103,15 +146,21 @@ class FakeWorkspaceRepository(
     override fun observeWorkspace(gridSpecFlow: Flow<GridSpec>): Flow<WorkspaceSnapshot> =
         combine(current, gridSpecFlow) { snap, spec -> snap.copy(gridSpec = spec) }
 
-    override suspend fun seedInitialWorkspaceIfEmpty(installedApps: List<AppEntry>, gridSpec: GridSpec) {
+    override suspend fun seedInitialWorkspaceIfEmpty(
+        installedApps: List<AppEntry>,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ) {
         if (current.value.pages.all { it.items.isEmpty() } && current.value.dockItems.isEmpty()) {
             val dock = installedApps.take(gridSpec.dockSlots).mapIndexed { i, app ->
                 WorkspaceItem.App(ItemId(100L + i), LeafPlacement.Dock(i), app.key)
             }
-            val desk = installedApps.drop(gridSpec.dockSlots).take(gridSpec.columns * gridSpec.rows).mapIndexed { i, app ->
+            val startRow = if (reservePage0TopRow && gridSpec.rows > 1) 1 else 0
+            val capacity = gridSpec.columns * (gridSpec.rows - startRow).coerceAtLeast(1)
+            val desk = installedApps.drop(gridSpec.dockSlots).take(capacity).mapIndexed { i, app ->
                 WorkspaceItem.App(
                     ItemId(200L + i),
-                    LeafPlacement.Desktop(PageId(1L), i % gridSpec.columns, i / gridSpec.columns),
+                    LeafPlacement.Desktop(PageId(1L), i % gridSpec.columns, startRow + i / gridSpec.columns),
                     app.key,
                 )
             }
@@ -130,16 +179,24 @@ class FakeWorkspaceRepository(
         snapshot: WorkspaceSnapshot,
         resolution: DropResolution,
         autoReflow: Boolean,
+        reservePage0TopRow: Boolean,
     ) {
         dropAndPackCallCount++
         applyDrop(snapshot, resolution)
         if (autoReflow) {
-            packWorkspace(snapshot.gridSpec)
+            packWorkspace(snapshot.gridSpec, reservePage0TopRow)
         }
     }
-    override suspend fun addAppToHome(component: ComponentKey, gridSpec: GridSpec): Boolean = true
+    override suspend fun addAppToHome(
+        component: ComponentKey,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ): Boolean = true
     override suspend fun removeItemFromHome(itemId: ItemId): List<AppWidgetId> = emptyList()
-    override suspend fun extractChildFromFolder(childItemId: ItemId): Boolean {
+    override suspend fun extractChildFromFolder(
+        childItemId: ItemId,
+        reservePage0TopRow: Boolean,
+    ): Boolean {
         var foundChild: WorkspaceItem.App? = null
         var foundFolder: WorkspaceItem.Folder? = null
         for (p in current.value.pages) {
@@ -174,12 +231,14 @@ class FakeWorkspaceRepository(
             is ContainerPlacement.Dock -> strippedPages.firstOrNull()?.id ?: PageId(1L)
         }
         val targetPage = strippedPages.firstOrNull { it.id == targetPageId } ?: strippedPages.first()
+        val minRow = if (targetPage.position == 0 && reservePage0TopRow && current.value.gridSpec.rows > 1) 1 else 0
         val free = GridOccupancyEngine.findFirstFreeSpan(
             items = targetPage.items,
             columns = current.value.gridSpec.columns,
             rows = current.value.gridSpec.rows,
             spanX = 1,
             spanY = 1,
+            minRow = minRow,
         ) ?: (0 to 0)
         val extractedApp = foundChild.copy(placement = LeafPlacement.Desktop(targetPage.id, free.first, free.second))
 
@@ -187,7 +246,7 @@ class FakeWorkspaceRepository(
             if (p.id == targetPage.id) p.copy(items = p.items + extractedApp) else p
         }
         val updated = current.value.copy(pages = placedPages)
-        current.value = GridOccupancyEngine.normalizeSnapshot(updated)
+        current.value = GridOccupancyEngine.normalizeSnapshot(updated, pruneEmptyPages = false)
         return true
     }
     override suspend fun renameFolder(folderId: ItemId, newTitle: String) {}
@@ -215,38 +274,122 @@ class FakeWorkspaceRepository(
         preferredPageId: PageId?,
         gridSpec: GridSpec,
         needsConfig: Boolean,
+        reservePage0TopRow: Boolean,
     ): ItemId = ItemId(900L)
     override suspend fun markWidgetConfigured(appWidgetId: AppWidgetId) {}
     override suspend fun resizeWidget(itemId: ItemId, newSpanX: Int, newSpanY: Int, gridSpec: GridSpec): Boolean = true
     override suspend fun setWidgetStackActiveIndex(stackId: ItemId, activeIndex: Int) {}
-    override suspend fun pinShortcut(shortcutId: String, packageName: String, userSerial: Long, label: String, gridSpec: GridSpec): Boolean = true
-    override suspend fun packWorkspace(gridSpec: GridSpec) {
-        current.update { GridOccupancyEngine.packWorkspace(it) }
+    override suspend fun reorderWidgetStack(stackId: ItemId, fromIndex: Int, toIndex: Int): Boolean {
+        val before = current.value
+        val after = GridOccupancyEngine.reorderWidgetStack(before, stackId, fromIndex, toIndex)
+        if (after == before) return false
+        current.value = after
+        return true
+    }
+    override suspend fun unstackWidget(
+        stackId: ItemId,
+        childWidgetId: ItemId,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ): Boolean {
+        val before = current.value.copy(gridSpec = gridSpec)
+        val after = GridOccupancyEngine.unstackWidget(
+            snapshot = before,
+            stackId = stackId,
+            childWidgetId = childWidgetId,
+            reservePage0TopRow = reservePage0TopRow,
+        ) ?: return false
+        current.value = after
+        return true
+    }
+    override suspend fun pinShortcut(
+        shortcutId: String,
+        packageName: String,
+        userSerial: Long,
+        label: String,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ): Boolean = true
+    override suspend fun packWorkspace(gridSpec: GridSpec, reservePage0TopRow: Boolean) {
+        current.update { GridOccupancyEngine.packWorkspace(it, reservePage0TopRow = reservePage0TopRow) }
+    }
+    override suspend fun clearPage0TopRowForSmartHeader(gridSpec: GridSpec) {
+        current.update { GridOccupancyEngine.shiftPage0TopRowDown(it) }
     }
     override suspend fun addPage(gridSpec: GridSpec): PageId {
+        return addPageIfBelowLimit(gridSpec) ?: current.value.pages.last().id
+    }
+    override suspend fun addPageIfBelowLimit(gridSpec: GridSpec): PageId? {
+        if (current.value.pages.size >= GridOccupancyEngine.MAX_PAGES) return null
         val newId = PageId(current.value.pages.size + 10L)
         current.update { snap ->
             snap.copy(pages = snap.pages + WorkspacePage(newId, snap.pages.size, emptyList()))
         }
         return newId
     }
-    override suspend fun deletePage(pageId: PageId, gridSpec: GridSpec): Boolean {
-        current.update { snap ->
-            val remaining = snap.pages.filter { it.id != pageId }
-            if (remaining.isEmpty()) snap else snap.copy(pages = remaining.mapIndexed { idx, p -> p.copy(position = idx) })
+    override suspend fun deletePage(
+        pageId: PageId,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ): Boolean {
+        val snap = current.value
+        if (snap.pages.size <= 1) return false
+        val target = snap.pages.firstOrNull { it.id == pageId } ?: return false
+        val remaining = snap.pages.filter { it.id != pageId }.sortedBy { it.position }.toMutableList()
+        for (item in target.items) {
+            var placed = false
+            for (idx in remaining.indices) {
+                val p = remaining[idx]
+                val span = GridOccupancyEngine.itemSpan(item)
+                val minRow = if (idx == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
+                val free = GridOccupancyEngine.findFirstFreeSpan(
+                    items = p.items,
+                    columns = gridSpec.columns,
+                    rows = gridSpec.rows,
+                    spanX = span.first,
+                    spanY = span.second,
+                    minRow = minRow,
+                )
+                if (free != null) {
+                    val moved = GridOccupancyEngine.rebindDesktopPosition(item, p.id, free.first, free.second)
+                    remaining[idx] = p.copy(items = p.items + moved)
+                    placed = true
+                    break
+                }
+            }
+            if (!placed) return false
         }
+        current.value = snap.copy(pages = remaining.mapIndexed { idx, p -> p.copy(position = idx) })
         return true
     }
-    override suspend fun addAppToSpecificPage(component: ComponentKey, pageId: PageId, gridSpec: GridSpec): Boolean = true
+    override suspend fun addAppToSpecificPage(
+        component: ComponentKey,
+        pageId: PageId,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ): Boolean = true
     override suspend fun restoreSnapshot(snapshot: WorkspaceSnapshot): Boolean {
         current.value = snapshot
         return true
     }
-    override suspend fun reflowToGrid(currentSpec: GridSpec, targetSpec: GridSpec) {
-        current.update { GridOccupancyEngine.reflowWorkspace(it, targetSpec) { pos -> PageId(50L + pos) } }
+    override suspend fun reflowToGrid(
+        currentSpec: GridSpec,
+        targetSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ) {
+        current.update {
+            GridOccupancyEngine.reflowWorkspace(
+                snapshot = it,
+                targetSpec = targetSpec,
+                nextPageIdGenerator = { pos -> PageId(50L + pos) },
+                reservePage0TopRow = reservePage0TopRow,
+            )
+        }
     }
     override suspend fun restoreLatestSnapshot(): Boolean = true
+    override suspend fun restoreLatestSnapshotWithSpec(): GridSpec? = current.value.gridSpec
     override suspend fun restoreSnapshotById(snapshotId: Long): Boolean = true
+    override suspend fun restoreSnapshotByIdWithSpec(snapshotId: Long): GridSpec? = current.value.gridSpec
     override fun acquireDragLease(draggedKey: ComponentKey?, onDraggedSourceRemoved: () -> Unit): AutoCloseable = AutoCloseable {}
     override suspend fun reconcileInstalledPackages(
         presentKeys: Set<ComponentKey>,
@@ -257,10 +400,16 @@ class FakeWorkspaceRepository(
 
 class FakeBackupRepository : BackupRepository {
     var lastExportPassphrase: String? = null
+    var lastExportIsTablet: Boolean = false
     var lastImportPassphrase: String? = null
 
-    override suspend fun exportBackupJson(currentSettings: LauncherSettings, passphrase: String?): String {
+    override suspend fun exportBackupJson(
+        currentSettings: LauncherSettings,
+        passphrase: String?,
+        isTabletViewport: Boolean,
+    ): String {
         lastExportPassphrase = passphrase
+        lastExportIsTablet = isTabletViewport
         return "{}"
     }
 
@@ -278,9 +427,25 @@ class FakeLauncherAppsGateway(
     val launchedBounds: MutableList<android.graphics.Rect?> = mutableListOf(),
     val openedAppInfos: MutableList<ComponentKey> = mutableListOf(),
     val requestedUninstalls: MutableList<ComponentKey> = mutableListOf(),
+    val sharedApps: MutableList<Pair<ComponentKey, String>> = mutableListOf(),
     val requestedQuietModeUnpauses: MutableList<Long> = mutableListOf(),
     val quietModeSettings: MutableList<Pair<Long, Boolean>> = mutableListOf(),
+    var nextLaunchResult: SystemResult<Unit>? = null,
+    var stubShortcutsByPackage: Map<String, List<app.aurora.launcher.core.model.AppShortcutItem>> = emptyMap(),
 ) : app.aurora.launcher.core.platform.LauncherAppsGateway() {
+    var lockPrivateSpaceCallCount: Int = 0
+    var unlockPrivateSpaceCallCount: Int = 0
+
+    override fun requestUnlockPrivateSpace(): Boolean {
+        unlockPrivateSpaceCallCount++
+        return true
+    }
+
+    override fun lockPrivateSpace(): Boolean {
+        lockPrivateSpaceCallCount++
+        return true
+    }
+
     override fun setQuietModeEnabled(userSerial: Long, enabled: Boolean): Boolean {
         quietModeSettings.add(userSerial to enabled)
         if (!enabled) requestedQuietModeUnpauses.add(userSerial)
@@ -294,7 +459,7 @@ class FakeLauncherAppsGateway(
     override fun launchActivity(key: ComponentKey, sourceBounds: android.graphics.Rect?): SystemResult<Unit> {
         launchedActivities.add(key)
         launchedBounds.add(sourceBounds)
-        return SystemResult.Success(Unit)
+        return nextLaunchResult ?: SystemResult.Success(Unit)
     }
 
     override fun launchShortcut(
@@ -305,7 +470,7 @@ class FakeLauncherAppsGateway(
     ): SystemResult<Unit> {
         launchedShortcuts.add(Triple(packageName, shortcutId, userSerial))
         launchedBounds.add(sourceBounds)
-        return SystemResult.Success(Unit)
+        return nextLaunchResult ?: SystemResult.Success(Unit)
     }
 
     override fun openAppInfo(key: ComponentKey, sourceBounds: android.graphics.Rect?): SystemResult<Unit> {
@@ -319,7 +484,25 @@ class FakeLauncherAppsGateway(
     }
 
     override suspend fun queryAppShortcuts(key: ComponentKey): List<app.aurora.launcher.core.model.AppShortcutItem> {
-        return emptyList()
+        return stubShortcutsByPackage[key.packageName].orEmpty()
+    }
+
+    override suspend fun queryAllAppShortcuts(
+        apps: List<AppEntry>,
+        maxApps: Int,
+    ): List<app.aurora.launcher.core.model.AppShortcutItem> {
+        return apps.filter { !it.isHidden }.take(maxApps.coerceAtLeast(0))
+            .flatMap { stubShortcutsByPackage[it.key.packageName].orEmpty() }
+            .distinctBy { "${it.packageName}|${it.userSerial}|${it.id}" }
+    }
+
+    override fun shareApp(
+        key: ComponentKey,
+        label: String,
+        formattedMessage: String?,
+    ): Boolean {
+        sharedApps.add(key to label)
+        return true
     }
 
     override suspend fun queryInstalledCatalog(): app.aurora.launcher.core.platform.InstalledCatalogSnapshot {

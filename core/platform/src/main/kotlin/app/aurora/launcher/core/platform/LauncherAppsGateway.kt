@@ -45,12 +45,52 @@ data class InstalledCatalogSnapshot(
     val apps: List<AppEntry>,
     val isPrivateSpaceLocked: Boolean,
     val uninstalledOrHiddenPackages: Set<String> = emptySet(),
+    val hasWorkProfile: Boolean = false,
+    val workProfileUserSerial: Long? = null,
+    val isWorkProfilePaused: Boolean = false,
+    val hasPrivateSpace: Boolean = false,
+    val privateSpaceUserSerial: Long? = null,
 )
 
 open class LauncherAppsGateway(
     private val context: Context? = null,
     private val dispatchers: AuroraDispatchers? = null,
 ) {
+    companion object {
+        const val QUIET_MODE_UNPAUSING_REASON: String = "QUIET_MODE_UNPAUSING"
+        private const val PLAY_STORE_DETAILS_PREFIX: String = "https://play.google.com/store/apps/details?id="
+
+        internal fun buildShareAppText(
+            packageName: String,
+            label: String,
+            formattedMessage: String? = null,
+        ): String {
+            val custom = formattedMessage?.trim()?.takeIf { it.isNotEmpty() }
+            if (custom != null) return custom
+            val displayLabel = label.trim().ifEmpty { packageName }
+            return "$displayLabel: $PLAY_STORE_DETAILS_PREFIX$packageName"
+        }
+
+        internal fun selectShortcutQueryCandidates(
+            apps: List<AppEntry>,
+            maxApps: Int,
+        ): List<AppEntry> {
+            val cap = maxApps.coerceAtLeast(0)
+            if (cap == 0 || apps.isEmpty()) return emptyList()
+            val seenPackages = HashSet<Pair<String, Long>>()
+            return apps
+                .asSequence()
+                .filter { !it.isHidden && !it.isSuspended && !it.isQuietModePaused }
+                .sortedWith(
+                    compareByDescending<AppEntry> { it.launchCount }
+                        .thenByDescending { it.lastLaunchEpochMs ?: 0L }
+                        .thenBy { it.sortKey },
+                )
+                .filter { seenPackages.add(it.key.packageName to it.key.userSerial) }
+                .take(cap)
+                .toList()
+        }
+    }
     private val launcherApps = context?.getSystemService(LauncherApps::class.java)
     private val userManager = context?.getSystemService(UserManager::class.java)
 
@@ -205,11 +245,25 @@ open class LauncherAppsGateway(
 
         val entries = ArrayList<AppEntry>()
         var privateSpaceLocked = false
+        var hasWorkProfile = false
+        var workProfileUserSerial: Long? = null
+        var isWorkProfilePaused = false
+        var hasPrivateSpace = false
+        var privateSpaceUserSerial: Long? = null
 
         for (profile in profiles) {
             val serial = safeSystemCall { userManager?.getSerialNumberForUser(profile) ?: 0L }.getOrNull() ?: 0L
             val badge = resolveProfileBadge(profile, serial)
             val quietMode = safeSystemCall { userManager?.isQuietModeEnabled(profile) == true }.getOrNull() ?: false
+
+            if (badge == ProfileBadge.WORK) {
+                hasWorkProfile = true
+                workProfileUserSerial = serial
+                isWorkProfilePaused = quietMode
+            } else if (badge == ProfileBadge.PRIVATE) {
+                hasPrivateSpace = true
+                privateSpaceUserSerial = serial
+            }
 
             // Private Space apps must not be indexed or displayed while the profile is locked (E10).
             if (badge == ProfileBadge.PRIVATE && quietMode) {
@@ -241,32 +295,44 @@ open class LauncherAppsGateway(
                     .thenBy { it.key.activityClass },
             ),
             isPrivateSpaceLocked = privateSpaceLocked,
+            hasWorkProfile = hasWorkProfile,
+            workProfileUserSerial = workProfileUserSerial,
+            isWorkProfilePaused = isWorkProfilePaused,
+            hasPrivateSpace = hasPrivateSpace,
+            privateSpaceUserSerial = privateSpaceUserSerial,
         )
     }
 
     open fun launchActivity(key: ComponentKey, sourceBounds: Rect? = null): SystemResult<Unit> {
-        return safeSystemCall {
-            val handle = resolveUserHandle(key.userSerial)
-            val quietMode = userManager?.isQuietModeEnabled(handle) == true
-            if (quietMode) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val requested = userManager?.requestQuietModeEnabled(false, handle) == true
-                    if (requested) {
-                        if (userManager?.isQuietModeEnabled(handle) == false) {
-                            val component = ComponentName(key.packageName, key.activityClass)
-                            val options = buildTransitionOptions(sourceBounds)
-                            launcherApps?.startMainActivity(component, handle, sourceBounds, options)
-                                ?: throw IllegalStateException("LauncherApps service unavailable")
-                        }
-                        return@safeSystemCall
+        val service = launcherApps ?: return SystemResult.Failure("LauncherApps service unavailable")
+        val handle = safeSystemCall { resolveUserHandle(key.userSerial) }.getOrNull()
+            ?: return SystemResult.Failure("User profile unavailable")
+        val quietMode = safeSystemCall { userManager?.isQuietModeEnabled(handle) == true }.getOrNull() ?: false
+        if (quietMode) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val requested = safeSystemCall {
+                    userManager?.requestQuietModeEnabled(false, handle) == true
+                }.getOrNull() ?: false
+                if (requested) {
+                    val stillPaused = safeSystemCall {
+                        userManager?.isQuietModeEnabled(handle) == true
+                    }.getOrNull() ?: true
+                    if (stillPaused) {
+                        return SystemResult.Failure(QUIET_MODE_UNPAUSING_REASON)
+                    }
+                    return safeSystemCall {
+                        val component = ComponentName(key.packageName, key.activityClass)
+                        val options = buildTransitionOptions(sourceBounds)
+                        service.startMainActivity(component, handle, sourceBounds, options)
                     }
                 }
-                throw IllegalStateException("Profile is paused in quiet mode")
             }
+            return SystemResult.Failure("Profile is paused in quiet mode")
+        }
+        return safeSystemCall {
             val component = ComponentName(key.packageName, key.activityClass)
             val options = buildTransitionOptions(sourceBounds)
-            launcherApps?.startMainActivity(component, handle, sourceBounds, options)
-                ?: throw IllegalStateException("LauncherApps service unavailable")
+            service.startMainActivity(component, handle, sourceBounds, options)
         }
     }
 
@@ -306,32 +372,89 @@ open class LauncherAppsGateway(
         }.getOrNull().orEmpty()
     }
 
+    open suspend fun queryAllAppShortcuts(
+        apps: List<AppEntry>,
+        maxApps: Int = 24,
+    ): List<AppShortcutItem> = withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
+        if (maxApps <= 0 || apps.isEmpty()) return@withContext emptyList()
+        val hasPerm = safeSystemCall { launcherApps?.hasShortcutHostPermission() == true }.getOrNull() ?: false
+        if (!hasPerm) return@withContext emptyList()
+
+        val candidates = selectShortcutQueryCandidates(apps, maxApps)
+        val collected = ArrayList<AppShortcutItem>()
+        val seen = HashSet<String>()
+        for (app in candidates) {
+            val shortcuts = queryAppShortcuts(app.key)
+            for (shortcut in shortcuts) {
+                val dedupeKey = "${shortcut.packageName}|${shortcut.userSerial}|${shortcut.id}"
+                if (seen.add(dedupeKey)) {
+                    collected.add(shortcut)
+                }
+            }
+        }
+        collected
+    }
+
+    open fun shareApp(
+        key: ComponentKey,
+        label: String,
+        formattedMessage: String? = null,
+    ): Boolean {
+        val ctx = context ?: return false
+        if (key.packageName.isBlank()) return false
+        return safeSystemCall {
+            val shareText = buildShareAppText(
+                packageName = key.packageName,
+                label = label,
+                formattedMessage = formattedMessage,
+            )
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, label.trim().ifEmpty { key.packageName })
+                putExtra(Intent.EXTRA_TEXT, shareText)
+            }
+            val chooserTitle = label.trim().ifEmpty { key.packageName }
+            val chooser = Intent.createChooser(sendIntent, chooserTitle).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(chooser)
+            true
+        }.getOrNull() ?: false
+    }
+
     open fun launchShortcut(
         packageName: String,
         shortcutId: String,
         userSerial: Long,
         sourceBounds: Rect? = null,
     ): SystemResult<Unit> {
-        return safeSystemCall {
-            val handle = resolveUserHandle(userSerial)
-            val quietMode = userManager?.isQuietModeEnabled(handle) == true
-            if (quietMode) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val requested = userManager?.requestQuietModeEnabled(false, handle) == true
-                    if (requested) {
-                        if (userManager?.isQuietModeEnabled(handle) == false) {
-                            val options = buildTransitionOptions(sourceBounds)
-                            launcherApps?.startShortcut(packageName, shortcutId, sourceBounds, options, handle)
-                                ?: throw IllegalStateException("LauncherApps service unavailable")
-                        }
-                        return@safeSystemCall
+        val service = launcherApps ?: return SystemResult.Failure("LauncherApps service unavailable")
+        val handle = safeSystemCall { resolveUserHandle(userSerial) }.getOrNull()
+            ?: return SystemResult.Failure("User profile unavailable")
+        val quietMode = safeSystemCall { userManager?.isQuietModeEnabled(handle) == true }.getOrNull() ?: false
+        if (quietMode) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val requested = safeSystemCall {
+                    userManager?.requestQuietModeEnabled(false, handle) == true
+                }.getOrNull() ?: false
+                if (requested) {
+                    val stillPaused = safeSystemCall {
+                        userManager?.isQuietModeEnabled(handle) == true
+                    }.getOrNull() ?: true
+                    if (stillPaused) {
+                        return SystemResult.Failure(QUIET_MODE_UNPAUSING_REASON)
+                    }
+                    return safeSystemCall {
+                        val options = buildTransitionOptions(sourceBounds)
+                        service.startShortcut(packageName, shortcutId, sourceBounds, options, handle)
                     }
                 }
-                throw IllegalStateException("Profile is paused in quiet mode")
             }
+            return SystemResult.Failure("Profile is paused in quiet mode")
+        }
+        return safeSystemCall {
             val options = buildTransitionOptions(sourceBounds)
-            launcherApps?.startShortcut(packageName, shortcutId, sourceBounds, options, handle)
-                ?: throw IllegalStateException("LauncherApps service unavailable")
+            service.startShortcut(packageName, shortcutId, sourceBounds, options, handle)
         }
     }
 
@@ -373,6 +496,22 @@ open class LauncherAppsGateway(
                 if (badge == ProfileBadge.PRIVATE && userManager?.isQuietModeEnabled(profile) == true) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         return@safeSystemCall userManager?.requestQuietModeEnabled(false, profile) == true
+                    }
+                }
+            }
+            false
+        }.getOrNull() ?: false
+    }
+
+    open fun lockPrivateSpace(): Boolean {
+        return safeSystemCall {
+            val profiles = userManager?.userProfiles.orEmpty()
+            for (profile in profiles) {
+                val serial = userManager?.getSerialNumberForUser(profile) ?: 0L
+                val badge = resolveProfileBadge(profile, serial)
+                if (badge == ProfileBadge.PRIVATE && userManager?.isQuietModeEnabled(profile) == false) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        return@safeSystemCall userManager?.requestQuietModeEnabled(true, profile) == true
                     }
                 }
             }

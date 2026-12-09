@@ -26,6 +26,11 @@ data class CalculationResult(
     val formattedDisplay: String,
 )
 
+data class ShortcutSearchResult(
+    val shortcut: AppShortcutItem,
+    val appLabel: String,
+)
+
 data class SpotlightResults(
     val query: String,
     val suggestedApps: List<AppEntry>,
@@ -33,11 +38,13 @@ data class SpotlightResults(
     val matchingSettings: List<QuickSettingAction>,
     val matchingContacts: List<ContactSearchResult>,
     val calculationResult: CalculationResult? = null,
+    val matchingShortcuts: List<ShortcutSearchResult> = emptyList(),
 )
 
 object SpotlightSearchEngine {
     private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val WORD_SPLIT_REGEX = Regex("[\\s._\\-/]+|(?<=[a-z])(?=[A-Z])")
+    private val GENERIC_SETTING_TOKENS = setOf("setting", "settings", "pengaturan", "setelan", "system", "sistem")
 
     private val UNIT_CONVERSION_REGEX = Regex(
         """^([+-]?[0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z°]+)\s+(?:to|ke|in|dalam|as|->|=)\s+([a-zA-Z°]+)$""",
@@ -138,6 +145,7 @@ object SpotlightSearchEngine {
         quickSettings: List<QuickSettingAction> = emptyList(),
         contacts: List<ContactSearchResult> = emptyList(),
         maxSuggested: Int = 8,
+        shortcuts: List<ShortcutSearchResult> = emptyList(),
     ): SpotlightResults {
         val visibleApps = apps.filter { !it.isHidden }
         val trimmed = query.trim()
@@ -157,6 +165,7 @@ object SpotlightSearchEngine {
                 matchingSettings = emptyList(),
                 matchingContacts = emptyList(),
                 calculationResult = null,
+                matchingShortcuts = emptyList(),
             )
         }
 
@@ -173,9 +182,31 @@ object SpotlightSearchEngine {
             )
             .map { it.first }
 
+        val hiddenPackagesByUser = apps.asSequence()
+            .filter { it.isHidden }
+            .map { it.key.packageName to it.key.userSerial }
+            .toSet()
+        val visiblePackagesByUser = visibleApps.asSequence()
+            .map { it.key.packageName to it.key.userSerial }
+            .toSet()
+
+        val scoredShortcuts = shortcuts.mapNotNull { item ->
+            val pkgUser = item.shortcut.packageName to item.shortcut.userSerial
+            if (pkgUser in hiddenPackagesByUser && pkgUser !in visiblePackagesByUser) {
+                return@mapNotNull null
+            }
+            val score = scoreShortcutMatch(normalizedQuery, item)
+            if (score > 0) item to score else null
+        }
+            .sortedWith(
+                compareByDescending<Pair<ShortcutSearchResult, Int>> { it.second }
+                    .thenBy { it.first.appLabel.lowercase(Locale.ROOT) }
+                    .thenBy { it.first.shortcut.shortLabel.lowercase(Locale.ROOT) },
+            )
+            .map { it.first }
+
         val matchedSettings = quickSettings.filter { action ->
-            normalizeText(action.title).contains(normalizedQuery) ||
-                action.keywords.any { normalizeText(it).contains(normalizedQuery) }
+            matchesQuickSetting(normalizedQuery, action)
         }
 
         val matchedContacts = contacts.filter { contact ->
@@ -189,7 +220,23 @@ object SpotlightSearchEngine {
             matchingSettings = matchedSettings,
             matchingContacts = matchedContacts,
             calculationResult = calculationResult,
+            matchingShortcuts = scoredShortcuts,
         )
+    }
+
+    private fun scoreShortcutMatch(
+        normalizedQuery: String,
+        item: ShortcutSearchResult,
+    ): Int {
+        val shortScore = scoreMatch(normalizedQuery, item.shortcut.shortLabel, 0)
+        val longScore = if (item.shortcut.longLabel != item.shortcut.shortLabel) {
+            scoreMatch(normalizedQuery, item.shortcut.longLabel, 0)
+        } else {
+            0
+        }
+        val combinedLabel = "${item.appLabel} ${item.shortcut.shortLabel}".trim()
+        val combinedScore = (scoreMatch(normalizedQuery, combinedLabel, 0) * 0.85).toInt()
+        return maxOf(shortScore, longScore, combinedScore)
     }
 
     fun evaluateCalculationOrConversion(query: String): CalculationResult? {
@@ -461,7 +508,128 @@ object SpotlightSearchEngine {
             return 450 + usageBoost
         }
 
+        // Typo-tolerant fuzzy matching (ordered subsequence & bounded Damerau-Levenshtein)
+        val fuzzyScore = computeFuzzyScore(normalizedQuery, normalizedLabel, words)
+        if (fuzzyScore > 0) {
+            return fuzzyScore + usageBoost
+        }
+
         return 0
+    }
+
+    private fun matchesQuickSetting(normalizedQuery: String, action: QuickSettingAction): Boolean {
+        val normTitle = normalizeText(action.title)
+        val normKeywords = action.keywords.map { normalizeText(it) }.filter { it.isNotEmpty() }
+        if (normTitle.contains(normalizedQuery) || normKeywords.any { it.contains(normalizedQuery) }) {
+            return true
+        }
+        val queryTokens = normalizedQuery.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (queryTokens.size < 2) return false
+        val titleWords = normTitle.split(Regex("[\\s&/_\\-]+")).filter { it.isNotEmpty() }
+        val specificTerms = normKeywords + titleWords
+        var matchedSpecific = false
+        for (token in queryTokens) {
+            val hitsSpecific = specificTerms.any { term ->
+                term == token || (token.length >= 2 && (term.startsWith(token) || term.contains(token))) ||
+                    (term.length >= 2 && token.contains(term))
+            }
+            if (hitsSpecific) {
+                matchedSpecific = true
+            } else if (token !in GENERIC_SETTING_TOKENS) {
+                return false
+            }
+        }
+        return matchedSpecific
+    }
+
+    private fun computeFuzzyScore(
+        normalizedQuery: String,
+        normalizedLabel: String,
+        words: List<String>,
+    ): Int {
+        if (normalizedQuery.length < 3) return 0
+
+        // 1. Compact ordered subsequence match (e.g. "gmal" -> "gmail", "whtsap" -> "whatsapp")
+        val compactLabel = normalizedLabel.replace(" ", "")
+        val subseqBonus = subsequenceMatchScore(normalizedQuery, compactLabel)
+        if (subseqBonus > 0) {
+            return subseqBonus
+        }
+
+        // 2. Bounded Damerau-Levenshtein edit distance against full compact label or individual words
+        val maxEdits = when {
+            normalizedQuery.length >= 6 -> 2
+            normalizedQuery.length >= 4 -> 1
+            else -> return 0
+        }
+        val candidates = buildList {
+            add(compactLabel)
+            addAll(words)
+        }
+        var bestDist = Int.MAX_VALUE
+        for (cand in candidates) {
+            if (cand.length < 4) continue
+            if (kotlin.math.abs(cand.length - normalizedQuery.length) > maxEdits) continue
+            val dist = damerauLevenshtein(normalizedQuery, cand, maxEdits)
+            if (dist < bestDist) {
+                bestDist = dist
+            }
+        }
+        return when {
+            bestDist == 1 -> 310
+            bestDist == 2 && maxEdits >= 2 -> 240
+            else -> 0
+        }
+    }
+
+    private fun subsequenceMatchScore(query: String, target: String): Int {
+        if (query.length > target.length) return 0
+        var qi = 0
+        var firstIdx = -1
+        var lastIdx = -1
+        for (ti in target.indices) {
+            if (target[ti] == query[qi]) {
+                if (firstIdx == -1) firstIdx = ti
+                lastIdx = ti
+                qi++
+                if (qi == query.length) break
+            }
+        }
+        if (qi != query.length || firstIdx < 0) return 0
+        val span = lastIdx - firstIdx + 1
+        // Reject overly sparse coincidental matches across long labels.
+        val maxAllowedSpan = query.length + minOf(3, query.length)
+        if (span > maxAllowedSpan) return 0
+        val startsAtZeroBonus = if (firstIdx == 0) 40 else 0
+        val tightnessBonus = ((query.length * 40) / span.coerceAtLeast(1)).coerceIn(0, 40)
+        return 280 + startsAtZeroBonus + tightnessBonus
+    }
+
+    private fun damerauLevenshtein(a: String, b: String, maxDist: Int): Int {
+        val m = a.length
+        val n = b.length
+        if (kotlin.math.abs(m - n) > maxDist) return maxDist + 1
+        val dp = Array(m + 1) { IntArray(n + 1) }
+        for (i in 0..m) dp[i][0] = i
+        for (j in 0..n) dp[0][j] = j
+        for (i in 1..m) {
+            var rowMin = Int.MAX_VALUE
+            for (j in 1..n) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                var v = minOf(
+                    dp[i - 1][j] + 1,
+                    dp[i][j - 1] + 1,
+                    dp[i - 1][j - 1] + cost,
+                )
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+                    v = minOf(v, dp[i - 2][j - 2] + 1)
+                }
+                dp[i][j] = v
+                if (v < rowMin) rowMin = v
+            }
+            if (rowMin > maxDist) return maxDist + 1
+        }
+        return dp[m][n]
     }
 
     fun normalizeText(input: String): String {

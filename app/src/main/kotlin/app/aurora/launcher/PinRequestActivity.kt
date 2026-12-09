@@ -11,7 +11,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.aurora.launcher.core.common.safeSystemCall
 import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
@@ -19,6 +21,8 @@ import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.designsystem.AuroraLauncherTheme
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.model.AppWidgetId
+import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.ViewportClassifier
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.first
@@ -71,7 +75,10 @@ class PinRequestActivity : AppCompatActivity() {
             ?: getString(R.string.aurora_app_name)
 
         setContent {
-            AuroraLauncherTheme {
+            val currentSettings by settingsRepository.settings.collectAsStateWithLifecycle(
+                initialValue = LauncherSettings(),
+            )
+            AuroraLauncherTheme(themeMode = currentSettings.themeMode) {
                 AlertDialog(
                     onDismissRequest = { finish() },
                     title = { Text(stringResource(R.string.pin_request_title)) },
@@ -80,11 +87,25 @@ class PinRequestActivity : AppCompatActivity() {
                         TextButton(
                             onClick = {
                                 lifecycleScope.launch {
+                                    val settings = settingsRepository.settings.first()
+                                    if (settings.desktopLocked) {
+                                        Toast.makeText(
+                                            this@PinRequestActivity,
+                                            getString(R.string.home_grid_locked_notice),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        finish()
+                                        return@launch
+                                    }
                                     lastAcceptedElapsedMs = SystemClock.elapsedRealtime()
                                     val config = resources.configuration
-                                    val isTablet = config.smallestScreenWidthDp >= 600 || config.screenWidthDp >= 600
-                                    val settings = settingsRepository.settings.first()
+                                    val isTablet = ViewportClassifier.isTabletViewport(
+                                        smallestScreenWidthDp = config.smallestScreenWidthDp,
+                                        screenWidthDp = config.screenWidthDp,
+                                        screenHeightDp = config.screenHeightDp,
+                                    )
                                     val gridSpec = settings.effectiveGridSpec(isTabletViewport = isTablet)
+                                    val reserveTopRow = settings.showSmartHeaderOnPage1
 
                                     when {
                                         shortcutInfo != null -> {
@@ -97,6 +118,7 @@ class PinRequestActivity : AppCompatActivity() {
                                                     userSerial = serial,
                                                     label = itemLabel,
                                                     gridSpec = gridSpec,
+                                                    reservePage0TopRow = reserveTopRow,
                                                 )
                                             }
                                         }
@@ -115,6 +137,7 @@ class PinRequestActivity : AppCompatActivity() {
                                                         preferredPageId = null,
                                                         gridSpec = gridSpec,
                                                         needsConfig = candidate.hasConfigurationActivity,
+                                                        reservePage0TopRow = reserveTopRow,
                                                     )
                                                     if (placed == null) {
                                                         appWidgetHostManager.deleteWidgetId(allocatedId)

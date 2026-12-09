@@ -123,9 +123,10 @@ class WorkspaceRepositoryImpl @Inject constructor(
     override suspend fun seedInitialWorkspaceIfEmpty(
         installedApps: List<AppEntry>,
         gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
     ) {
         if (dao.getPages().isEmpty() && cloudBackupFile.exists()) {
-            val restored = runCatching { restoreFromJsonBlob(cloudBackupFile.readText(Charsets.UTF_8)) }
+            val restored = runCatching { restoreFromJsonBlobWithSpec(cloudBackupFile.readText(Charsets.UTF_8)) != null }
                 .getOrDefault(false)
             if (restored) return
         }
@@ -152,7 +153,8 @@ class WorkspaceRepositoryImpl @Inject constructor(
             }
 
             val desktopApps = visible.filter { it !in dockCandidates }
-            val page0Capacity = gridSpec.columns * (gridSpec.rows - 1).coerceAtLeast(1)
+            val reserveTopRow = reservePage0TopRow && gridSpec.rows > 1
+            val page0Capacity = gridSpec.columns * if (reserveTopRow) (gridSpec.rows - 1) else gridSpec.rows
             val subsequentCapacity = gridSpec.columns * gridSpec.rows
             val chunks = mutableListOf<List<AppEntry>>()
             var remainingApps = desktopApps
@@ -177,7 +179,11 @@ class WorkspaceRepositoryImpl @Inject constructor(
                 )
                 pageApps.forEachIndexed { idx, app ->
                     val cellX = idx % gridSpec.columns
-                    val cellY = if (pageIndex == 0) 1 + (idx / gridSpec.columns) else idx / gridSpec.columns
+                    val cellY = if (pageIndex == 0 && reserveTopRow) {
+                        1 + (idx / gridSpec.columns)
+                    } else {
+                        idx / gridSpec.columns
+                    }
                     dao.insertWorkspaceItem(
                         WorkspaceItemEntity(
                             type = "APP",
@@ -219,7 +225,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         database.withTransaction {
             saveSnapshotInternal(snapshot, reason = "Before layout edit")
             val updated = applyDropToSnapshot(snapshot, resolution)
-            persistSnapshotInternal(GridOccupancyEngine.normalizeSnapshot(updated))
+            persistSnapshotInternal(GridOccupancyEngine.normalizeSnapshot(updated, pruneEmptyPages = false))
         }
     }
 
@@ -227,14 +233,19 @@ class WorkspaceRepositoryImpl @Inject constructor(
         snapshot: WorkspaceSnapshot,
         resolution: DropResolution,
         autoReflow: Boolean,
+        reservePage0TopRow: Boolean,
     ) {
         if (resolution is DropResolution.Reject) return
         database.withTransaction {
             saveSnapshotInternal(snapshot, reason = "Before layout edit")
             val updated = applyDropToSnapshot(snapshot, resolution)
-            val normalized = GridOccupancyEngine.normalizeSnapshot(updated)
+            val normalized = GridOccupancyEngine.normalizeSnapshot(updated, pruneEmptyPages = false)
             val finalSnapshot = if (autoReflow) {
-                GridOccupancyEngine.packWorkspace(normalized)
+                GridOccupancyEngine.packWorkspace(
+                    snapshot = normalized,
+                    reservePage0TopRow = reservePage0TopRow,
+                    nextPageIdGenerator = { PageId(nextItemId().value) },
+                )
             } else {
                 normalized
             }
@@ -242,17 +253,23 @@ class WorkspaceRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun addAppToHome(component: ComponentKey, gridSpec: GridSpec): Boolean {
+    override suspend fun addAppToHome(
+        component: ComponentKey,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ): Boolean {
         return database.withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
 
-            for (page in current.pages) {
+            for (page in current.pages.sortedBy { it.position }) {
+                val minRow = if (page.position == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
                 val free = GridOccupancyEngine.findFirstFreeSpan(
                     items = page.items,
                     columns = gridSpec.columns,
                     rows = gridSpec.rows,
                     spanX = 1,
                     spanY = 1,
+                    minRow = minRow,
                 )
                 if (free != null) {
                     val newItem = WorkspaceItem.App(
@@ -322,12 +339,15 @@ class WorkspaceRepositoryImpl @Inject constructor(
                 dockItems = filterList(current.dockItems),
                 gridSpec = current.gridSpec,
             )
-            persistSnapshotInternal(GridOccupancyEngine.normalizeSnapshot(next))
+            persistSnapshotInternal(GridOccupancyEngine.normalizeSnapshot(next, pruneEmptyPages = false))
             removedWidgetIds
         }
     }
 
-    override suspend fun extractChildFromFolder(childItemId: ItemId): Boolean {
+    override suspend fun extractChildFromFolder(
+        childItemId: ItemId,
+        reservePage0TopRow: Boolean,
+    ): Boolean {
         return database.withTransaction {
             val current = loadCurrentSnapshot(activeGridSpec)
             var parentFolder: WorkspaceItem.Folder? = null
@@ -370,38 +390,46 @@ class WorkspaceRepositoryImpl @Inject constructor(
                 is ContainerPlacement.Dock -> strippedSnapshot.pages.firstOrNull()?.id ?: PageId(1L)
             }
 
-            val targetPage = strippedSnapshot.pages.firstOrNull { it.id == targetPageId }
-                ?: strippedSnapshot.pages.firstOrNull()
+            val candidatePages = strippedSnapshot.pages.sortedBy {
+                if (it.id == targetPageId) -1 else it.position
+            }
 
-            val placedSnapshot = if (targetPage != null) {
+            var placedSnapshot: WorkspaceSnapshot? = null
+            for (candidatePage in candidatePages) {
+                val minRow = if (candidatePage.position == 0 && reservePage0TopRow && current.gridSpec.rows > 1) 1 else 0
                 val freeSlot = GridOccupancyEngine.findFirstFreeSpan(
-                    items = targetPage.items,
+                    items = candidatePage.items,
                     columns = current.gridSpec.columns,
                     rows = current.gridSpec.rows,
                     spanX = 1,
                     spanY = 1,
+                    minRow = minRow,
                 )
                 if (freeSlot != null) {
                     val placedApp = (extracted as? WorkspaceItem.App ?: targetChild).copy(
-                        placement = LeafPlacement.Desktop(targetPage.id, freeSlot.first, freeSlot.second),
+                        placement = LeafPlacement.Desktop(candidatePage.id, freeSlot.first, freeSlot.second),
                     )
                     val updatedPages = strippedSnapshot.pages.map { p ->
-                        if (p.id == targetPage.id) p.copy(items = p.items + placedApp) else p
+                        if (p.id == candidatePage.id) p.copy(items = p.items + placedApp) else p
                     }
-                    strippedSnapshot.copy(pages = updatedPages)
-                } else {
-                    val newPageId = PageId((strippedSnapshot.pages.maxOfOrNull { it.id.value } ?: 0L) + 1L)
-                    val placedApp = (extracted as? WorkspaceItem.App ?: targetChild).copy(
-                        placement = LeafPlacement.Desktop(newPageId, 0, 0),
-                    )
-                    val newPage = WorkspacePage(newPageId, strippedSnapshot.pages.size, listOf(placedApp))
-                    strippedSnapshot.copy(pages = strippedSnapshot.pages + newPage)
+                    placedSnapshot = strippedSnapshot.copy(pages = updatedPages)
+                    break
                 }
-            } else {
-                strippedSnapshot
             }
 
-            val normalized = GridOccupancyEngine.normalizeSnapshot(placedSnapshot)
+            if (placedSnapshot == null) {
+                if (strippedSnapshot.pages.size >= GridOccupancyEngine.MAX_PAGES) {
+                    return@withTransaction false
+                }
+                val newPageId = PageId(nextItemId().value)
+                val placedApp = (extracted as? WorkspaceItem.App ?: targetChild).copy(
+                    placement = LeafPlacement.Desktop(newPageId, 0, 0),
+                )
+                val newPage = WorkspacePage(newPageId, strippedSnapshot.pages.size, listOf(placedApp))
+                placedSnapshot = strippedSnapshot.copy(pages = strippedSnapshot.pages + newPage)
+            }
+
+            val normalized = GridOccupancyEngine.normalizeSnapshot(placedSnapshot, pruneEmptyPages = false)
             persistSnapshotInternal(normalized)
             true
         }
@@ -409,14 +437,14 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
     override suspend fun renameFolder(folderId: ItemId, newTitle: String) {
         val sanitized = newTitle.trim().take(32).ifEmpty { "Folder" }
-        val existing = dao.getWorkspaceItems().firstOrNull { it.id == folderId.value } ?: return
+        val existing = dao.getWorkspaceItems().firstOrNull { it.id == folderId.value && it.type == "FOLDER" } ?: return
         dao.updateWorkspaceItem(existing.copy(title = sanitized, updatedAt = System.currentTimeMillis()))
     }
 
     override suspend fun sortFolderAlphabetically(folderId: ItemId) {
         database.withTransaction {
             val allItems = dao.getWorkspaceItems()
-            val folderChildren = allItems.filter { it.containerId == folderId.value && it.type == "APP" }
+            val folderChildren = selectFolderChildrenForSort(allItems, folderId.value)
             if (folderChildren.size <= 1) return@withTransaction
 
             val apps = dao.getApps().associateBy { "${it.packageName}|${it.activityClass}|${it.userSerial}" }
@@ -441,6 +469,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         preferredPageId: PageId?,
         gridSpec: GridSpec,
         needsConfig: Boolean,
+        reservePage0TopRow: Boolean,
     ): ItemId? {
         return database.withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
@@ -451,11 +480,19 @@ class WorkspaceRepositoryImpl @Inject constructor(
             val orderedPages = if (preferredPageId != null) {
                 current.pages.sortedBy { if (it.id == preferredPageId) 0 else 1 + it.position }
             } else {
-                current.pages
+                current.pages.sortedBy { it.position }
             }
 
             for (page in orderedPages) {
-                val free = GridOccupancyEngine.findFirstFreeSpan(page.items, gridSpec.columns, gridSpec.rows, sx, sy)
+                val minRow = if (page.position == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
+                val free = GridOccupancyEngine.findFirstFreeSpan(
+                    items = page.items,
+                    columns = gridSpec.columns,
+                    rows = gridSpec.rows,
+                    spanX = sx,
+                    spanY = sy,
+                    minRow = minRow,
+                )
                 if (free != null) {
                     val widgetItemId = nextItemId()
                     val widget = WorkspaceItem.Widget(
@@ -539,6 +576,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
             if (!GridOccupancyEngine.canFit(page.items, gridSpec.columns, gridSpec.rows, cellX, cellY, sx, sy, itemId)) {
                 return@withTransaction false
             }
+            saveSnapshotInternal(current, reason = "Before widget resize")
             val resized = when (target) {
                 is WorkspaceItem.Widget -> target.copy(spanX = sx, spanY = sy)
                 is WorkspaceItem.WidgetStack -> target.copy(
@@ -561,17 +599,63 @@ class WorkspaceRepositoryImpl @Inject constructor(
         dao.updateWorkspaceItem(existing.copy(rank = activeIndex.coerceAtLeast(0), updatedAt = System.currentTimeMillis()))
     }
 
+    override suspend fun reorderWidgetStack(stackId: ItemId, fromIndex: Int, toIndex: Int): Boolean {
+        return database.withTransaction {
+            val current = loadCurrentSnapshot(activeGridSpec)
+            val updated = GridOccupancyEngine.reorderWidgetStack(
+                snapshot = current,
+                stackId = stackId,
+                fromIndex = fromIndex,
+                toIndex = toIndex,
+            )
+            if (updated == current) return@withTransaction false
+            saveSnapshotInternal(current, reason = "Before widget stack reorder")
+            persistSnapshotInternal(updated)
+            true
+        }
+    }
+
+    override suspend fun unstackWidget(
+        stackId: ItemId,
+        childWidgetId: ItemId,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ): Boolean {
+        return database.withTransaction {
+            val current = loadCurrentSnapshot(gridSpec)
+            val updated = GridOccupancyEngine.unstackWidget(
+                snapshot = current,
+                stackId = stackId,
+                childWidgetId = childWidgetId,
+                reservePage0TopRow = reservePage0TopRow,
+                nextPageIdGenerator = { PageId(nextItemId().value) },
+            ) ?: return@withTransaction false
+            saveSnapshotInternal(current, reason = "Before widget unstack")
+            persistSnapshotInternal(updated)
+            true
+        }
+    }
+
     override suspend fun pinShortcut(
         shortcutId: String,
         packageName: String,
         userSerial: Long,
         label: String,
         gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
     ): Boolean {
         return database.withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
-            for (page in current.pages) {
-                val free = GridOccupancyEngine.findFirstFreeSpan(page.items, gridSpec.columns, gridSpec.rows, 1, 1)
+            for (page in current.pages.sortedBy { it.position }) {
+                val minRow = if (page.position == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
+                val free = GridOccupancyEngine.findFirstFreeSpan(
+                    items = page.items,
+                    columns = gridSpec.columns,
+                    rows = gridSpec.rows,
+                    spanX = 1,
+                    spanY = 1,
+                    minRow = minRow,
+                )
                 if (free != null) {
                     val item = WorkspaceItem.PinnedShortcut(
                         id = nextItemId(),
@@ -604,17 +688,45 @@ class WorkspaceRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun packWorkspace(gridSpec: GridSpec) {
+    override suspend fun packWorkspace(gridSpec: GridSpec, reservePage0TopRow: Boolean) {
         database.withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
-            val packed = GridOccupancyEngine.packWorkspace(current)
+            saveSnapshotInternal(current, reason = "Before workspace tidy")
+            val packed = GridOccupancyEngine.packWorkspace(
+                snapshot = current,
+                reservePage0TopRow = reservePage0TopRow,
+                nextPageIdGenerator = { PageId(nextItemId().value) },
+            )
             persistSnapshotInternal(packed)
         }
     }
 
+    override suspend fun clearPage0TopRowForSmartHeader(gridSpec: GridSpec) {
+        database.withTransaction {
+            val current = loadCurrentSnapshot(gridSpec)
+            val shifted = GridOccupancyEngine.shiftPage0TopRowDown(
+                snapshot = current,
+                nextPageIdGenerator = { PageId(nextItemId().value) },
+            )
+            if (shifted != current) {
+                saveSnapshotInternal(current, reason = "Before restoring Smart Glance")
+                persistSnapshotInternal(shifted)
+            }
+        }
+    }
+
     override suspend fun addPage(gridSpec: GridSpec): PageId {
+        return addPageIfBelowLimit(gridSpec)
+            ?: loadCurrentSnapshot(gridSpec).pages.lastOrNull()?.id
+            ?: PageId(1L)
+    }
+
+    override suspend fun addPageIfBelowLimit(gridSpec: GridSpec): PageId? {
         return database.withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
+            if (current.pages.size >= GridOccupancyEngine.MAX_PAGES) {
+                return@withTransaction null
+            }
             val newPageId = PageId(nextItemId().value)
             val newPage = WorkspacePage(
                 id = newPageId,
@@ -627,42 +739,21 @@ class WorkspaceRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun deletePage(pageId: PageId, gridSpec: GridSpec): Boolean {
+    override suspend fun deletePage(
+        pageId: PageId,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ): Boolean {
         return database.withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
-            if (current.pages.size <= 1) return@withTransaction false
-            val targetPage = current.pages.firstOrNull { it.id == pageId } ?: return@withTransaction false
+            val updated = relocatePageForDeletion(
+                current = current,
+                pageId = pageId,
+                gridSpec = gridSpec,
+                reservePage0TopRow = reservePage0TopRow,
+            ) ?: return@withTransaction false
             saveSnapshotInternal(current, reason = "Delete page ${pageId.value}")
-            val remainingPages = current.pages.filter { it.id != pageId }
-            val targetItems = targetPage.items
-            val relocatedPages = if (targetItems.isNotEmpty()) {
-                var tempPages = remainingPages.toMutableList()
-                for (item in targetItems) {
-                    var placed = false
-                    for (pIdx in tempPages.indices) {
-                        if (placed) break
-                        val p = tempPages[pIdx]
-                        val span = GridOccupancyEngine.itemSpan(item)
-                        val free = GridOccupancyEngine.findFirstFreeSpan(p.items, gridSpec.columns, gridSpec.rows, span.first, span.second)
-                        if (free != null) {
-                            placed = true
-                            val relocatedItem = when (item) {
-                                is WorkspaceItem.App -> item.copy(placement = LeafPlacement.Desktop(p.id, free.first, free.second))
-                                is WorkspaceItem.PinnedShortcut -> item.copy(placement = LeafPlacement.Desktop(p.id, free.first, free.second))
-                                is WorkspaceItem.Folder -> item.copy(placement = ContainerPlacement.Desktop(p.id, free.first, free.second))
-                                is WorkspaceItem.Widget -> item.copy(pageId = p.id, cellX = free.first, cellY = free.second)
-                                is WorkspaceItem.WidgetStack -> item.copy(pageId = p.id, cellX = free.first, cellY = free.second)
-                            }
-                            tempPages[pIdx] = p.copy(items = p.items + relocatedItem)
-                        }
-                    }
-                }
-                tempPages
-            } else {
-                remainingPages
-            }
-            val normalizedPages = relocatedPages.mapIndexed { idx, p -> p.copy(position = idx) }
-            persistSnapshotInternal(current.copy(pages = normalizedPages))
+            persistSnapshotInternal(updated)
             true
         }
     }
@@ -671,16 +762,19 @@ class WorkspaceRepositoryImpl @Inject constructor(
         component: ComponentKey,
         pageId: PageId,
         gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
     ): Boolean {
         return database.withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             val targetPage = current.pages.firstOrNull { it.id == pageId } ?: return@withTransaction false
+            val minRow = if (targetPage.position == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
             val free = GridOccupancyEngine.findFirstFreeSpan(
                 items = targetPage.items,
                 columns = gridSpec.columns,
                 rows = gridSpec.rows,
                 spanX = 1,
                 spanY = 1,
+                minRow = minRow,
             ) ?: return@withTransaction false
 
             val newItem = WorkspaceItem.App(
@@ -704,7 +798,11 @@ class WorkspaceRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun reflowToGrid(currentSpec: GridSpec, targetSpec: GridSpec) {
+    override suspend fun reflowToGrid(
+        currentSpec: GridSpec,
+        targetSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ) {
         if (currentSpec == targetSpec) return
         database.withTransaction {
             val current = loadCurrentSnapshot(currentSpec)
@@ -713,19 +811,28 @@ class WorkspaceRepositoryImpl @Inject constructor(
                 snapshot = current,
                 targetSpec = targetSpec,
                 nextPageIdGenerator = { PageId(nextItemId().value) },
+                reservePage0TopRow = reservePage0TopRow,
             )
             persistSnapshotInternal(reflowed)
         }
     }
 
     override suspend fun restoreLatestSnapshot(): Boolean {
-        val latest = dao.getLatestSnapshot() ?: return false
-        return restoreFromJsonBlob(latest.jsonBlob)
+        return restoreLatestSnapshotWithSpec() != null
+    }
+
+    override suspend fun restoreLatestSnapshotWithSpec(): GridSpec? {
+        val latest = dao.getLatestSnapshot() ?: return null
+        return restoreFromJsonBlobWithSpec(latest.jsonBlob)
     }
 
     override suspend fun restoreSnapshotById(snapshotId: Long): Boolean {
-        val target = dao.getSnapshotById(snapshotId) ?: return false
-        return restoreFromJsonBlob(target.jsonBlob)
+        return restoreSnapshotByIdWithSpec(snapshotId) != null
+    }
+
+    override suspend fun restoreSnapshotByIdWithSpec(snapshotId: Long): GridSpec? {
+        val target = dao.getSnapshotById(snapshotId) ?: return null
+        return restoreFromJsonBlobWithSpec(target.jsonBlob)
     }
 
     override fun acquireDragLease(
@@ -847,22 +954,23 @@ class WorkspaceRepositoryImpl @Inject constructor(
                 dockItems = current.dockItems.mapNotNull { reconcileItem(it) },
                 gridSpec = current.gridSpec,
             )
-            persistSnapshotInternal(GridOccupancyEngine.normalizeSnapshot(reconciled))
+            persistSnapshotInternal(GridOccupancyEngine.normalizeSnapshot(reconciled, pruneEmptyPages = false))
             orphanedWidgetIds
         }
     }
 
-    private suspend fun restoreFromJsonBlob(jsonBlob: String): Boolean {
-        val parsed = BackupPayloadCodec.decodeAndValidate(jsonBlob).getOrNull() ?: return false
+    private suspend fun restoreFromJsonBlobWithSpec(jsonBlob: String): GridSpec? {
+        val parsed = BackupPayloadCodec.decodeAndValidate(jsonBlob).getOrNull() ?: return null
+        val restoredSpec = GridSpec(parsed.gridColumns, parsed.gridRows, parsed.dockSlots)
         database.withTransaction {
             val restored = WorkspaceSnapshot(
                 pages = parsed.pages.map { WorkspacePage(PageId(it.id), it.position, it.items) },
                 dockItems = parsed.dockItems,
-                gridSpec = GridSpec(parsed.gridColumns, parsed.gridRows, parsed.dockSlots),
+                gridSpec = restoredSpec,
             )
-            persistSnapshotInternal(GridOccupancyEngine.normalizeSnapshot(restored))
+            persistSnapshotInternal(GridOccupancyEngine.normalizeSnapshot(restored, pruneEmptyPages = false))
         }
-        return true
+        return restoredSpec
     }
 
     internal suspend fun saveSnapshotInternal(snapshot: WorkspaceSnapshot, reason: String) {
@@ -1146,27 +1254,12 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
         return when (resolution) {
             is DropResolution.MoveToDesktop -> {
-                val moved = when (draggedItem) {
-                    is WorkspaceItem.App -> draggedItem.copy(
-                        placement = LeafPlacement.Desktop(resolution.pageId, resolution.cellX, resolution.cellY),
-                    )
-                    is WorkspaceItem.PinnedShortcut -> draggedItem.copy(
-                        placement = LeafPlacement.Desktop(resolution.pageId, resolution.cellX, resolution.cellY),
-                    )
-                    is WorkspaceItem.Folder -> draggedItem.copy(
-                        placement = ContainerPlacement.Desktop(resolution.pageId, resolution.cellX, resolution.cellY),
-                    )
-                    is WorkspaceItem.Widget -> draggedItem.copy(
-                        pageId = resolution.pageId,
-                        cellX = resolution.cellX,
-                        cellY = resolution.cellY,
-                    )
-                    is WorkspaceItem.WidgetStack -> draggedItem.copy(
-                        pageId = resolution.pageId,
-                        cellX = resolution.cellX,
-                        cellY = resolution.cellY,
-                    )
-                }
+                val moved = GridOccupancyEngine.rebindDesktopPosition(
+                    item = draggedItem,
+                    pageId = resolution.pageId,
+                    cellX = resolution.cellX,
+                    cellY = resolution.cellY,
+                )
                 withoutDragged.copy(
                     pages = withoutDragged.pages.map { p ->
                         if (p.id == resolution.pageId) p.copy(items = p.items + moved) else p
@@ -1356,6 +1449,63 @@ class WorkspaceRepositoryImpl @Inject constructor(
     private fun nextItemId(): ItemId = ItemId(syntheticIdCounter.incrementAndGet())
 
     companion object {
+        internal fun selectFolderChildrenForSort(
+            allItems: List<WorkspaceItemEntity>,
+            folderId: Long,
+        ): List<WorkspaceItemEntity> = allItems.filter {
+            it.container == "FOLDER" && it.containerId == folderId && it.type == "APP"
+        }
+
+        internal fun relocatePageForDeletion(
+            current: WorkspaceSnapshot,
+            pageId: PageId,
+            gridSpec: GridSpec,
+            reservePage0TopRow: Boolean = false,
+        ): WorkspaceSnapshot? {
+            if (current.pages.size <= 1) return null
+            val targetPage = current.pages.firstOrNull { it.id == pageId } ?: return null
+            val remainingPages = current.pages
+                .filter { it.id != pageId }
+                .sortedBy { it.position }
+            val targetItems = targetPage.items
+            val relocatedPages = if (targetItems.isNotEmpty()) {
+                val tempPages = remainingPages.toMutableList()
+                for (item in targetItems) {
+                    var placed = false
+                    for (pIdx in tempPages.indices) {
+                        val p = tempPages[pIdx]
+                        val span = GridOccupancyEngine.itemSpan(item)
+                        val minRow = if (pIdx == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
+                        val free = GridOccupancyEngine.findFirstFreeSpan(
+                            items = p.items,
+                            columns = gridSpec.columns,
+                            rows = gridSpec.rows,
+                            spanX = span.first,
+                            spanY = span.second,
+                            minRow = minRow,
+                        )
+                        if (free != null) {
+                            placed = true
+                            val relocatedItem = GridOccupancyEngine.rebindDesktopPosition(
+                                item = item,
+                                pageId = p.id,
+                                cellX = free.first,
+                                cellY = free.second,
+                            )
+                            tempPages[pIdx] = p.copy(items = p.items + relocatedItem)
+                            break
+                        }
+                    }
+                    if (!placed) return null
+                }
+                tempPages
+            } else {
+                remainingPages
+            }
+            val normalizedPages = relocatedPages.mapIndexed { idx, p -> p.copy(position = idx) }
+            return current.copy(pages = normalizedPages)
+        }
+
         internal fun assembleSnapshot(
             pages: List<WorkspacePageEntity>,
             items: List<WorkspaceItemEntity>,

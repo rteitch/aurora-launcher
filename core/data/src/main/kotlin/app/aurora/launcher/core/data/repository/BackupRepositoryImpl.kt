@@ -1,5 +1,6 @@
 package app.aurora.launcher.core.data.repository
 
+import android.content.Context
 import androidx.room.withTransaction
 import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.data.backup.AuroraBackupPayload
@@ -8,26 +9,42 @@ import app.aurora.launcher.core.data.backup.BackupPayloadCodec
 import app.aurora.launcher.core.data.db.AuroraDao
 import app.aurora.launcher.core.data.db.AuroraDatabase
 import app.aurora.launcher.core.model.AppWidgetId
+import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.WallpaperStyle
+import app.aurora.launcher.core.model.WidgetStatus
+import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.model.WorkspaceSnapshot
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class BackupRepositoryImpl @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val database: AuroraDatabase,
     private val dao: AuroraDao,
     private val workspaceRepository: WorkspaceRepositoryImpl,
     private val settingsRepository: LauncherSettingsRepository,
 ) : BackupRepository {
 
-    override suspend fun exportBackupJson(currentSettings: LauncherSettings, passphrase: String?): String {
-        val gridSpec = currentSettings.effectiveGridSpec(isTabletViewport = false)
+    override suspend fun exportBackupJson(
+        currentSettings: LauncherSettings,
+        passphrase: String?,
+        isTabletViewport: Boolean,
+    ): String {
+        val gridSpec = currentSettings.effectiveGridSpec(isTabletViewport = isTabletViewport)
         val snapshot = workspaceRepository.loadCurrentSnapshot(gridSpec)
+        val sanitizedStyle = if (currentSettings.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE) {
+            WallpaperStyle.BOREALIS_TWILIGHT
+        } else {
+            currentSettings.wallpaperStyle
+        }
         val payload = AuroraBackupPayload(
             exportedAtEpochMs = System.currentTimeMillis(),
             gridColumns = gridSpec.columns,
@@ -35,10 +52,12 @@ class BackupRepositoryImpl @Inject constructor(
             dockSlots = gridSpec.dockSlots,
             pages = snapshot.pages.map { BackupPageDto(it.id.value, it.position, it.items) },
             dockItems = snapshot.dockItems,
-            // Exclude biometric lock state from exported settings per privacy rules (prd.md 9.5)
+            // Exclude biometric lock state and device-local custom wallpaper path (prd.md 9.5)
             settings = currentSettings.copy(
                 biometricAppLockEnabled = false,
+                wallpaperStyle = sanitizedStyle,
                 customWallpaperPath = null,
+                customWallpaperIsLight = false,
             ),
         )
         val encoded = BackupPayloadCodec.encode(payload)
@@ -69,22 +88,25 @@ class BackupRepositoryImpl @Inject constructor(
 
         val targetSpec = GridSpec(validated.gridColumns, validated.gridRows, validated.dockSlots)
         val installedKeys = dao.getApps().map {
-            app.aurora.launcher.core.model.ComponentKey(it.packageName, it.activityClass, it.userSerial)
+            ComponentKey(it.packageName, it.activityClass, it.userSerial)
         }.toSet()
         val now = System.currentTimeMillis()
 
-        fun markMissingAppsAsOrphan(
-            items: List<app.aurora.launcher.core.model.WorkspaceItem>,
-        ): List<app.aurora.launcher.core.model.WorkspaceItem> = items.map { item ->
+        // Sanitize imported items: mark uninstalled apps as 7-day orphan placeholders and mark
+        // widgets with foreign appWidgetIds as PROVIDER_MISSING so they show an actionable re-add card
+        // instead of rendering a blank FrameLayout.
+        fun sanitizeImportedItems(
+            items: List<WorkspaceItem>,
+        ): List<WorkspaceItem> = items.map { item ->
             when (item) {
-                is app.aurora.launcher.core.model.WorkspaceItem.App -> {
+                is WorkspaceItem.App -> {
                     if (item.component in installedKeys) {
                         item.copy(orphanSinceEpochMs = null)
                     } else {
                         item.copy(orphanSinceEpochMs = now)
                     }
                 }
-                is app.aurora.launcher.core.model.WorkspaceItem.Folder -> {
+                is WorkspaceItem.Folder -> {
                     item.copy(
                         children = item.children.map { child ->
                             if (child.component in installedKeys) {
@@ -95,18 +117,27 @@ class BackupRepositoryImpl @Inject constructor(
                         },
                     )
                 }
-                else -> item
+                is WorkspaceItem.Widget -> {
+                    item.copy(status = WidgetStatus.PROVIDER_MISSING)
+                }
+                is WorkspaceItem.WidgetStack -> {
+                    item.copy(
+                        widgets = item.widgets.map { w -> w.copy(status = WidgetStatus.PROVIDER_MISSING) },
+                    )
+                }
+                is WorkspaceItem.PinnedShortcut -> item
             }
         }
 
         val restoredSnapshot = GridOccupancyEngine.normalizeSnapshot(
-            WorkspaceSnapshot(
+            snapshot = WorkspaceSnapshot(
                 pages = validated.pages.map {
-                    WorkspacePage(PageId(it.id), it.position, markMissingAppsAsOrphan(it.items))
+                    WorkspacePage(PageId(it.id), it.position, sanitizeImportedItems(it.items))
                 },
-                dockItems = markMissingAppsAsOrphan(validated.dockItems),
+                dockItems = sanitizeImportedItems(validated.dockItems),
                 gridSpec = targetSpec,
             ),
+            pruneEmptyPages = false,
         )
 
         database.withTransaction {
@@ -117,10 +148,21 @@ class BackupRepositoryImpl @Inject constructor(
 
         validated.settings?.let { importedSettings ->
             settingsRepository.updateSettings { prev ->
+                val existingCustomPath = prev.customWallpaperPath?.takeIf { File(it).exists() }
+                val resolvedWallpaperStyle = if (
+                    importedSettings.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE &&
+                    existingCustomPath == null
+                ) {
+                    WallpaperStyle.BOREALIS_TWILIGHT
+                } else {
+                    importedSettings.wallpaperStyle
+                }
                 importedSettings.copy(
                     onboardingCompleted = true,
                     biometricAppLockEnabled = prev.biometricAppLockEnabled,
-                    customWallpaperPath = prev.customWallpaperPath,
+                    customWallpaperPath = existingCustomPath,
+                    customWallpaperIsLight = if (existingCustomPath != null) prev.customWallpaperIsLight else false,
+                    wallpaperStyle = resolvedWallpaperStyle,
                 )
             }
         }
@@ -139,10 +181,17 @@ class BackupRepositoryImpl @Inject constructor(
             dao.deleteAllAppEntries()
             dao.deleteAllIconOverrides()
             dao.deleteAllDailyUsage()
+            dao.deleteAllUsageSlots()
             dao.clearSearchHistory()
             dao.deleteAllSnapshots()
         }
         workspaceRepository.clearCloudLayoutMirror()
+        runCatching {
+            context.filesDir.listFiles()
+                ?.filter { it.name.startsWith("wallpaper_custom_") }
+                ?.forEach { it.delete() }
+            File(context.filesDir, "custom_icons").deleteRecursively()
+        }
         settingsRepository.resetToDefaults()
         return allocatedWidgets
     }

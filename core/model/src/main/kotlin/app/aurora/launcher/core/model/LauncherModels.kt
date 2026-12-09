@@ -218,3 +218,17 @@ data class WidgetProviderCandidate(
     val maxSpanY: Int,
     val hasConfigurationActivity: Boolean,
 )
+
+@Serializable
+data class IconOverrideSpec(
+    val component: ComponentKey,
+    val iconPackPackage: String? = null,
+    val drawableName: String? = null,
+    val customImagePath: String? = null,
+) {
+    val isCustomImage: Boolean
+        get() = !customImagePath.isNullOrBlank()
+
+    val isIconPackDrawable: Boolean
+        get() = !iconPackPackage.isNullOrBlank() && !drawableName.isNullOrBlank()
+}

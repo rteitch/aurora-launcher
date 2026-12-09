@@ -3,6 +3,7 @@ package app.aurora.launcher.feature.onboarding
 import app.aurora.launcher.core.model.GridPreset
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.ThemeMode
+import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.platform.RoleGateway
 import app.aurora.launcher.core.testing.FakeSettingsRepository
 import kotlinx.coroutines.Dispatchers
@@ -101,5 +102,44 @@ class OnboardingViewModelTest {
         advanceUntilIdle()
 
         assertTrue(viewModel.uiState.value.isDefaultHome)
+    }
+
+    @Test
+    fun `selectTheme pairs LIGHT with IVORY_MIST and DARK or SYSTEM with BOREALIS_TWILIGHT unless customized`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository()
+        val roleGateway = TestRoleGateway(defaultLauncher = false)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway)
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.selectTheme(ThemeMode.LIGHT)
+        advanceUntilIdle()
+        assertEquals(ThemeMode.LIGHT, viewModel.uiState.value.settings.themeMode)
+        assertEquals(WallpaperStyle.IVORY_MIST, viewModel.uiState.value.settings.wallpaperStyle)
+
+        viewModel.selectTheme(ThemeMode.DARK)
+        advanceUntilIdle()
+        assertEquals(ThemeMode.DARK, viewModel.uiState.value.settings.themeMode)
+        assertEquals(WallpaperStyle.BOREALIS_TWILIGHT, viewModel.uiState.value.settings.wallpaperStyle)
+
+        viewModel.selectTheme(ThemeMode.LIGHT)
+        advanceUntilIdle()
+        assertEquals(WallpaperStyle.IVORY_MIST, viewModel.uiState.value.settings.wallpaperStyle)
+
+        viewModel.selectTheme(ThemeMode.SYSTEM)
+        advanceUntilIdle()
+        assertEquals(WallpaperStyle.BOREALIS_TWILIGHT, viewModel.uiState.value.settings.wallpaperStyle)
+
+        // Customized wallpaper must not be overridden when toggling theme
+        settingsRepo.updateSettings { it.copy(wallpaperStyle = WallpaperStyle.NORDIC_PINE) }
+        advanceUntilIdle()
+
+        viewModel.selectTheme(ThemeMode.LIGHT)
+        advanceUntilIdle()
+        assertEquals(ThemeMode.LIGHT, viewModel.uiState.value.settings.themeMode)
+        assertEquals(WallpaperStyle.NORDIC_PINE, viewModel.uiState.value.settings.wallpaperStyle)
     }
 }

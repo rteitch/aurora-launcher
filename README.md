@@ -3,9 +3,9 @@
   <h1>Aurora Launcher</h1>
   <p>A fast, zero-telemetry native Android home launcher built with Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v1.7.0/aurora-launcher-v1.7.0.apk"><strong>Download APK v1.7.0 (GitHub Release)</strong></a>
+    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.0.0/aurora-launcher-v2.0.0.apk"><strong>Download APK v2.0.0 (GitHub Release)</strong></a>
     &nbsp;&middot;&nbsp;
-    <a href="releases/aurora-launcher-v1.7.0.apk"><strong>Repository APK Mirror</strong></a>
+    <a href="releases/aurora-launcher-v2.0.0.apk"><strong>Repository APK Mirror</strong></a>
     &nbsp;&middot;&nbsp;
     <a href="DESIGN.md"><strong>Design System</strong></a>
     &nbsp;&middot;&nbsp;
@@ -21,18 +21,58 @@ Aurora Launcher organizes installed Android apps into a calm spatial grid with c
 
 ## Release Package
 
-Download and install the signed `v1.7.0` (`versionCode = 13`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
+Download and install the signed `v2.0.0` (`versionCode = 14`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
 
 | Edition | Download Asset | Size and SHA-256 (measured) | Play Protect Sideload Compatibility |
 | :--- | :--- | :--- | :--- |
-| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v1.7.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v1.7.0/aurora-launcher-v1.7.0.apk) / [Repo Mirror](releases/aurora-launcher-v1.7.0.apk) | `2.64 MB` (`2,771,396` bytes)<br />`54161e1f4c61cbec44660144f8eff4c28456cc2419c9ab19d0f9b771063635df` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
-| **Full (`full`)** | [GitHub Release (`aurora-launcher-v1.7.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v1.7.0/aurora-launcher-v1.7.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v1.7.0-full.apk) | `2.64 MB` (`2,771,552` bytes)<br />`624a168126ac08f2c338fc189947248275c2e06a95619a044440321347a3f765` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v1.7.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
+| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.0.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.0.0/aurora-launcher-v2.0.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.0.0.apk) | `2.81 MB` (`2,944,132` bytes)<br />`d153ca6a772363c85d77b52a671464dd6e51400f00e8e33e5ff97584612453cc` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
+| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.0.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.0.0/aurora-launcher-v2.0.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.0.0-full.apk) | `2.81 MB` (`2,944,288` bytes)<br />`b3df265edb6cb231066772e5048c86ca176e824e08d91eb52fecbccac6c3039a` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.0.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
 
 On first installation from GitHub, Android Play Protect may show a standard unrecognized-developer prompt because the open-source signing key is distributed outside Google Play. Tap **More details** and choose **Install anyway** to finish installing. Devices upgrading from debug-signed `v1.1.0` must uninstall `v1.1.0` once before installing release-signed versions.
 
 ## Application Screenshots
 
 All screenshots below were captured from the running application on an Android 17 (`ps16k`, `16,384` byte page size) device image (measured).
+
+### v2.0.0 Highlights: Strategy A Dock Blur, Optical Refraction, Personalization & Spotlight Shortcuts
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/26_v2_dock_blur_portrait.png" width="200" alt="Portrait Home with Strategy A blurred Dock and AGSL optical rim" /><br />
+      <sub><strong>Strategy A Dock Blur & AGSL</strong><br />Live blurred wallpaper behind Dock with optical rim refraction.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/28_v2_change_icon_dialog.png" width="200" alt="Per-app Change Icon dialog supporting gallery photos and icon pack drawables" /><br />
+      <sub><strong>Per-App Icon Override</strong><br />Pick a custom gallery photo or icon pack drawable per app.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/29_v2_swipe_gesture_dialog.png" width="200" alt="Per-app Swipe-Up Action configuration dialog" /><br />
+      <sub><strong>Per-App Swipe-Up Gesture</strong><br />Assign App Info, Spotlight, or another app per home icon.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/30_v2_spotlight_shortcuts.png" width="200" alt="Spotlight search returning matching app and dynamic App Shortcut" /><br />
+      <sub><strong>Spotlight App Shortcuts</strong><br />Instant offline search across installed apps and dynamic shortcuts.</sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/27_v2_landscape_vertical_dock.png" width="380" alt="Landscape phone Home layout with right-side vertical blurred Dock and 1:1 icons" /><br />
+      <sub><strong>Landscape Phone Reflow & Vertical Dock</strong><br />Right-side vertical blurred Dock, compact Smart Glance bar, and 1:1 superellipse icons.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/31_v2_settings_parallax_recs.png" width="190" alt="Settings showing 9:16 wallpaper gallery, dimming, and Wallpaper Depth Parallax" /><br />
+      <sub><strong>9:16 Gallery & Parallax</strong><br />9 curated presets, system wallpaper, dimming, and multi-plane depth parallax.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/32_v2_applibrary_modal.png" width="190" alt="App Library opened as a dismissible full-screen modal overlay" /><br />
+      <sub><strong>App Library Modal</strong><br />Dismissible modal overlay when the embedded library page is disabled.</sub>
+    </td>
+  </tr>
+</table>
 
 ### Home Workspace and Procedural Wallpapers
 
@@ -158,16 +198,24 @@ All screenshots below were captured from the running application on an Android 1
 
 ## Core Capabilities
 
-- **Google Android Architecture Recommendations Compliance.** Enforces official layered separation across data, domain, and UI tiers. Replaces full table clear-and-insert cycles with differential Room database updates to prevent unnecessary UI invalidation and disk writes (dianalisis).
-- **Centralized LaunchAppUseCase Security Gatekeeper.** Centralizes all app launches from Home, App Library, Spotlight, and Quick Actions through a unified domain use case. Enforces biometric authentication and suspended package verification before starting activities (dianalisis).
-- **Low-RAM Cache Eviction (onTrimMemory).** Hooks into `ComponentCallbacks2.onTrimMemory` to evict cached icon bitmaps when system memory pressure increases. Recycles memory aggressively to prevent background process kills (dianalisis).
-- **Active Workspace Page Restoration.** Persists the active workspace page index across configuration changes and process death. Restores the exact screen position when returning to the launcher (dianalisis).
-- **Responsive AppWidget Size Options.** Injects `OPTION_APPWIDGET_MIN_WIDTH`, `OPTION_APPWIDGET_MIN_HEIGHT`, `OPTION_APPWIDGET_MAX_WIDTH`, and `OPTION_APPWIDGET_MAX_HEIGHT` bundles into widget hosts. Invokes `updateAppWidgetSize` dynamically based on desktop cell spans (dianalisis).
-- **Android 15+ Private Space Profile Drawer.** Provides dedicated Private Space lock and unlock controls in App Library. Prompts system biometric authentication to reveal or hide protected private apps (dianalisis).
-- **Edge Gesture Isolation During Drag.** Workspace edge drag zones apply dynamic 200dp `Modifier.systemGestureExclusion()` bounds. Prevents accidental Android back navigation gestures during icon reordering (dianalisis).
-- **Folder Child Extraction & Auto-Dissolution.** Moving an item out of a folder safely relocates it to the nearest available desktop slot. When a folder reaches a single remaining item, it automatically dissolves back into a clean desktop item without orphan entries (dianalisis).
-- **Resilient Notification Badge Auto-Rebind.** Automatically invokes `requestRebind` when the listener disconnects or the launcher resumes from background, keeping unread notification count badges synchronized (dianalisis).
-- **Comprehensive Automated Test Coverage.** Full unit test coverage across all 11 modules with 250 unit test cases validating use cases, repositories, viewmodels, and platform gateways (diukur).
+- **Strategy A Dock Backdrop Blur & AGSL Optical Refraction (v2.0).** Renders a clipped, live blurred wallpaper backdrop directly behind the Home Dock with a custom API 33+ AGSL shader providing curved rim refraction and Fresnel edge sheen while preserving the single-glass Home budget (measured on Android 17 emulator).
+- **Multi-Plane Wallpaper Parallax & Curated 9:16 Gallery (v2.0).** Drives smooth 3-plane depth parallax and custom-photo overscan from Home pager scroll, paired with 9 curated light/dark procedural presets, live System Wallpaper support (`FLAG_SHOW_WALLPAPER` + API 31+ cross-window blur), EXIF-aware custom photos, and adjustable wallpaper dimming (measured).
+- **Landscape Phone Reflow & 1:1 Icon Enforcement (v2.0).** Detects compact landscape phone viewports cleanly, collapses Smart Glance Header to a single line, shifts the blurred Dock vertically to the right edge, and preserves strict `1:1` icon proportions without clipping (measured).
+- **Hoisted Cross-Page Drag & Dock Folder Merge (v2.0).** Anchors Edit Mode drag pointer tracking above `HorizontalPager` so icons survive multi-page drag turns, supports dragging directly onto Dock items to create or append Dock folders with a hover halo, and merges folders cleanly on drop (measured).
+- **Per-App Icon Override & Per-App Swipe-Up Gestures (v2.0).** Lets users customize any app icon from the gallery or active icon pack (`icon_override` Room v2 table) and bind custom upward swipe actions (App Info, Spotlight, or launching another app) on Home and Dock tiles (measured).
+- **Spotlight App Shortcuts & Local Contextual Recommendations (v2.0).** Indexes dynamic `LauncherApps` shortcuts inside offline Spotlight search and ranks local time-of-day app recommendations (`MORNING`, `AFTERNOON`, `EVENING`, `NIGHT`) using an on-device Room `app_usage_slot` table (measured).
+- **Full Folder Quick Actions, Share App, Widget Stack Manager & App Library Modal (v2.0).** Upgrades folder child long-press to full Quick Actions (shortcuts, move out, info, biometric lock/unlock, hide, share, change icon, protected uninstall), adds Edit Mode widget stack reordering and unstacking, and opens App Library as a dismissible modal overlay when the embedded library page is disabled (measured).
+- **Device-Local Sensitive Preferences Isolation & GitHub Actions CI/CD (v2.0).** Isolates biometric lock state and custom wallpaper paths into `aurora_local_only.preferences_pb` excluded from Android Auto Backup via allowlist rules, and ships `.github/workflows/android-ci.yml` for automated test, lint, and release verification (measured).
+- **Google Android Architecture Recommendations Compliance.** Enforces official layered separation across data, domain, and UI tiers. Replaces full table clear-and-insert cycles with differential Room database updates to prevent unnecessary UI invalidation and disk writes (verified).
+- **Centralized LaunchAppUseCase Security Gatekeeper.** Centralizes all app launches from Home, App Library, Spotlight, and Quick Actions through a unified domain use case. Enforces biometric authentication and suspended package verification before starting activities (verified).
+- **Low-RAM Cache Eviction (onTrimMemory).** Hooks into `ComponentCallbacks2.onTrimMemory` to evict cached icon bitmaps when system memory pressure increases. Recycles memory aggressively to prevent background process kills (verified).
+- **Active Workspace Page Restoration.** Persists the active workspace page index across configuration changes and process death. Restores the exact screen position when returning to the launcher (verified).
+- **Responsive AppWidget Size Options.** Injects `OPTION_APPWIDGET_MIN_WIDTH`, `OPTION_APPWIDGET_MIN_HEIGHT`, `OPTION_APPWIDGET_MAX_WIDTH`, and `OPTION_APPWIDGET_MAX_HEIGHT` bundles into widget hosts. Invokes `updateAppWidgetSize` dynamically based on desktop cell spans (verified).
+- **Android 15+ Private Space Profile Drawer.** Provides dedicated Private Space lock and unlock controls in App Library. Prompts system biometric authentication to reveal or hide protected private apps (verified).
+- **Edge Gesture Isolation During Drag.** Workspace edge drag zones apply dynamic 200dp `Modifier.systemGestureExclusion()` bounds. Prevents accidental Android back navigation gestures during icon reordering (verified).
+- **Folder Child Extraction & Auto-Dissolution.** Moving an item out of a folder safely relocates it to the nearest available desktop slot. When a folder reaches a single remaining item, it automatically dissolves back into a clean desktop item without orphan entries (verified).
+- **Resilient Notification Badge Auto-Rebind.** Automatically invokes `requestRebind` when the listener disconnects or the launcher resumes from background, keeping unread notification count badges synchronized (verified).
+- **Comprehensive Automated Test Coverage.** Full unit test coverage across 13 modules with 190 unique unit tests (204 test executions across `fullDebug` and `sideloadDebug` variants) validating engines, Room v1 to v2 migration, repositories, viewmodels, and platform gateways (measured).
 - **Cross-Page Drag & Drop with Edge Dwell Paging.** Holding a dragged icon within 48dp of the screen edge for 400ms automatically flips to the adjacent page with haptic feedback. Dwelling at the right edge of the last page for 550ms dynamically creates and flips to a brand-new page.
 - **Smart Glance Header Deletion & Restoration.** The primary Page 1 Smart Glance Header includes a circular red minus button during Edit Mode to delete it cleanly. The header can be restored at any time as a first-party widget from the widget gallery.
 - **Workspace Undo & Redo History.** Edit Mode features dedicated Undo and Redo toolbar buttons. Every drag-drop move, tidy reflow, widget resize, and page mutation can be stepped backward or forward with atomic workspace snapshots.
@@ -199,7 +247,7 @@ Aurora Launcher enforces strict permission boundaries across [`app/src/main/Andr
 - **No Broad Package Visibility Permission.** Launcher catalog discovery uses the standard `<queries>` `ACTION_MAIN` + `CATEGORY_LAUNCHER` intent filter and `LauncherApps` APIs instead of `QUERY_ALL_PACKAGES` (measured).
 - **Play-Protect-Safe Default Manifest.** The default `sideload` edition declares zero `BIND_NOTIFICATION_LISTENER_SERVICE`, zero `BIND_ACCESSIBILITY_SERVICE`, zero SMS permissions, and zero `READ_CONTACTS` permissions, and R8 strips `AuroraNotificationListenerService` from `classes.dex` (measured via [`scripts/verify-play-protect-compliance.ps1`](scripts/verify-play-protect-compliance.ps1)).
 - **Opt-In Full Edition Listeners.** In the optional `full` edition, notification count badges (`NotificationListenerService`) and contact search (`READ_CONTACTS`) stay disabled until explicitly granted by the user in Android settings, and never read or persist notification message text.
-- **Sanitized Cloud Backup.** Android Auto Backup includes only a sanitized workspace coordinate file and excludes SQLite usage history, search history, and lock metadata (measured).
+- **Sanitized Cloud Backup & Local-Only Sensitive Store.** Android Auto Backup uses strict allowlist rules (`data_extraction_rules.xml` and `backup_rules.xml`) that include only non-sensitive settings (`aurora_launcher_settings.preferences_pb`) and sanitized workspace coordinates (`cloud_backup/`), excluding `aurora_local_only.preferences_pb` (biometric lock state and custom wallpaper path), SQLite usage history, search history, and lock metadata (measured with 0 Android Lint `FullBackupContent` issues).
 
 ## Multi-Module Architecture
 
@@ -212,7 +260,7 @@ aurora-launcher/
 │   ├── common/           # AuroraDispatchers, SystemResult, safeSystemCall IPC wrapper
 │   ├── model/            # Pure Kotlin domain models, Squircle math, search/math engines
 │   ├── designsystem/     # Obsidian & Warm Ivory tokens, SquircleShape, AuroraIsometricLogo
-│   ├── data/             # Room v1 database (exported schema 1.json) & Proto/Prefs DataStore
+│   ├── data/             # Room v2 database (exported schemas 1.json & 2.json) & dual DataStores
 │   ├── platform/         # LauncherApps, WidgetHost, Biometric, RoleManager, Torch, IconPack
 │   └── testing/          # Deterministic fakes and coroutine test rules
 ├── feature/
@@ -234,7 +282,7 @@ All figures below were measured on an Android 17 (`ps16k`, `16,384` byte page si
 
 | Metric | Target Budget | Measured Value | Status |
 | :--- | :--- | :--- | :--- |
-| Minified Release APK Size | `<= 15.0 MB` | `2.58 MB` (`2,706,800` bytes `sideload`, `2,723,352` bytes `full`) | Pass |
+| Minified Release APK Size | `<= 15.0 MB` | `2.81 MB` (`2,944,132` bytes `sideload`, `2,944,288` bytes `full`) | Pass |
 | Cold Start (`am start -W`, median of 5) | `< 700 ms` | `672 ms` | Pass |
 | Warm Resume (`KEYCODE_HOME`, median of 5) | `< 150 ms` | `98.5 ms` | Pass |
 | Idle Resident Memory (`dumpsys meminfo` Total PSS) | `< 110 MB` | `52.13 MB` | Pass |

@@ -1,7 +1,9 @@
 package app.aurora.launcher.feature.folder
 
+import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.PageId
@@ -148,5 +150,43 @@ class FolderComponentsTest {
         assertEquals("com.example.apple", sorted[0].component.packageName)
         assertEquals("com.example.mango", sorted[1].component.packageName)
         assertEquals("com.example.zebra", sorted[2].component.packageName)
+    }
+
+    @Test
+    fun filterVisibleFolderChildrenExcludesHiddenAppsAndKeepsUnknownEntries() {
+        val catalog = mapOf(
+            childApp1.component to AppEntry(
+                key = childApp1.component,
+                label = "Visible App",
+                sortKey = "visible app",
+                isHidden = false,
+            ),
+            childApp2.component to AppEntry(
+                key = childApp2.component,
+                label = "Hidden App",
+                sortKey = "hidden app",
+                isHidden = true,
+            ),
+            // childApp3 intentionally absent from catalog (e.g. pending sync / orphan)
+        )
+
+        val visible = filterVisibleFolderChildren(testFolder.children, catalog)
+
+        assertEquals(2, visible.size)
+        assertTrue(visible.any { it.id == childApp1.id })
+        assertFalse(visible.any { it.id == childApp2.id })
+        assertTrue(visible.any { it.id == childApp3.id })
+    }
+
+    @Test
+    fun folderIconOverrideLookupMatchesChildComponentKey() {
+        val spec = IconOverrideSpec(
+            component = childApp1.component,
+            iconPackPackage = "com.pack.nordic",
+            drawableName = "ic_app1",
+        )
+        val overrides = mapOf(childApp1.component to spec)
+        assertEquals(spec, overrides[childApp1.component])
+        assertNull(overrides[childApp2.component])
     }
 }

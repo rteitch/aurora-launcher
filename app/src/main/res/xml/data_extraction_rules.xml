@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
-    <!-- Include sanitized layout mirror and DataStore preferences while excluding SQLite usage, search history, and app lock flags (section 9.5). -->
+    <!-- Strict allowlist (PRD section 9.5): include ONLY cloud-safe settings DataStore and sanitized layout mirror.
+         Excludes datastore/aurora_local_only.preferences_pb (biometric lock & device-local wallpaper paths), SQLite usage, and search history. -->
     <cloud-backup>
-        <include domain="file" path="datastore/" />
+        <include domain="file" path="datastore/aurora_launcher_settings.preferences_pb" />
         <include domain="file" path="cloud_backup/" />
     </cloud-backup>
     <device-transfer>
-        <include domain="file" path="datastore/" />
+        <include domain="file" path="datastore/aurora_launcher_settings.preferences_pb" />
         <include domain="file" path="cloud_backup/" />
     </device-transfer>
 </data-extraction-rules>

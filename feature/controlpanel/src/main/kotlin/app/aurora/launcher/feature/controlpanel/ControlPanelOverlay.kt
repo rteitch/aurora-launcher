@@ -12,18 +12,26 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -50,6 +58,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -57,13 +67,14 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
@@ -76,7 +87,10 @@ import app.aurora.launcher.core.platform.ControlPanelGateway
 import app.aurora.launcher.core.platform.ControlPanelSnapshot
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
@@ -91,10 +105,18 @@ class ControlPanelViewModel @Inject constructor(
         val runtime = Runtime.getRuntime()
         val memBefore = runtime.totalMemory() - runtime.freeMemory()
         iconLoader.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
-        System.gc()
         val memAfter = runtime.totalMemory() - runtime.freeMemory()
         val freedBytes = (memBefore - memAfter).coerceAtLeast(0L)
         return (freedBytes / (1024L * 1024L)).coerceAtLeast(1L)
+    }
+
+    fun trimIconCacheAsync(onComplete: () -> Unit) {
+        viewModelScope.launch(Dispatchers.Default) {
+            iconLoader.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+            withContext(Dispatchers.Main) {
+                onComplete()
+            }
+        }
     }
 
     fun refresh() = gateway.refreshSnapshot()
@@ -123,7 +145,8 @@ fun ControlPanelOverlay(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
-    val context = LocalContext.current
+    val ramBoostCleanMsg = stringResource(R.string.control_ram_boost_clean)
+    val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(visible) {
         if (visible) viewModel.refresh()
@@ -138,15 +161,23 @@ fun ControlPanelOverlay(
         enter = if (reduceMotion) fadeIn(tween(80)) else fadeIn(tween(150)) + slideInVertically(tween(180)) { -it / 4 },
         exit = if (reduceMotion) fadeOut(tween(80)) else fadeOut(tween(120)) + slideOutVertically(tween(140)) { -it / 4 },
     ) {
+        LaunchedEffect(Unit) {
+            runCatching { focusRequester.requestFocus() }
+        }
+
         Box(
             contentAlignment = Alignment.TopEnd,
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.48f))
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+                .focusRequester(focusRequester)
+                .focusable()
                 .onPreviewKeyEvent { ev ->
-                    if (ev.type == KeyEventType.KeyUp && ev.key == Key.Escape) {
-                        onDismiss()
+                    if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                        if (ev.type == KeyEventType.KeyDown) {
+                            onDismiss()
+                        }
                         true
                     } else {
                         false
@@ -174,6 +205,7 @@ fun ControlPanelOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .background(palette.surface.copy(alpha = if (glassTier == GlassTier.TIER_C_SOLID) 0.98f else 0.88f))
                         .padding(AuroraSpacing.lg),
                     verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
@@ -187,13 +219,18 @@ fun ControlPanelOverlay(
                             text = stringResource(R.string.control_panel_title),
                             style = AuroraTypography.titleLarge,
                             color = palette.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                         IconButton(
                             onClick = onDismiss,
-                            modifier = Modifier.defaultMinSize(
-                                minWidth = AuroraSpacing.minTouchTarget,
-                                minHeight = AuroraSpacing.minTouchTarget,
-                            ),
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
@@ -210,7 +247,7 @@ fun ControlPanelOverlay(
                         ControlTileButton(
                             icon = Icons.Outlined.Wifi,
                             label = stringResource(R.string.control_internet),
-                            active = true,
+                            active = false,
                             onClick = {
                                 viewModel.openInternet()
                                 onDismiss()
@@ -250,8 +287,9 @@ fun ControlPanelOverlay(
                             label = stringResource(R.string.control_ram_boost),
                             active = false,
                             onClick = {
-                                val freedMb = viewModel.boostRam()
-                                onShowMessage(context.getString(R.string.control_ram_boost_done, freedMb))
+                                viewModel.trimIconCacheAsync {
+                                    onShowMessage(ramBoostCleanMsg)
+                                }
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -295,10 +333,12 @@ fun ControlPanelOverlay(
                     ) {
                         IconButton(
                             onClick = { viewModel.mediaPrev() },
-                            modifier = Modifier.defaultMinSize(
-                                minWidth = AuroraSpacing.minTouchTarget,
-                                minHeight = AuroraSpacing.minTouchTarget,
-                            ),
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.SkipPrevious,
@@ -308,10 +348,12 @@ fun ControlPanelOverlay(
                         }
                         IconButton(
                             onClick = { viewModel.mediaPlayPause() },
-                            modifier = Modifier.defaultMinSize(
-                                minWidth = AuroraSpacing.minTouchTarget,
-                                minHeight = AuroraSpacing.minTouchTarget,
-                            ),
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.PlayArrow,
@@ -321,10 +363,12 @@ fun ControlPanelOverlay(
                         }
                         IconButton(
                             onClick = { viewModel.mediaNext() },
-                            modifier = Modifier.defaultMinSize(
-                                minWidth = AuroraSpacing.minTouchTarget,
-                                minHeight = AuroraSpacing.minTouchTarget,
-                            ),
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.SkipNext,
@@ -355,7 +399,9 @@ fun ControlPanelOverlay(
                             value = state.mediaVolume.toFloat(),
                             onValueChange = { viewModel.setVolume(it.roundToInt()) },
                             valueRange = 0f..state.maxMediaVolume.coerceAtLeast(1).toFloat(),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         )
                     }
 
@@ -381,7 +427,9 @@ fun ControlPanelOverlay(
                                 value = state.brightness.toFloat(),
                                 onValueChange = { viewModel.setBrightness(it.roundToInt()) },
                                 valueRange = 10f..255f,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                             )
                         } else {
                             Text(
@@ -397,7 +445,8 @@ fun ControlPanelOverlay(
                                 shape = RoundedCornerShape(AuroraRadii.input),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                             ) {
                                 Text(
                                     text = stringResource(R.string.control_brightness_grant),
@@ -424,12 +473,12 @@ private fun ControlTileButton(
     val palette = AuroraTheme.palette
     val shape = RoundedCornerShape(AuroraRadii.card)
     val bgColor = when {
-        !enabled -> palette.surfaceVariant.copy(alpha = 0.45f)
+        !enabled -> palette.surfaceVariant.copy(alpha = 0.55f)
         active -> palette.accent
         else -> palette.surfaceVariant
     }
     val fgColor = when {
-        !enabled -> palette.onSurfaceSecondary.copy(alpha = 0.6f)
+        !enabled -> palette.onSurfaceSecondary
         active -> palette.onAccent
         else -> palette.onSurface
     }
@@ -440,7 +489,7 @@ private fun ControlTileButton(
             .defaultMinSize(minHeight = 64.dp)
             .clip(shape)
             .background(bgColor)
-            .border(1.dp, palette.outline.copy(alpha = 0.28f), shape)
+            .border(1.dp, palette.outline.copy(alpha = if (enabled) 0.28f else 0.20f), shape)
             .auroraFocusRing(shape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
@@ -452,6 +501,7 @@ private fun ControlTileButton(
             color = fgColor,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

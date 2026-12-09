@@ -6,6 +6,7 @@ import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.DropResolution
 import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
@@ -20,6 +21,15 @@ data class SnapshotSummary(
     val createdAtEpochMs: Long,
 )
 
+data class ProfileEnvironmentState(
+    val hasWorkProfile: Boolean = false,
+    val workProfileUserSerial: Long? = null,
+    val isWorkProfilePaused: Boolean = false,
+    val hasPrivateSpace: Boolean = false,
+    val privateSpaceUserSerial: Long? = null,
+    val isPrivateSpaceLocked: Boolean = false,
+)
+
 interface LauncherSettingsRepository {
     val settings: Flow<LauncherSettings>
     suspend fun updateSettings(transform: (LauncherSettings) -> LauncherSettings)
@@ -30,24 +40,49 @@ interface AppCatalogRepository {
     val allApps: Flow<List<AppEntry>>
     val recentlyAddedApps: Flow<List<AppEntry>>
     val frequentlyUsedApps: Flow<List<AppEntry>>
+    val contextualRecommendedApps: Flow<List<AppEntry>> get() = frequentlyUsedApps
+    val iconOverrides: Flow<Map<ComponentKey, IconOverrideSpec>> get() = kotlinx.coroutines.flow.flowOf(emptyMap())
     val isPrivateSpaceLocked: Flow<Boolean> get() = kotlinx.coroutines.flow.flowOf(false)
-    suspend fun syncInstalledApps(installed: List<AppEntry>, isPrivateSpaceLocked: Boolean = false)
+    val profileEnvironment: Flow<ProfileEnvironmentState> get() = kotlinx.coroutines.flow.flowOf(ProfileEnvironmentState())
+    suspend fun syncInstalledApps(
+        installed: List<AppEntry>,
+        isPrivateSpaceLocked: Boolean = false,
+        profileEnvironment: ProfileEnvironmentState = ProfileEnvironmentState(isPrivateSpaceLocked = isPrivateSpaceLocked),
+    )
     suspend fun purgePrivateSpaceApps()
     suspend fun recordAppLaunch(key: ComponentKey, epochMs: Long = System.currentTimeMillis())
     suspend fun setAppHidden(key: ComponentKey, hidden: Boolean)
     suspend fun setAppLocked(key: ComponentKey, locked: Boolean)
     suspend fun setCategoryOverride(key: ComponentKey, group: LibraryGroup?)
+    suspend fun setIconOverride(spec: IconOverrideSpec) {}
+    suspend fun clearIconOverride(key: ComponentKey) {}
 }
 
 interface WorkspaceRepository {
     fun observeWorkspace(gridSpecFlow: Flow<GridSpec>): Flow<WorkspaceSnapshot>
     val snapshots: Flow<List<SnapshotSummary>>
-    suspend fun seedInitialWorkspaceIfEmpty(installedApps: List<AppEntry>, gridSpec: GridSpec)
+    suspend fun seedInitialWorkspaceIfEmpty(
+        installedApps: List<AppEntry>,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean = true,
+    )
     suspend fun applyDrop(snapshot: WorkspaceSnapshot, resolution: DropResolution)
-    suspend fun applyDropAndPack(snapshot: WorkspaceSnapshot, resolution: DropResolution, autoReflow: Boolean)
-    suspend fun addAppToHome(component: ComponentKey, gridSpec: GridSpec): Boolean
+    suspend fun applyDropAndPack(
+        snapshot: WorkspaceSnapshot,
+        resolution: DropResolution,
+        autoReflow: Boolean,
+        reservePage0TopRow: Boolean = false,
+    )
+    suspend fun addAppToHome(
+        component: ComponentKey,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean = false,
+    ): Boolean
     suspend fun removeItemFromHome(itemId: ItemId): List<AppWidgetId>
-    suspend fun extractChildFromFolder(childItemId: ItemId): Boolean
+    suspend fun extractChildFromFolder(
+        childItemId: ItemId,
+        reservePage0TopRow: Boolean = false,
+    ): Boolean
     suspend fun renameFolder(folderId: ItemId, newTitle: String)
     suspend fun sortFolderAlphabetically(folderId: ItemId)
     suspend fun placeWidget(
@@ -56,25 +91,51 @@ interface WorkspaceRepository {
         preferredPageId: PageId?,
         gridSpec: GridSpec,
         needsConfig: Boolean,
+        reservePage0TopRow: Boolean = false,
     ): ItemId?
     suspend fun markWidgetConfigured(appWidgetId: AppWidgetId)
     suspend fun resizeWidget(itemId: ItemId, newSpanX: Int, newSpanY: Int, gridSpec: GridSpec): Boolean
     suspend fun setWidgetStackActiveIndex(stackId: ItemId, activeIndex: Int)
+    suspend fun reorderWidgetStack(stackId: ItemId, fromIndex: Int, toIndex: Int): Boolean = false
+    suspend fun unstackWidget(
+        stackId: ItemId,
+        childWidgetId: ItemId,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean = false,
+    ): Boolean = false
     suspend fun pinShortcut(
         shortcutId: String,
         packageName: String,
         userSerial: Long,
         label: String,
         gridSpec: GridSpec,
+        reservePage0TopRow: Boolean = false,
     ): Boolean
-    suspend fun packWorkspace(gridSpec: GridSpec)
+    suspend fun packWorkspace(gridSpec: GridSpec, reservePage0TopRow: Boolean = false)
+    suspend fun clearPage0TopRowForSmartHeader(gridSpec: GridSpec) {}
     suspend fun addPage(gridSpec: GridSpec): PageId
-    suspend fun deletePage(pageId: PageId, gridSpec: GridSpec): Boolean
-    suspend fun addAppToSpecificPage(component: ComponentKey, pageId: PageId, gridSpec: GridSpec): Boolean
+    suspend fun addPageIfBelowLimit(gridSpec: GridSpec): PageId? = addPage(gridSpec)
+    suspend fun deletePage(
+        pageId: PageId,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean = false,
+    ): Boolean
+    suspend fun addAppToSpecificPage(
+        component: ComponentKey,
+        pageId: PageId,
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean = false,
+    ): Boolean
     suspend fun restoreSnapshot(snapshot: WorkspaceSnapshot): Boolean
-    suspend fun reflowToGrid(currentSpec: GridSpec, targetSpec: GridSpec)
+    suspend fun reflowToGrid(
+        currentSpec: GridSpec,
+        targetSpec: GridSpec,
+        reservePage0TopRow: Boolean = false,
+    )
     suspend fun restoreLatestSnapshot(): Boolean
+    suspend fun restoreLatestSnapshotWithSpec(): GridSpec? = null
     suspend fun restoreSnapshotById(snapshotId: Long): Boolean
+    suspend fun restoreSnapshotByIdWithSpec(snapshotId: Long): GridSpec? = null
     fun acquireDragLease(draggedKey: ComponentKey?, onDraggedSourceRemoved: () -> Unit): AutoCloseable
     suspend fun reconcileInstalledPackages(
         presentKeys: Set<ComponentKey>,
@@ -90,8 +151,15 @@ interface SearchHistoryRepository {
 }
 
 interface BackupRepository {
-    suspend fun exportBackupJson(currentSettings: LauncherSettings): String = exportBackupJson(currentSettings, null)
-    suspend fun exportBackupJson(currentSettings: LauncherSettings, passphrase: String?): String
+    suspend fun exportBackupJson(currentSettings: LauncherSettings): String =
+        exportBackupJson(currentSettings, null, false)
+    suspend fun exportBackupJson(currentSettings: LauncherSettings, passphrase: String?): String =
+        exportBackupJson(currentSettings, passphrase, false)
+    suspend fun exportBackupJson(
+        currentSettings: LauncherSettings,
+        passphrase: String?,
+        isTabletViewport: Boolean,
+    ): String
     suspend fun importBackupJson(rawJson: String): SystemResult<Int> = importBackupJson(rawJson, null)
     suspend fun importBackupJson(rawJson: String, passphrase: String?): SystemResult<Int>
     suspend fun wipeAllLocalData(): List<AppWidgetId>

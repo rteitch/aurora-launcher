@@ -144,8 +144,19 @@ interface AuroraDao {
     @Query("SELECT * FROM icon_override")
     fun observeIconOverrides(): Flow<List<IconOverrideEntity>>
 
+    @Query("SELECT * FROM icon_override")
+    suspend fun getIconOverrides(): List<IconOverrideEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertIconOverride(override: IconOverrideEntity)
+
+    @Query(
+        """
+        DELETE FROM icon_override
+        WHERE package_name = :pkg AND activity_class = :cls AND user_serial = :userSerial
+        """,
+    )
+    suspend fun deleteIconOverride(pkg: String, cls: String, userSerial: Long)
 
     @Query("DELETE FROM icon_override")
     suspend fun deleteAllIconOverrides()
@@ -162,6 +173,36 @@ interface AuroraDao {
 
     @Query("DELETE FROM app_usage_daily")
     suspend fun deleteAllDailyUsage()
+
+    // App usage time-of-day slots (local contextual recommendations)
+    @Query("SELECT * FROM app_usage_slot")
+    fun observeUsageSlots(): Flow<List<AppUsageSlotEntity>>
+
+    @Query(
+        """
+        SELECT * FROM app_usage_slot
+        WHERE package_name = :pkg AND activity_class = :cls AND user_serial = :userSerial AND time_bucket = :bucket
+        LIMIT 1
+        """,
+    )
+    suspend fun getUsageSlot(pkg: String, cls: String, userSerial: Long, bucket: String): AppUsageSlotEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertUsageSlot(entity: AppUsageSlotEntity)
+
+    @Query("DELETE FROM app_usage_slot WHERE last_launch_at < :cutoffEpochMs")
+    suspend fun pruneUsageSlotsBefore(cutoffEpochMs: Long)
+
+    @Query(
+        """
+        DELETE FROM app_usage_slot
+        WHERE package_name = :pkg AND activity_class = :cls AND user_serial = :userSerial
+        """,
+    )
+    suspend fun deleteUsageSlotsForApp(pkg: String, cls: String, userSerial: Long)
+
+    @Query("DELETE FROM app_usage_slot")
+    suspend fun deleteAllUsageSlots()
 
     // Search history (max 50 rows)
     @Query("SELECT * FROM search_history ORDER BY ts DESC LIMIT 50")

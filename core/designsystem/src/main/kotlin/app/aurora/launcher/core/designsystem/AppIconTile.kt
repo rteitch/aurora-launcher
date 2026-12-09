@@ -11,19 +11,23 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -40,6 +44,7 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -113,7 +118,8 @@ fun AppIconTile(
     }
 
     val tileClickModifier = when {
-        !enabled || isEditMode -> Modifier
+        !enabled -> Modifier
+        isEditMode -> Modifier.focusable()
         onLongClick != null -> Modifier.combinedClickable(
             onClick = onClick,
             onLongClick = onLongClick,
@@ -121,20 +127,43 @@ fun AppIconTile(
         else -> Modifier.clickable(onClick = onClick)
     }
 
-    val fullContentDescription = remember(label, profileBadge, isLocked, isSuspendedOrPaused, badgeCount) {
+    val workSuffix = stringResource(R.string.a11y_badge_work)
+    val cloneSuffix = stringResource(R.string.a11y_badge_clone)
+    val privateSuffix = stringResource(R.string.private_space_section_title)
+    val lockedSuffix = stringResource(R.string.a11y_badge_locked)
+    val suspendedSuffix = stringResource(R.string.a11y_badge_suspended)
+    val unreadSuffix = if (badgeCount > 0) stringResource(R.string.a11y_badge_unread, badgeCount) else null
+    val removeCd = stringResource(R.string.a11y_remove_from_home)
+
+    val fullContentDescription = remember(
+        label,
+        profileBadge,
+        isLocked,
+        isSuspendedOrPaused,
+        badgeCount,
+        workSuffix,
+        cloneSuffix,
+        privateSuffix,
+        lockedSuffix,
+        suspendedSuffix,
+        unreadSuffix,
+    ) {
         buildString {
             append(label)
-            if (profileBadge == ProfileBadge.WORK) {
-                append(", Work profile")
+            when (profileBadge) {
+                ProfileBadge.WORK -> append(", ").append(workSuffix)
+                ProfileBadge.CLONE -> append(", ").append(cloneSuffix)
+                ProfileBadge.PRIVATE -> append(", ").append(privateSuffix)
+                ProfileBadge.PERSONAL -> Unit
             }
             if (isLocked) {
-                append(", Locked")
+                append(", ").append(lockedSuffix)
             }
             if (isSuspendedOrPaused) {
-                append(", Suspended")
+                append(", ").append(suspendedSuffix)
             }
-            if (badgeCount > 0) {
-                append(", $badgeCount unread notifications")
+            if (unreadSuffix != null) {
+                append(", ").append(unreadSuffix)
             }
         }
     }
@@ -177,7 +206,8 @@ fun AppIconTile(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(iconSize)
+                    .sizeIn(maxWidth = iconSize, maxHeight = iconSize)
+                    .aspectRatio(1f)
                     .clip(resolvedShape)
                     .background(
                         if (monochromeEnabled) palette.surfaceVariant else palette.surface,
@@ -195,36 +225,31 @@ fun AppIconTile(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         colorFilter = colorFilter,
-                        modifier = Modifier.size(iconSize),
+                        modifier = Modifier.fillMaxSize(),
                     )
                 } else {
-                    Text(
-                        text = fallbackInitial,
-                        style = AuroraTypography.titleLarge,
-                        color = palette.accent,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Text(
+                            text = fallbackInitial,
+                            style = AuroraTypography.titleLarge,
+                            color = palette.accent,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
 
             if (isEditMode && onRemoveClick != null) {
-                Box(
-                    contentAlignment = Alignment.Center,
+                AuroraRemoveBadge(
+                    contentDescription = removeCd,
+                    onClick = onRemoveClick,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(palette.surface)
-                        .border(1.dp, palette.outline, CircleShape)
-                        .clickable(onClick = onRemoveClick),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Remove,
-                        contentDescription = null,
-                        tint = palette.onSurface,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
+                        .offset(x = (-10).dp, y = (-10).dp),
+                )
             } else if (badgeCount > 0) {
                 val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()
                 Box(
@@ -246,7 +271,8 @@ fun AppIconTile(
                 }
             }
 
-            if (isLocked || profileBadge == ProfileBadge.WORK || profileBadge == ProfileBadge.CLONE) {
+            val hasProfileBadge = profileBadge == ProfileBadge.WORK || profileBadge == ProfileBadge.CLONE
+            if (isLocked) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -256,14 +282,25 @@ fun AppIconTile(
                         .background(palette.surface)
                         .border(1.dp, palette.outline, CircleShape),
                 ) {
-                    if (isLocked) {
-                        Icon(
-                            imageVector = Icons.Outlined.Lock,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(11.dp),
-                        )
-                    } else if (profileBadge == ProfileBadge.WORK) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
+            }
+            if (hasProfileBadge) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(if (isLocked) Alignment.BottomStart else Alignment.BottomEnd)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(palette.surface)
+                        .border(1.dp, palette.outline, CircleShape),
+                ) {
+                    if (profileBadge == ProfileBadge.WORK) {
                         Icon(
                             imageVector = Icons.Outlined.WorkOutline,
                             contentDescription = null,
@@ -283,7 +320,7 @@ fun AppIconTile(
         }
 
         if (showLabel) {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(if (iconSize < 46.dp) 2.dp else 4.dp))
             if (useWallpaperScrimForLabel) {
                 Box(
                     modifier = Modifier

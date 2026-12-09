@@ -7,6 +7,7 @@ import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.model.GridPreset
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.ThemeMode
+import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.platform.RoleGateway
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,7 +53,25 @@ class OnboardingViewModel @Inject constructor(
 
     fun selectTheme(mode: ThemeMode) {
         viewModelScope.launch {
-            settingsRepository.updateSettings { it.copy(themeMode = mode) }
+            settingsRepository.updateSettings { cur ->
+                val canAutoPairWallpaper = cur.customWallpaperPath == null &&
+                    (
+                        cur.wallpaperStyle == WallpaperStyle.BOREALIS_TWILIGHT ||
+                            cur.wallpaperStyle == WallpaperStyle.IVORY_MIST
+                        )
+                val nextWallpaper = if (canAutoPairWallpaper) {
+                    when (mode) {
+                        ThemeMode.LIGHT -> WallpaperStyle.IVORY_MIST
+                        ThemeMode.DARK, ThemeMode.SYSTEM -> WallpaperStyle.BOREALIS_TWILIGHT
+                    }
+                } else {
+                    cur.wallpaperStyle
+                }
+                cur.copy(
+                    themeMode = mode,
+                    wallpaperStyle = nextWallpaper,
+                )
+            }
         }
     }
 

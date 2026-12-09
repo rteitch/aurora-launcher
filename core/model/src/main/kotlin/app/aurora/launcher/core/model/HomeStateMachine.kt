@@ -25,6 +25,7 @@ sealed interface ShellOverlay {
     data object None : ShellOverlay
     data class Folder(val folderId: ItemId, val isRenaming: Boolean = false) : ShellOverlay
     data class Spotlight(val initialQuery: String = "") : ShellOverlay
+    data object AppLibrary : ShellOverlay
     data object WidgetPicker : ShellOverlay
     data object ControlPanel : ShellOverlay
     data object Settings : ShellOverlay

@@ -6,7 +6,11 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.AlarmClock
 import android.speech.RecognizerIntent
+import android.text.format.DateFormat as AndroidDateFormat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -20,6 +24,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -30,12 +37,11 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -48,13 +54,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -73,12 +89,12 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
-import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Wallpaper
@@ -90,6 +106,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -99,11 +116,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,28 +132,35 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
-import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -141,35 +168,48 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.aurora.launcher.core.designsystem.AppIconTile
+import app.aurora.launcher.core.designsystem.AuroraDarkPalette
 import app.aurora.launcher.core.designsystem.AuroraRadii
+import app.aurora.launcher.core.designsystem.AuroraRemoveBadge
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.GlassSurface
+import app.aurora.launcher.core.designsystem.IconOverridePickerDialog
+import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
 import app.aurora.launcher.core.data.usecase.LaunchTarget
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.SquircleShape
+import app.aurora.launcher.core.designsystem.auroraFocusRing
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppLibraryClassifier
+import app.aurora.launcher.core.model.AppSwipeActionType
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.DoubleTapAction
 import app.aurora.launcher.core.model.DropTarget
 import app.aurora.launcher.core.model.GlassTier
 import app.aurora.launcher.core.model.GridOccupancyEngine
+import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.HomeUiMode
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.PerAppSwipeAction
 import app.aurora.launcher.core.model.SwipeUpAction
+import app.aurora.launcher.core.model.ViewportClassifier
+import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.platform.rememberAppIcon
+import app.aurora.launcher.core.platform.rememberShortcutIcon
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -190,6 +230,11 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onShowMessage: (String) -> Unit,
     onDoubleTapAction: ((DoubleTapAction) -> Unit)? = null,
+    onAppLibraryPageChanged: (Boolean) -> Unit = {},
+    onWallpaperParallaxChanged: (Float) -> Unit = {},
+    onOpenAppLibraryModal: () -> Unit = {},
+    iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
+    onAuthenticateBiometric: suspend (title: String, subtitle: String) -> Boolean = { _, _ -> true },
     folderTileSlot: @Composable (
         folder: WorkspaceItem.Folder,
         iconSize: Dp,
@@ -256,6 +301,7 @@ fun HomeScreen(
     val isDragging = activeDrag != null
 
     var showPageManagement by remember { mutableStateOf(false) }
+    var pendingScrollPageId by remember { mutableStateOf<PageId?>(null) }
 
     val allWorkspacePages = state.workspace.pages
     val hiddenPageIds = state.settings.hiddenPageIds
@@ -277,6 +323,15 @@ fun HomeScreen(
         if (!hasRestoredPage && workspacePages.size > 1 && savedPageIndex > 0 && savedPageIndex < totalPagerPages) {
             hasRestoredPage = true
             pagerState.scrollToPage(savedPageIndex)
+        }
+    }
+
+    LaunchedEffect(workspacePages, pendingScrollPageId) {
+        val targetId = pendingScrollPageId ?: return@LaunchedEffect
+        val idx = workspacePages.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            pendingScrollPageId = null
+            pagerState.animateScrollToPage(idx)
         }
     }
 
@@ -328,17 +383,81 @@ fun HomeScreen(
 
     var moveDialogTarget by remember { mutableStateOf<WorkspaceItem?>(null) }
     var uninstallConfirmTarget by remember { mutableStateOf<Pair<ComponentKey, String>?>(null) }
+    var iconOverrideTarget by remember { mutableStateOf<Pair<ComponentKey, String>?>(null) }
+    var swipeGestureTarget by remember { mutableStateOf<Pair<ComponentKey, String>?>(null) }
 
-    // Pointer drag tracking in window coordinates
+    val effectiveIconOverrides = state.iconOverrides.ifEmpty { iconOverrides }
+    val iconUpdatedNotice = stringResource(R.string.icon_override_updated_notice)
+    val iconResetNotice = stringResource(R.string.icon_override_reset_notice)
+    val gestureSavedNotice = stringResource(R.string.app_gesture_updated_notice)
+
+    val iconPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        val target = iconOverrideTarget
+        if (uri != null && target != null) {
+            val (compKey, _) = target
+            scope.launch {
+                val importedPath = viewModel.iconLoader.importCustomIconFromUri(uri, compKey)
+                if (!importedPath.isNullOrBlank()) {
+                    viewModel.setIconOverride(
+                        IconOverrideSpec(
+                            component = compKey,
+                            customImagePath = importedPath,
+                        ),
+                    )
+                    onShowMessage(iconUpdatedNotice)
+                    iconOverrideTarget = null
+                }
+            }
+        }
+    }
+
+    // Pointer drag & layout tracking in window coordinates
     var draggedWindowPos by remember { mutableStateOf(Offset.Zero) }
+    var dragGrabOffset by remember { mutableStateOf(Offset.Zero) }
     var hoveredItemId by remember { mutableStateOf<ItemId?>(null) }
     var hoverStartTimeMs by remember { mutableStateOf(0L) }
     var isHoverHaloActive by remember { mutableStateOf(false) }
-    var springFolderJob by remember { mutableStateOf<Job?>(null) }
     var qaAnchorBounds by remember { mutableStateOf<Rect?>(null) }
     var gridBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
     var dockBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
+    var editTopBarBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
+    var homeRootSize by remember { mutableStateOf(IntSize.Zero) }
+    var homeRootOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    var dockOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    val desktopItemBounds = remember { mutableStateMapOf<ItemId, Triple<PageId, WorkspaceItem, Rect>>() }
+    val dockItemBounds = remember { mutableStateMapOf<ItemId, Pair<WorkspaceItem, Rect>>() }
     var edgeScrollJob by remember { mutableStateOf<Job?>(null) }
+    var rootWindowHeightPx by remember { mutableFloatStateOf(0f) }
+    var currentParallaxFraction by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(state.settings.wallpaperParallaxEnabled, workspacePages.size) {
+        if (!state.settings.wallpaperParallaxEnabled || workspacePages.size <= 1) {
+            currentParallaxFraction = 0f
+            onWallpaperParallaxChanged(0f)
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val maxHomeIndex = (workspacePages.size - 1).coerceAtLeast(1).toFloat()
+            val pos = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, maxHomeIndex)
+            ((pos / maxHomeIndex) * 2f - 1f).coerceIn(-1f, 1f)
+        }.collect { fraction ->
+            currentParallaxFraction = fraction
+            onWallpaperParallaxChanged(fraction)
+        }
+    }
+
+    LaunchedEffect(isEditMode) {
+        if (!isEditMode) {
+            editTopBarBoundsInWindow = null
+            edgeScrollJob?.cancel()
+            hoveredItemId = null
+            hoverStartTimeMs = 0L
+            isHoverHaloActive = false
+            dragGrabOffset = Offset.Zero
+        }
+    }
 
     LaunchedEffect(hoveredItemId, hoverStartTimeMs) {
         if (hoveredItemId != null && hoverStartTimeMs > 0L) {
@@ -352,16 +471,22 @@ fun HomeScreen(
 
     val defaultFolderTitle = stringResource(R.string.folder_default_name)
     val context = LocalContext.current
+    val resources = LocalResources.current
     val orphanNotice = stringResource(R.string.home_orphan_placeholder_notice)
     val addedNotice = stringResource(R.string.home_grid_added_notice)
     val fullNotice = stringResource(R.string.home_grid_full_notice)
     val smartGlanceRemovedNotice = stringResource(R.string.smart_glance_removed_notice)
+    val pageDeleteFullNotice = stringResource(R.string.home_page_delete_full_notice)
+    val pageMaxLimitNotice = stringResource(R.string.home_page_max_limit_notice)
+    val biometricSettingsTitle = stringResource(R.string.biometric_unlock_settings_title)
+    val biometricSettingsSubtitle = stringResource(R.string.biometric_unlock_settings_subtitle)
 
     val a11yEdit = stringResource(R.string.a11y_enter_edit_mode)
     val a11yLeft = stringResource(R.string.a11y_move_left)
     val a11yRight = stringResource(R.string.a11y_move_right)
     val a11yUp = stringResource(R.string.a11y_move_up)
     val a11yDown = stringResource(R.string.a11y_move_down)
+    val a11yNextPage = stringResource(R.string.a11y_move_next_page)
     val a11yMoveDialog = stringResource(R.string.a11y_move_dialog)
     val a11yRemove = stringResource(R.string.a11y_remove_from_home)
 
@@ -373,8 +498,12 @@ fun HomeScreen(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(AuroraRadii.card))
+                    .background(palette.iconLabelScrim)
+                    .padding(horizontal = AuroraSpacing.md, vertical = 10.dp),
             ) {
-                CircularProgressIndicator(color = palette.accent, modifier = Modifier.size(24.dp))
+                CircularProgressIndicator(color = palette.iconLabelText, modifier = Modifier.size(24.dp))
                 Text(
                     text = stringResource(R.string.home_loading),
                     style = AuroraTypography.bodyMedium,
@@ -387,26 +516,44 @@ fun HomeScreen(
 
     val onAppLibraryPage = showAppLibrary && pagerState.currentPage == workspacePages.size
 
-    LaunchedEffect(isEditMode, state.quickActionsTarget, onAppLibraryPage) {
-        if (!isEditMode && state.quickActionsTarget == null && !onAppLibraryPage) {
+    LaunchedEffect(onAppLibraryPage) {
+        onAppLibraryPageChanged(onAppLibraryPage)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onAppLibraryPageChanged(false) }
+    }
+
+    LaunchedEffect(isEditMode, state.quickActionsTarget, onAppLibraryPage, showPageManagement) {
+        if (!isEditMode && state.quickActionsTarget == null && !onAppLibraryPage && !showPageManagement) {
             runCatching { homeFocusRequester.requestFocus() }
         }
     }
 
     LaunchedEffect(state.settings.desktopLocked) {
         if (state.settings.desktopLocked && isEditMode) {
+            showPageManagement = false
             viewModel.exitEditMode()
         }
     }
 
-    Box(
+    val safeAreaInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val layoutDirection = LocalLayoutDirection.current
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { homeRootSize = it }
+            .onGloballyPositioned { homeRootOriginInWindow = it.positionInWindow() }
             .focusRequester(homeFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     if (event.key == Key.Escape) {
+                        if (showPageManagement) {
+                            showPageManagement = false
+                            return@onPreviewKeyEvent true
+                        }
                         if (state.quickActionsTarget != null || state.mode is HomeUiMode.QuickActions) {
                             viewModel.dismissQuickActions()
                             return@onPreviewKeyEvent true
@@ -420,7 +567,7 @@ fun HomeScreen(
                             return@onPreviewKeyEvent true
                         }
                     }
-                    if (!onAppLibraryPage && !isEditMode && state.quickActionsTarget == null && state.mode !is HomeUiMode.QuickActions) {
+                    if (!onAppLibraryPage && !isEditMode && !showPageManagement && state.quickActionsTarget == null && state.mode !is HomeUiMode.QuickActions) {
                         val codePoint = event.utf16CodePoint
                         val char = if (codePoint > 0) codePoint.toChar() else null
                         if (char != null && char.isLetterOrDigit()) {
@@ -457,6 +604,7 @@ fun HomeScreen(
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) break
+                        if (change.isConsumed) break
 
                         val dx = change.position.x - change.previousPosition.x
                         val dy = change.position.y - change.previousPosition.y
@@ -492,6 +640,8 @@ fun HomeScreen(
                                     SwipeUpAction.APP_LIBRARY -> {
                                         if (showAppLibrary) {
                                             scope.launch { pagerState.animateScrollToPage(workspacePages.size) }
+                                        } else {
+                                            onOpenAppLibraryModal()
                                         }
                                     }
                                     SwipeUpAction.SPOTLIGHT -> launchSpotlight()
@@ -504,6 +654,347 @@ fun HomeScreen(
                 }
             },
     ) {
+        val windowWidthPx = with(density) { maxWidth.toPx() }
+        rootWindowHeightPx = with(density) { maxHeight.toPx() }
+        val safeInsetsPadding = safeAreaInsets.asPaddingValues()
+        val safeWidthDp = (
+            maxWidth -
+                safeInsetsPadding.calculateStartPadding(layoutDirection) -
+                safeInsetsPadding.calculateEndPadding(layoutDirection)
+            ).coerceAtLeast(1.dp)
+        val safeHeightDp = (
+            maxHeight -
+                safeInsetsPadding.calculateTopPadding() -
+                safeInsetsPadding.calculateBottomPadding()
+            ).coerceAtLeast(1.dp)
+        val isLandscapeCompactHeight = ViewportClassifier.isLandscapeCompactHeight(
+            screenWidthDp = safeWidthDp.value.roundToInt(),
+            screenHeightDp = safeHeightDp.value.roundToInt(),
+        )
+        val dockMetrics = remember(
+            safeWidthDp,
+            safeHeightDp,
+            state.settings.iconSizeDp,
+            state.workspace.gridSpec.dockSlots,
+            isTabletViewport,
+            isLandscapeCompactHeight,
+        ) {
+            HomeLayoutMetricsCalculator.computeDockMetrics(
+                safeWidthDp = safeWidthDp.value,
+                safeHeightDp = safeHeightDp.value,
+                preferredIconSizeDp = state.settings.iconSizeDp,
+                dockSlotCount = state.workspace.gridSpec.dockSlots,
+                isTabletViewport = isTabletViewport,
+                isLandscapeCompactHeight = isLandscapeCompactHeight,
+            )
+        }
+        val dockIconDp = dockMetrics.iconSizeDp.dp
+
+        val latestWorkspace = rememberUpdatedState(state.workspace)
+        val latestWorkspacePages = rememberUpdatedState(workspacePages)
+        val latestSettings = rememberUpdatedState(state.settings)
+        val latestCatalogByKey = rememberUpdatedState(state.catalogByKey)
+        val latestDockPlacement = rememberUpdatedState(dockMetrics.placement)
+        val latestTotalPagerPages = rememberUpdatedState(totalPagerPages)
+        val latestWindowWidthPx = rememberUpdatedState(windowWidthPx)
+        val latestOnShowMessage = rememberUpdatedState(onShowMessage)
+
+        val editModeRootDragModifier = if (isEditMode) {
+            Modifier.pointerInput(isEditMode) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downWindowPos = homeRootOriginInWindow + down.position
+
+                    if (editTopBarBoundsInWindow?.contains(downWindowPos) == true) {
+                        return@awaitEachGesture
+                    }
+
+                    val currentPageIdx = pagerState.currentPage
+                    val currentPage = latestWorkspacePages.value.getOrNull(currentPageIdx)
+
+                    var hitItem: WorkspaceItem? = null
+                    var hitBounds: Rect? = null
+                    var hitOriginPageIdx = currentPageIdx
+
+                    for ((_, pair) in dockItemBounds) {
+                        if (pair.second.contains(downWindowPos)) {
+                            hitItem = pair.first
+                            hitBounds = pair.second
+                            hitOriginPageIdx = -1
+                            break
+                        }
+                    }
+                    if (hitItem == null && currentPage != null) {
+                        for ((_, triple) in desktopItemBounds) {
+                            if (triple.first == currentPage.id && triple.third.contains(downWindowPos)) {
+                                hitItem = triple.second
+                                hitBounds = triple.third
+                                hitOriginPageIdx = currentPageIdx
+                                break
+                            }
+                        }
+                    }
+
+                    val touchSlop = viewConfiguration.touchSlop
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var dragStarted = false
+                    var emptySwipeStarted = false
+                    val dragged = hitItem
+                    val draggedBounds = hitBounds
+
+                    try {
+                        while (true) {
+                            val pass = if (dragStarted) PointerEventPass.Initial else PointerEventPass.Main
+                            val event = awaitPointerEvent(pass)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                            if (!change.pressed) {
+                                break
+                            }
+                            if (!dragStarted && !emptySwipeStarted && change.isConsumed) {
+                                break
+                            }
+
+                            val dx = change.position.x - change.previousPosition.x
+                            val dy = change.position.y - change.previousPosition.y
+                            totalDx += dx
+                            totalDy += dy
+
+                            if (!dragStarted && !emptySwipeStarted) {
+                                if (hypot(totalDx, totalDy) > touchSlop) {
+                                    if (dragged != null && draggedBounds != null) {
+                                        if (latestSettings.value.desktopLocked) {
+                                            latestOnShowMessage.value(lockedNotice)
+                                            break
+                                        }
+                                        change.consume()
+                                        dragStarted = true
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        dragGrabOffset = downWindowPos - draggedBounds.topLeft
+                                        draggedWindowPos = homeRootOriginInWindow + change.position
+                                        viewModel.beginDrag(dragged, hitOriginPageIdx)
+                                    } else if (abs(totalDx) > abs(totalDy) * 1.2f) {
+                                        change.consume()
+                                        emptySwipeStarted = true
+                                    } else {
+                                        break
+                                    }
+                                }
+                            } else if (emptySwipeStarted) {
+                                change.consume()
+                            } else if (dragStarted && dragged != null) {
+                                change.consume()
+                                draggedWindowPos = homeRootOriginInWindow + change.position
+
+                                val wsPages = latestWorkspacePages.value
+                                val curWindowW = latestWindowWidthPx.value
+                                // Screen-edge dwell turns pages or appends a new page when dragging past the last page.
+                                if (draggedWindowPos.x <= edgeThresholdPx && pagerState.currentPage > 0) {
+                                    if (edgeScrollJob?.isActive != true) {
+                                        edgeScrollJob = scope.launch {
+                                            delay(400L)
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
+                                        }
+                                    }
+                                } else if (draggedWindowPos.x >= curWindowW - edgeThresholdPx) {
+                                    if (pagerState.currentPage < wsPages.lastIndex) {
+                                        if (edgeScrollJob?.isActive != true) {
+                                            edgeScrollJob = scope.launch {
+                                                delay(400L)
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                val maxTarget = latestWorkspacePages.value.lastIndex.coerceAtLeast(0)
+                                                pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(maxTarget))
+                                            }
+                                        }
+                                    } else if (pagerState.currentPage == wsPages.lastIndex) {
+                                        if (edgeScrollJob?.isActive != true) {
+                                            edgeScrollJob = scope.launch {
+                                                delay(550L)
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                viewModel.addNewPage(
+                                                    onCreatedPageId = { createdId ->
+                                                        pendingScrollPageId = createdId
+                                                    },
+                                                    onLimitReached = {
+                                                        latestOnShowMessage.value(pageMaxLimitNotice)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    edgeScrollJob?.cancel()
+                                }
+
+                                val dRect = dockBoundsInWindow
+                                val gRect = gridBoundsInWindow
+                                var candidateOcc: ItemId? = null
+                                if (dRect != null && dRect.contains(draggedWindowPos)) {
+                                    if (dragged is WorkspaceItem.App) {
+                                        for ((targetId, pair) in dockItemBounds) {
+                                            val targetItem = pair.first
+                                            val targetRect = pair.second
+                                            if (!canMergeHoverTarget(dragged, targetItem)) continue
+                                            val coreMarginX = targetRect.width * 0.16f
+                                            val coreMarginY = targetRect.height * 0.16f
+                                            if (
+                                                draggedWindowPos.x in (targetRect.left + coreMarginX)..(targetRect.right - coreMarginX) &&
+                                                draggedWindowPos.y in (targetRect.top + coreMarginY)..(targetRect.bottom - coreMarginY)
+                                            ) {
+                                                candidateOcc = targetId
+                                                break
+                                            }
+                                        }
+                                    }
+                                } else if (gRect != null && gRect.contains(draggedWindowPos)) {
+                                    val gridCols = latestWorkspace.value.gridSpec.columns
+                                    val gridRows = latestWorkspace.value.gridSpec.rows
+                                    val relX = (draggedWindowPos.x - gRect.left).coerceIn(0f, gRect.width - 1f)
+                                    val relY = (draggedWindowPos.y - gRect.top).coerceIn(0f, gRect.height - 1f)
+                                    val cellPxW = (gRect.width / gridCols).coerceAtLeast(1f)
+                                    val cellPxH = (gRect.height / gridRows).coerceAtLeast(1f)
+                                    val tx = (relX / cellPxW).toInt().coerceIn(0, gridCols - 1)
+                                    val ty = (relY / cellPxH).toInt().coerceIn(0, gridRows - 1)
+                                    val curPage = wsPages.getOrNull(pagerState.currentPage)
+                                    val occItem = curPage?.items?.firstOrNull { other ->
+                                        if (!canMergeHoverTarget(dragged, other)) return@firstOrNull false
+                                        val b = GridOccupancyEngine.itemDesktopBounds(other) ?: return@firstOrNull false
+                                        val (osx, osy) = GridOccupancyEngine.itemSpan(other)
+                                        tx in b.first until (b.first + osx) && ty in b.second until (b.second + osy)
+                                    }
+                                    val centerDistX = abs((relX % cellPxW) - cellPxW / 2f) / cellPxW
+                                    val centerDistY = abs((relY % cellPxH) - cellPxH / 2f) / cellPxH
+                                    if (occItem != null && centerDistX < 0.32f && centerDistY < 0.32f) {
+                                        candidateOcc = occItem.id
+                                    }
+                                }
+
+                                if (candidateOcc != hoveredItemId) {
+                                    hoveredItemId = candidateOcc
+                                    hoverStartTimeMs = if (candidateOcc != null) System.currentTimeMillis() else 0L
+                                    isHoverHaloActive = false
+                                }
+                            }
+                        }
+
+                        if (emptySwipeStarted) {
+                            val threshold = 36.dp.toPx()
+                            val totalPages = latestTotalPagerPages.value
+                            if (totalDx < -threshold && pagerState.currentPage < totalPages - 1) {
+                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                            } else if (totalDx > threshold && pagerState.currentPage > 0) {
+                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                            }
+                        } else if (dragStarted && dragged != null) {
+                            edgeScrollJob?.cancel()
+                            val dRect = dockBoundsInWindow
+                            val gRect = gridBoundsInWindow
+                            val hoverId = hoveredItemId
+                            val grabOffset = dragGrabOffset
+                            hoveredItemId = null
+                            hoverStartTimeMs = 0L
+                            isHoverHaloActive = false
+                            dragGrabOffset = Offset.Zero
+
+                            val ws = latestWorkspace.value
+                            val cols = ws.gridSpec.columns
+                            val rows = ws.gridSpec.rows
+                            val (sx, sy) = GridOccupancyEngine.itemSpan(dragged)
+
+                            val target: DropTarget? = when {
+                                hoverId != null -> DropTarget.HoverItem(hoverId)
+                                dRect != null && dRect.contains(draggedWindowPos) -> {
+                                    val slotsCount = ws.gridSpec.dockSlots
+                                    val rank = if (latestDockPlacement.value == DockPlacement.END) {
+                                        val slotH = (dRect.height / slotsCount).coerceAtLeast(1f)
+                                        ((draggedWindowPos.y - dRect.top) / slotH).toInt()
+                                            .coerceIn(0, slotsCount - 1)
+                                    } else {
+                                        val slotW = (dRect.width / slotsCount).coerceAtLeast(1f)
+                                        ((draggedWindowPos.x - dRect.left) / slotW).toInt()
+                                            .coerceIn(0, slotsCount - 1)
+                                    }
+                                    DropTarget.DockSlot(rank)
+                                }
+                                gRect != null -> {
+                                    val curPage = latestWorkspacePages.value.getOrNull(pagerState.currentPage)
+                                    if (curPage != null) {
+                                        val cellPxW = (gRect.width / cols).coerceAtLeast(1f)
+                                        val cellPxH = (gRect.height / rows).coerceAtLeast(1f)
+                                        val anchorX = if (sx > 1) {
+                                            (draggedWindowPos.x - grabOffset.x + cellPxW / 2f) - gRect.left
+                                        } else {
+                                            draggedWindowPos.x - gRect.left
+                                        }
+                                        val anchorY = if (sy > 1) {
+                                            (draggedWindowPos.y - grabOffset.y + cellPxH / 2f) - gRect.top
+                                        } else {
+                                            draggedWindowPos.y - gRect.top
+                                        }
+                                        val clampedX = anchorX.coerceIn(0f, gRect.width - 1f)
+                                        val clampedY = anchorY.coerceIn(0f, gRect.height - 1f)
+                                        val maxTx = (cols - sx).coerceAtLeast(0)
+                                        val maxTy = (rows - sy).coerceAtLeast(0)
+                                        val tx = (clampedX / cellPxW).toInt().coerceIn(0, maxTx)
+                                        val ty = (clampedY / cellPxH).toInt().coerceIn(0, maxTy)
+                                        DropTarget.DesktopCell(curPage.id, tx, ty)
+                                    } else {
+                                        null
+                                    }
+                                }
+                                else -> null
+                            }
+
+                            if (target != null) {
+                                val effectiveFolderTitle = if (target is DropTarget.HoverItem) {
+                                    resolveSmartFolderTitle(
+                                        draggedId = dragged.id,
+                                        hoverTargetId = target.targetItemId,
+                                        workspace = ws,
+                                        catalogByKey = latestCatalogByKey.value,
+                                        fallbackTitle = defaultFolderTitle,
+                                        context = context,
+                                    )
+                                } else {
+                                    defaultFolderTitle
+                                }
+                                viewModel.completeDrop(
+                                    draggedItemId = dragged.id,
+                                    target = target,
+                                    defaultFolderTitle = effectiveFolderTitle,
+                                    onRejected = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                )
+                            } else {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.cancelDrag()
+                            }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        if (dragStarted) {
+                            edgeScrollJob?.cancel()
+                            hoveredItemId = null
+                            hoverStartTimeMs = 0L
+                            isHoverHaloActive = false
+                            dragGrabOffset = Offset.Zero
+                            viewModel.cancelDrag()
+                        }
+                        throw e
+                    }
+                }
+            }
+        } else {
+            Modifier
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(editModeRootDragModifier),
+        ) {
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
@@ -517,8 +1008,7 @@ fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
+                        .windowInsetsPadding(safeAreaInsets)
                         .combinedClickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -541,6 +1031,8 @@ fun HomeScreen(
                                         DoubleTapAction.APP_LIBRARY -> {
                                             if (showAppLibrary) {
                                                 scope.launch { pagerState.animateScrollToPage(workspacePages.size) }
+                                            } else {
+                                                onOpenAppLibraryModal()
                                             }
                                         }
                                     }
@@ -553,36 +1045,22 @@ fun HomeScreen(
                                 }
                             },
                         )
-                        .pointerInput(isEditMode, totalPagerPages) {
-                            if (!isEditMode) return@pointerInput
-                            var totalDx = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = { totalDx = 0f },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    totalDx += dragAmount
-                                },
-                                onDragEnd = {
-                                    val threshold = 36.dp.toPx()
-                                    if (totalDx < -threshold && pagerState.currentPage < totalPagerPages - 1) {
-                                        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
-                                    } else if (totalDx > threshold && pagerState.currentPage > 0) {
-                                        scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
-                                    }
-                                },
-                            )
-                        }
                         .padding(
-                            start = AuroraSpacing.workspaceHorizontalMargin,
-                            end = AuroraSpacing.workspaceHorizontalMargin,
-                            top = AuroraSpacing.sm,
-                            bottom = 118.dp,
+                            start = if (isLandscapeCompactHeight) AuroraSpacing.md else AuroraSpacing.workspaceHorizontalMargin,
+                            end = if (dockMetrics.placement == DockPlacement.END) {
+                                dockMetrics.workspaceReserveEndDp.dp
+                            } else {
+                                AuroraSpacing.workspaceHorizontalMargin
+                            },
+                            top = if (isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm,
+                            bottom = dockMetrics.workspaceReserveBottomDp.dp,
                         ),
                 ) {
                     if (!isDefaultHome && pageIndex == 0 && !isEditMode) {
                         PreviewModeBanner(
                             onSetDefault = onRequestSetDefaultHome,
-                            modifier = Modifier.padding(bottom = AuroraSpacing.sm),
+                            compact = isLandscapeCompactHeight,
+                            modifier = Modifier.padding(bottom = if (isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm),
                         )
                     }
 
@@ -593,7 +1071,12 @@ fun HomeScreen(
                             canRedo = canRedo,
                             onUndo = viewModel::undo,
                             onRedo = viewModel::redo,
-                            onCycleWallpaper = viewModel::cycleWallpaperStyle,
+                            onCycleWallpaper = {
+                                viewModel.cycleWallpaperStyle { nextStyle ->
+                                    val styleLabel = resources.getString(wallpaperStyleLabelRes(nextStyle))
+                                    onShowMessage(resources.getString(R.string.settings_wallpaper_changed_notice, styleLabel))
+                                }
+                            },
                             onTidyUp = viewModel::packWorkspace,
                             onOpenPageManager = { showPageManagement = true },
                             onOpenSettings = {
@@ -601,7 +1084,13 @@ fun HomeScreen(
                                 onOpenSettings()
                             },
                             onFinishEdit = viewModel::exitEditMode,
-                            modifier = Modifier.padding(bottom = AuroraSpacing.sm),
+                            modifier = Modifier
+                                .padding(bottom = if (isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm)
+                                .onGloballyPositioned { coords ->
+                                    if (pageIndex == pagerState.currentPage) {
+                                        editTopBarBoundsInWindow = coords.boundsInWindow()
+                                    }
+                                },
                         )
                     }
 
@@ -643,38 +1132,75 @@ fun HomeScreen(
                             ) {
                                 val cols = state.workspace.gridSpec.columns
                                 val rows = state.workspace.gridSpec.rows
-                                val cellW = maxWidth / cols
-                                val cellH = maxHeight / rows
-                                val iconDp = state.settings.iconSizeDp.coerceIn(52, 68).dp
+                                val cellMetrics = remember(
+                                    maxWidth,
+                                    maxHeight,
+                                    cols,
+                                    rows,
+                                    state.settings.iconSizeDp,
+                                    state.settings.showIconLabels,
+                                    density.fontScale,
+                                ) {
+                                    HomeLayoutMetricsCalculator.computeGridCellMetrics(
+                                        gridWidthDp = maxWidth.value,
+                                        gridHeightDp = maxHeight.value,
+                                        columns = cols,
+                                        rows = rows,
+                                        preferredIconSizeDp = state.settings.iconSizeDp,
+                                        showLabelsRequested = state.settings.showIconLabels,
+                                        fontScale = density.fontScale,
+                                    )
+                                }
+                                val cellW = cellMetrics.cellWidthDp.dp
+                                val cellH = cellMetrics.cellHeightDp.dp
+                                val iconDp = cellMetrics.iconSizeDp.dp
+                                val showGridLabels = cellMetrics.showLabels
 
-                                if (pageIndex == 0 && state.settings.showSmartHeaderOnPage1) {
-                                    val hasRow0Item = page.items.any { item ->
-                                        val b = desktopCoords(item) ?: return@any false
+                                val showSmartHeader = pageIndex == 0 &&
+                                    state.settings.showSmartHeaderOnPage1 &&
+                                    page.items.none { item ->
+                                        val b = desktopCoords(item) ?: return@none false
                                         b.y == 0
                                     }
-                                    if (!hasRow0Item) {
-                                        SmartGlanceHeader(
-                                            onOpenSearch = { launchSpotlight() },
-                                            isEditMode = isEditMode,
-                                            onDelete = {
-                                                if (state.settings.desktopLocked) {
-                                                    onShowMessage(lockedNotice)
-                                                } else {
-                                                    viewModel.removeSmartHeader()
-                                                    onShowMessage(smartGlanceRemovedNotice)
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .offset(x = 0.dp, y = 0.dp)
-                                                .size(width = maxWidth, height = cellH)
-                                                .padding(4.dp)
-                                                .zIndex(10f),
-                                        )
-                                    }
+
+                                if (showSmartHeader) {
+                                    val isCompactHeader = cellMetrics.smartGlanceMode == SmartGlanceLayoutMode.COMPACT_ROW
+                                    SmartGlanceHeader(
+                                        layoutMode = cellMetrics.smartGlanceMode,
+                                        onOpenSearch = { launchSpotlight() },
+                                        isEditMode = isEditMode,
+                                        onDelete = {
+                                            if (state.settings.desktopLocked) {
+                                                onShowMessage(lockedNotice)
+                                            } else {
+                                                viewModel.removeSmartHeader()
+                                                onShowMessage(smartGlanceRemovedNotice)
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .offset(x = 0.dp, y = 0.dp)
+                                            .size(width = maxWidth, height = cellH)
+                                            .padding(
+                                                horizontal = 4.dp,
+                                                vertical = if (isCompactHeader) 2.dp else 4.dp,
+                                            )
+                                            .zIndex(10f),
+                                    )
                                 }
 
                                 if (isEditMode) {
+                                    val isLightWallpaperBackdrop = state.settings.resolveUseDarkStatusBarIcons(
+                                        isLightTheme = !palette.isDark,
+                                        customWallpaperAvailable = !state.settings.customWallpaperPath.isNullOrBlank() &&
+                                            runCatching { File(state.settings.customWallpaperPath!!).isFile }.getOrDefault(false),
+                                    )
+                                    val cellGuideColor = if (isLightWallpaperBackdrop) {
+                                        Color(0xFF11161F).copy(alpha = 0.28f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.30f)
+                                    }
                                     for (ry in 0 until rows) {
+                                        if (ry == 0 && showSmartHeader) continue
                                         for (cx in 0 until cols) {
                                             Box(
                                                 modifier = Modifier
@@ -683,7 +1209,7 @@ fun HomeScreen(
                                                     .padding(4.dp)
                                                     .border(
                                                         width = 0.75.dp,
-                                                        color = palette.glassHairline.copy(alpha = 0.25f),
+                                                        color = cellGuideColor,
                                                         shape = RoundedCornerShape(14.dp),
                                                     ),
                                             )
@@ -692,6 +1218,9 @@ fun HomeScreen(
                                 }
 
                                 page.items.forEach { item ->
+                                    if (item is WorkspaceItem.App && state.catalogByKey[item.component]?.isHidden == true) {
+                                        return@forEach
+                                    }
                                     val bounds = desktopCoords(item) ?: return@forEach
                                     key(item.id.value) {
                                     val (cx, cy, sx, sy) = bounds
@@ -732,6 +1261,18 @@ fun HomeScreen(
                                                 }
                                                 true
                                             },
+                                            CustomAccessibilityAction(a11yNextPage) {
+                                                if (state.settings.desktopLocked) {
+                                                    onShowMessage(lockedNotice)
+                                                } else {
+                                                    viewModel.moveItemToNextPageByAccessibility(
+                                                        item = item,
+                                                        defaultFolderTitle = defaultFolderTitle,
+                                                        onLimitReached = { onShowMessage(pageMaxLimitNotice) },
+                                                    )
+                                                }
+                                                true
+                                            },
                                             CustomAccessibilityAction(a11yMoveDialog) {
                                                 if (state.settings.desktopLocked) {
                                                     onShowMessage(lockedNotice)
@@ -755,171 +1296,13 @@ fun HomeScreen(
                                         )
                                     }
 
-                                    var itemCenterInWindow by remember { mutableStateOf(Offset.Zero) }
                                     var itemBoundsInWindow by remember { mutableStateOf(Rect.Zero) }
-                                    val dragModifier = if (isEditMode) {
-                                        Modifier.pointerInput(item.id, page.id, cols, rows) {
-                                            detectDragGestures(
-                                                onDragStart = { startOffset ->
-                                                    if (state.settings.desktopLocked) {
-                                                        onShowMessage(lockedNotice)
-                                                    } else {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        draggedWindowPos = itemCenterInWindow + startOffset
-                                                        viewModel.beginDrag(item, pageIndex)
-                                                    }
-                                                },
-                                                onDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    draggedWindowPos += dragAmount
-                                                    val gRect = gridBoundsInWindow
-
-                                                    // Screen-edge dwell switches workspace page or creates a new page
-                                                    if (draggedWindowPos.x <= edgeThresholdPx && pagerState.currentPage > 0) {
-                                                        if (edgeScrollJob?.isActive != true) {
-                                                            edgeScrollJob = scope.launch {
-                                                                delay(400L)
-                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                pagerState.animateScrollToPage(pagerState.currentPage - 1)
-                                                            }
-                                                        }
-                                                    } else if (draggedWindowPos.x >= screenWidthPx - edgeThresholdPx) {
-                                                        if (pagerState.currentPage < workspacePages.lastIndex) {
-                                                            if (edgeScrollJob?.isActive != true) {
-                                                                edgeScrollJob = scope.launch {
-                                                                    delay(400L)
-                                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                    pagerState.animateScrollToPage(pagerState.currentPage + 1)
-                                                                }
-                                                            }
-                                                        } else if (pagerState.currentPage == workspacePages.lastIndex) {
-                                                            if (edgeScrollJob?.isActive != true) {
-                                                                edgeScrollJob = scope.launch {
-                                                                    delay(550L)
-                                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                    viewModel.addNewPage { newIdx ->
-                                                                        scope.launch { pagerState.animateScrollToPage(newIdx) }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    } else {
-                                                        edgeScrollJob?.cancel()
-                                                    }
-
-                                                    if (gRect != null) {
-                                                        val relX = (draggedWindowPos.x - gRect.left).coerceIn(0f, gRect.width - 1f)
-                                                        val relY = (draggedWindowPos.y - gRect.top).coerceIn(0f, gRect.height - 1f)
-                                                        val cellPxW = (gRect.width / cols).coerceAtLeast(1f)
-                                                        val cellPxH = (gRect.height / rows).coerceAtLeast(1f)
-                                                        val tx = (relX / cellPxW).toInt().coerceIn(0, cols - 1)
-                                                        val ty = (relY / cellPxH).toInt().coerceIn(0, rows - 1)
-                                                        val curPage = workspacePages.getOrNull(pagerState.currentPage)
-                                                        val occ = curPage?.items?.firstOrNull { other ->
-                                                            if (other.id == item.id) return@firstOrNull false
-                                                            val bounds = GridOccupancyEngine.itemDesktopBounds(other) ?: return@firstOrNull false
-                                                            val (sx, sy) = GridOccupancyEngine.itemSpan(other)
-                                                            tx in bounds.first until (bounds.first + sx) && ty in bounds.second until (bounds.second + sy)
-                                                        }?.id
-                                                        val centerDistX = abs((relX % cellPxW) - cellPxW / 2f) / cellPxW
-                                                        val centerDistY = abs((relY % cellPxH) - cellPxH / 2f) / cellPxH
-                                                        val candidateOcc = if (occ != null && centerDistX < 0.32f && centerDistY < 0.32f) occ else null
-                                                        if (candidateOcc != hoveredItemId) {
-                                                            hoveredItemId = candidateOcc
-                                                            hoverStartTimeMs = if (candidateOcc != null) System.currentTimeMillis() else 0L
-                                                            isHoverHaloActive = false
-                                                            springFolderJob?.cancel()
-                                                            if (candidateOcc != null) {
-                                                                val targetItem = curPage?.items?.firstOrNull { it.id == candidateOcc }
-                                                                if (targetItem is WorkspaceItem.Folder) {
-                                                                    springFolderJob = scope.launch {
-                                                                        delay(500L)
-                                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                        onOpenFolder(targetItem.id)
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    } else {
-                                                        hoveredItemId = null
-                                                        hoverStartTimeMs = 0L
-                                                        isHoverHaloActive = false
-                                                        springFolderJob?.cancel()
-                                                    }
-                                                },
-                                                onDragCancel = {
-                                                    edgeScrollJob?.cancel()
-                                                    springFolderJob?.cancel()
-                                                    hoveredItemId = null
-                                                    hoverStartTimeMs = 0L
-                                                    isHoverHaloActive = false
-                                                    viewModel.cancelDrag()
-                                                },
-                                                onDragEnd = {
-                                                    edgeScrollJob?.cancel()
-                                                    springFolderJob?.cancel()
-                                                    val dRect = dockBoundsInWindow
-                                                    val gRect = gridBoundsInWindow
-                                                    val hoverId = hoveredItemId
-                                                    hoveredItemId = null
-                                                    hoverStartTimeMs = 0L
-                                                    isHoverHaloActive = false
-                                                    val target: DropTarget? = when {
-                                                        hoverId != null -> DropTarget.HoverItem(hoverId)
-                                                        dRect != null && dRect.contains(draggedWindowPos) -> {
-                                                            val slots = state.workspace.gridSpec.dockSlots
-                                                            val slotW = (dRect.width / slots).coerceAtLeast(1f)
-                                                            val rank = ((draggedWindowPos.x - dRect.left) / slotW).toInt()
-                                                                .coerceIn(0, slots - 1)
-                                                            DropTarget.DockSlot(rank)
-                                                        }
-                                                        gRect != null -> {
-                                                            val curPage = workspacePages.getOrNull(pagerState.currentPage)
-                                                            if (curPage != null) {
-                                                                val clampedX = (draggedWindowPos.x - gRect.left).coerceIn(0f, gRect.width - 1f)
-                                                                val clampedY = (draggedWindowPos.y - gRect.top).coerceIn(0f, gRect.height - 1f)
-                                                                val cellW = (gRect.width / cols).coerceAtLeast(1f)
-                                                                val cellH = (gRect.height / rows).coerceAtLeast(1f)
-                                                                val tx = (clampedX / cellW).toInt().coerceIn(0, cols - 1)
-                                                                val ty = (clampedY / cellH).toInt().coerceIn(0, rows - 1)
-                                                                DropTarget.DesktopCell(curPage.id, tx, ty)
-                                                            } else {
-                                                                null
-                                                            }
-                                                        }
-                                                        else -> null
-                                                    }
-
-                                                    if (target != null) {
-                                                        val effectiveFolderTitle = if (target is DropTarget.HoverItem) {
-                                                            resolveSmartFolderTitle(
-                                                                draggedId = item.id,
-                                                                hoverTargetId = target.targetItemId,
-                                                                workspace = state.workspace,
-                                                                catalogByKey = state.catalogByKey,
-                                                                fallbackTitle = defaultFolderTitle,
-                                                                context = context,
-                                                            )
-                                                        } else {
-                                                            defaultFolderTitle
-                                                        }
-                                                        viewModel.completeDrop(
-                                                            draggedItemId = item.id,
-                                                            target = target,
-                                                            defaultFolderTitle = effectiveFolderTitle,
-                                                            onRejected = {
-                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            },
-                                                        )
-                                                    } else {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        viewModel.cancelDrag()
-                                                    }
-                                                },
-                                            )
+                                    DisposableEffect(item.id, page.id) {
+                                        onDispose {
+                                            if (desktopItemBounds[item.id]?.first == page.id) {
+                                                desktopItemBounds.remove(item.id)
+                                            }
                                         }
-                                    } else {
-                                        Modifier
                                     }
 
                                     Box(
@@ -930,27 +1313,26 @@ fun HomeScreen(
                                             .onGloballyPositioned { coords ->
                                                 val b = coords.boundsInWindow()
                                                 itemBoundsInWindow = b
-                                                itemCenterInWindow = Offset(b.left, b.top)
+                                                desktopItemBounds[item.id] = Triple(page.id, item, b)
                                             }
                                             .graphicsLayer {
                                                 alpha = if (isBeingDragged) 0.28f else 1f
                                                 val hoverScale = if (isHoverTarget) 1.12f else 1f
                                                 scaleX = hoverScale
                                                 scaleY = hoverScale
-                                            }
-                                            .then(dragModifier),
+                                            },
                                     ) {
-                                        if (isHoverTarget && isHoverHaloActive) {
+                                        if (isHoverTarget) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(80.dp)
+                                                    .size(cellMetrics.hoverHaloSizeDp.dp)
                                                     .border(
                                                         width = 2.dp,
-                                                        color = palette.accent.copy(alpha = 0.90f),
+                                                        color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.94f else 0.72f),
                                                         shape = SquircleShape.Default,
                                                     )
                                                     .background(
-                                                        color = palette.accent.copy(alpha = 0.16f),
+                                                        color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.20f else 0.12f),
                                                         shape = SquircleShape.Default,
                                                     ),
                                             )
@@ -960,15 +1342,34 @@ fun HomeScreen(
                                                 val entry = state.catalogByKey[item.component]
                                                 val label = entry?.label ?: item.component.packageName.substringAfterLast('.')
                                                 val bmp = rememberAppIcon(
-                                                    viewModel.iconLoader,
-                                                    item.component,
-                                                    state.settings.selectedIconPackPackage,
+                                                    iconLoader = viewModel.iconLoader,
+                                                    key = item.component,
+                                                    iconPackPackage = state.settings.selectedIconPackPackage,
+                                                    overrideSpec = effectiveIconOverrides[item.component],
+                                                )
+                                                val perAppSwipeAction = state.settings.perAppSwipeUpActions[item.component.asCompactKey()]
+                                                val perAppSwipeModifier = Modifier.perAppSwipeUpGesture(
+                                                    enabled = !isEditMode && !isDragging,
+                                                    action = perAppSwipeAction,
+                                                    onTrigger = { action ->
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        when (action.type) {
+                                                            AppSwipeActionType.NONE -> Unit
+                                                            AppSwipeActionType.OPEN_APP_INFO -> viewModel.openAppInfo(item.component)
+                                                            AppSwipeActionType.OPEN_SPOTLIGHT -> onOpenSpotlight("")
+                                                            AppSwipeActionType.LAUNCH_APP -> {
+                                                                action.targetComponentKey()?.let { targetKey ->
+                                                                    onLaunchApp(targetKey, null)
+                                                                }
+                                                            }
+                                                        }
+                                                    },
                                                 )
                                                 AppIconTile(
                                                     label = label,
                                                     iconBitmap = bmp,
                                                     iconSize = iconDp,
-                                                    showLabel = state.settings.showIconLabels,
+                                                    showLabel = showGridLabels,
                                                     iconShape = state.settings.iconShape,
                                                     monochromeEnabled = state.settings.monochromeIcons,
                                                     isSuspendedOrPaused = entry == null || entry.isSuspended || entry.isQuietModePaused,
@@ -982,6 +1383,7 @@ fun HomeScreen(
                                                     profileBadge = entry?.profileBadge ?: app.aurora.launcher.core.model.ProfileBadge.PERSONAL,
                                                     useWallpaperScrimForLabel = true,
                                                     accessibilityActions = a11yActions,
+                                                    modifier = perAppSwipeModifier,
                                                     onClick = {
                                                         if (isEditMode) return@AppIconTile
                                                         if (item.orphanSinceEpochMs != null && entry == null) {
@@ -1008,11 +1410,18 @@ fun HomeScreen(
                                             }
 
                                             is WorkspaceItem.PinnedShortcut -> {
+                                                val shortcutBmp = rememberShortcutIcon(
+                                                    iconLoader = viewModel.iconLoader,
+                                                    packageName = item.packageName,
+                                                    shortcutId = item.shortcutId,
+                                                    userSerial = item.userSerial,
+                                                    iconPackPackage = state.settings.selectedIconPackPackage,
+                                                )
                                                 AppIconTile(
                                                     label = item.label,
-                                                    iconBitmap = null,
+                                                    iconBitmap = shortcutBmp,
                                                     iconSize = iconDp,
-                                                    showLabel = state.settings.showIconLabels,
+                                                    showLabel = showGridLabels,
                                                     iconShape = state.settings.iconShape,
                                                     monochromeEnabled = state.settings.monochromeIcons,
                                                     isEditMode = isEditMode,
@@ -1044,7 +1453,7 @@ fun HomeScreen(
                                                 folderTileSlot(
                                                     item,
                                                     iconDp,
-                                                    state.settings.showIconLabels,
+                                                    showGridLabels,
                                                     isEditMode,
                                                     true,
                                                     a11yActions,
@@ -1103,327 +1512,426 @@ fun HomeScreen(
             }
         }
 
-        // Bottom Page Indicators + Dock (hidden on App Library page so App Library scrolls cleanly)
+        // Bottom or Side-End Dock + Page Indicators (hidden on App Library page so App Library scrolls cleanly)
         if (!onAppLibraryPage) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
-                    .pointerInput(state.settings.swipeUpAction, showAppLibrary, workspacePages.size) {
-                        var dySum = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { dySum = 0f },
-                            onVerticalDrag = { _, dy ->
-                                dySum += dy
-                                if (dySum < -32.dp.toPx()) {
-                                    dySum = 0f
-                                    when (state.settings.swipeUpAction) {
-                                        SwipeUpAction.APP_LIBRARY -> {
-                                            if (showAppLibrary) {
-                                                scope.launch { pagerState.animateScrollToPage(workspacePages.size) }
-                                            }
-                                        }
-                                        SwipeUpAction.SPOTLIGHT -> launchSpotlight()
-                                        SwipeUpAction.NONE -> Unit
+            val dockSwipeUpModifier = Modifier.pointerInput(
+                isEditMode,
+                isDragging,
+                state.settings.swipeUpAction,
+                showAppLibrary,
+                workspacePages.size,
+            ) {
+                if (isEditMode || isDragging) return@pointerInput
+                var dySum = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { dySum = 0f },
+                    onVerticalDrag = { _, dy ->
+                        dySum += dy
+                        if (dySum < -32.dp.toPx()) {
+                            dySum = 0f
+                            when (state.settings.swipeUpAction) {
+                                SwipeUpAction.APP_LIBRARY -> {
+                                    if (showAppLibrary) {
+                                        scope.launch { pagerState.animateScrollToPage(workspacePages.size) }
+                                    } else {
+                                        onOpenAppLibraryModal()
                                     }
                                 }
-                            },
-                        )
+                                SwipeUpAction.SPOTLIGHT -> launchSpotlight()
+                                SwipeUpAction.NONE -> Unit
+                            }
+                        }
                     },
-            ) {
-                PageIndicatorRow(
-                    workspacePageCount = workspacePages.size,
-                    hasAppLibrary = showAppLibrary,
-                    currentPage = pagerState.currentPage,
-                    isEditMode = isEditMode,
-                    onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
-                    onOpenPageManager = { showPageManagement = true },
                 )
+            }
+
+            val dockBlurRadiusDp = if (
+                state.settings.wallpaperStyle != WallpaperStyle.SYSTEM_WALLPAPER &&
+                glassTier != GlassTier.TIER_C_SOLID &&
+                homeRootSize.width > 0 &&
+                homeRootSize.height > 0
+            ) {
+                state.settings.resolveDockBlurDp()
+            } else {
+                0
+            }
+            val dockBackdropContent: (@Composable BoxScope.() -> Unit)? = if (dockBlurRadiusDp > 0) {
+                {
+                    val rootWidthDp = with(density) { homeRootSize.width.toDp() }
+                    val rootHeightDp = with(density) { homeRootSize.height.toDp() }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                            .size(width = rootWidthDp, height = rootHeightDp)
+                            .graphicsLayer {
+                                translationX = -dockOriginInRoot.x
+                                translationY = -dockOriginInRoot.y
+                            },
+                    ) {
+                        ProceduralWallpaperCanvas(
+                            style = state.settings.wallpaperStyle,
+                            customWallpaperPath = state.settings.customWallpaperPath,
+                            potatoMode = state.settings.potatoModeEnabled,
+                            dimAlpha = state.settings.wallpaperDimAlpha,
+                            parallaxFraction = if (state.settings.wallpaperParallaxEnabled) currentParallaxFraction else 0f,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            } else {
+                null
+            }
+
+            val visibleDockItems = remember(state.workspace.dockItems, state.catalogByKey) {
+                state.workspace.dockItems.filter { item ->
+                    item !is WorkspaceItem.App || state.catalogByKey[item.component]?.isHidden != true
+                }
+            }
+            val slots = if (isEditMode) {
+                state.workspace.gridSpec.dockSlots
+            } else {
+                visibleDockItems.size.coerceIn(1, state.workspace.gridSpec.dockSlots)
+            }
+
+            val renderDockSlot: @Composable (Int, Modifier) -> Unit = { slotIdx, slotModifier ->
+                val dockItem = visibleDockItems.getOrNull(slotIdx)
+                key(dockItem?.id?.value ?: -(slotIdx + 1L)) {
+                    val isDockBeingDragged = activeDrag?.draggedItemId == dockItem?.id
+                    val isDockHoverTarget = dockItem != null && hoveredItemId == dockItem.id && !isDockBeingDragged
+                    var dockBoundsInItem by remember { mutableStateOf(Rect.Zero) }
+                    if (dockItem != null) {
+                        DisposableEffect(dockItem.id) {
+                            onDispose { dockItemBounds.remove(dockItem.id) }
+                        }
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = slotModifier
+                            .onGloballyPositioned { coords ->
+                                val b = coords.boundsInWindow()
+                                dockBoundsInItem = b
+                                if (dockItem != null) {
+                                    dockItemBounds[dockItem.id] = dockItem to b
+                                }
+                            }
+                            .graphicsLayer {
+                                alpha = if (isDockBeingDragged) 0.28f else 1f
+                                val hoverScale = if (isDockHoverTarget) 1.12f else 1f
+                                scaleX = hoverScale
+                                scaleY = hoverScale
+                            },
+                    ) {
+                        if (isDockHoverTarget) {
+                            Box(
+                                modifier = Modifier
+                                    .size(dockIconDp + 10.dp)
+                                    .border(
+                                        width = 2.dp,
+                                        color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.94f else 0.72f),
+                                        shape = SquircleShape.Default,
+                                    )
+                                    .background(
+                                        color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.22f else 0.12f),
+                                        shape = SquircleShape.Default,
+                                    ),
+                            )
+                        }
+                        when (dockItem) {
+                            is WorkspaceItem.App -> {
+                                val entry = state.catalogByKey[dockItem.component]
+                                val label = entry?.label ?: dockItem.component.packageName
+                                val bmp = rememberAppIcon(
+                                    iconLoader = viewModel.iconLoader,
+                                    key = dockItem.component,
+                                    iconPackPackage = state.settings.selectedIconPackPackage,
+                                    overrideSpec = effectiveIconOverrides[dockItem.component],
+                                )
+                                val dockSwipeAction = state.settings.perAppSwipeUpActions[dockItem.component.asCompactKey()]
+                                val dockAppSwipeModifier = Modifier.perAppSwipeUpGesture(
+                                    enabled = !isEditMode && !isDragging,
+                                    action = dockSwipeAction,
+                                    onTrigger = { action ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        when (action.type) {
+                                            AppSwipeActionType.NONE -> Unit
+                                            AppSwipeActionType.OPEN_APP_INFO -> viewModel.openAppInfo(dockItem.component)
+                                            AppSwipeActionType.OPEN_SPOTLIGHT -> onOpenSpotlight("")
+                                            AppSwipeActionType.LAUNCH_APP -> {
+                                                action.targetComponentKey()?.let { targetKey ->
+                                                    onLaunchApp(targetKey, null)
+                                                }
+                                            }
+                                        }
+                                    },
+                                )
+                                AppIconTile(
+                                    label = label,
+                                    iconBitmap = bmp,
+                                    iconSize = dockIconDp,
+                                    showLabel = false,
+                                    iconShape = state.settings.iconShape,
+                                    monochromeEnabled = state.settings.monochromeIcons,
+                                    isSuspendedOrPaused = entry == null || entry.isSuspended || entry.isQuietModePaused,
+                                    isLocked = entry?.isLocked == true,
+                                    isEditMode = isEditMode,
+                                    badgeCount = if (state.settings.notificationBadgesEnabled) {
+                                        badgeCounts[dockItem.component.packageName] ?: 0
+                                    } else {
+                                        0
+                                    },
+                                    profileBadge = entry?.profileBadge ?: app.aurora.launcher.core.model.ProfileBadge.PERSONAL,
+                                    useWallpaperScrimForLabel = false,
+                                    modifier = dockAppSwipeModifier,
+                                    accessibilityActions = listOf(
+                                        CustomAccessibilityAction(a11yMoveDialog) {
+                                            if (state.settings.desktopLocked) {
+                                                onShowMessage(lockedNotice)
+                                            } else {
+                                                moveDialogTarget = dockItem
+                                            }
+                                            true
+                                        },
+                                        CustomAccessibilityAction(a11yRemove) {
+                                            if (state.settings.desktopLocked) {
+                                                onShowMessage(lockedNotice)
+                                            } else {
+                                                viewModel.removeItemFromHome(dockItem.id)
+                                            }
+                                            true
+                                        },
+                                    ),
+                                    onClick = {
+                                        if (!isEditMode) {
+                                            val srcRect = android.graphics.Rect(
+                                                dockBoundsInItem.left.toInt(),
+                                                dockBoundsInItem.top.toInt(),
+                                                dockBoundsInItem.right.toInt(),
+                                                dockBoundsInItem.bottom.toInt(),
+                                            )
+                                            onLaunchApp(dockItem.component, srcRect)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        if (!isEditMode) {
+                                            qaAnchorBounds = dockBoundsInItem
+                                            viewModel.openQuickActions(dockItem)
+                                        }
+                                    },
+                                    onRemoveClick = { viewModel.removeItemFromHome(dockItem.id) },
+                                )
+                            }
+
+                            is WorkspaceItem.PinnedShortcut -> {
+                                val shortcutBmp = rememberShortcutIcon(
+                                    iconLoader = viewModel.iconLoader,
+                                    packageName = dockItem.packageName,
+                                    shortcutId = dockItem.shortcutId,
+                                    userSerial = dockItem.userSerial,
+                                    iconPackPackage = state.settings.selectedIconPackPackage,
+                                )
+                                AppIconTile(
+                                    label = dockItem.label,
+                                    iconBitmap = shortcutBmp,
+                                    iconSize = dockIconDp,
+                                    showLabel = false,
+                                    iconShape = state.settings.iconShape,
+                                    monochromeEnabled = state.settings.monochromeIcons,
+                                    isEditMode = isEditMode,
+                                    useWallpaperScrimForLabel = false,
+                                    accessibilityActions = listOf(
+                                        CustomAccessibilityAction(a11yMoveDialog) {
+                                            if (state.settings.desktopLocked) {
+                                                onShowMessage(lockedNotice)
+                                            } else {
+                                                moveDialogTarget = dockItem
+                                            }
+                                            true
+                                        },
+                                        CustomAccessibilityAction(a11yRemove) {
+                                            if (state.settings.desktopLocked) {
+                                                onShowMessage(lockedNotice)
+                                            } else {
+                                                viewModel.removeItemFromHome(dockItem.id)
+                                            }
+                                            true
+                                        },
+                                    ),
+                                    onClick = {
+                                        if (!isEditMode) {
+                                            val srcRect = android.graphics.Rect(
+                                                dockBoundsInItem.left.toInt(),
+                                                dockBoundsInItem.top.toInt(),
+                                                dockBoundsInItem.right.toInt(),
+                                                dockBoundsInItem.bottom.toInt(),
+                                            )
+                                            onLaunchShortcut(LaunchTarget.Pinned(dockItem, srcRect))
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        if (!isEditMode) {
+                                            qaAnchorBounds = dockBoundsInItem
+                                            viewModel.openQuickActions(dockItem)
+                                        }
+                                    },
+                                    onRemoveClick = { viewModel.removeItemFromHome(dockItem.id) },
+                                )
+                            }
+
+                            is WorkspaceItem.Folder -> {
+                                folderTileSlot(
+                                    dockItem,
+                                    dockIconDp,
+                                    false,
+                                    isEditMode,
+                                    false,
+                                    listOf(
+                                        CustomAccessibilityAction(a11yMoveDialog) {
+                                            if (state.settings.desktopLocked) {
+                                                onShowMessage(lockedNotice)
+                                            } else {
+                                                moveDialogTarget = dockItem
+                                            }
+                                            true
+                                        },
+                                    ),
+                                    { if (!isEditMode) onOpenFolder(dockItem.id) },
+                                    {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        tryEnterEditMode()
+                                    },
+                                    {
+                                        if (state.settings.desktopLocked) {
+                                            onShowMessage(lockedNotice)
+                                        } else {
+                                            viewModel.removeItemFromHome(dockItem.id)
+                                        }
+                                    },
+                                )
+                            }
+
+                            else -> {
+                                Spacer(modifier = Modifier.size(dockIconDp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (dockMetrics.placement == DockPlacement.END) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(safeAreaInsets)
+                        .padding(
+                            start = AuroraSpacing.md,
+                            end = dockMetrics.workspaceReserveEndDp.dp,
+                            bottom = 4.dp,
+                        ),
+                ) {
+                    PageIndicatorRow(
+                        workspacePageCount = workspacePages.size,
+                        hasAppLibrary = showAppLibrary,
+                        currentPage = pagerState.currentPage,
+                        isEditMode = isEditMode,
+                        onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+                        onOpenPageManager = { showPageManagement = true },
+                    )
+                }
 
                 // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10.
                 GlassSurface(
                     tier = glassTier,
                     cornerRadius = AuroraRadii.dock,
+                    blurRadiusDp = dockBlurRadiusDp,
+                    backdropContent = dockBackdropContent,
                     modifier = Modifier
-                        .then(
-                            if (isTabletViewport) Modifier.widthIn(max = 520.dp) else Modifier.fillMaxWidth(),
+                        .align(Alignment.CenterEnd)
+                        .windowInsetsPadding(safeAreaInsets)
+                        .padding(
+                            end = AuroraSpacing.sm,
+                            top = AuroraSpacing.xs,
+                            bottom = AuroraSpacing.xs,
                         )
+                        .fillMaxHeight()
                         .onGloballyPositioned { coords ->
-                            dockBoundsInWindow = coords.boundsInWindow()
-                        },
-                ) {
-                    val dockIconDp = state.settings.iconSizeDp.coerceIn(52, 64).dp
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = AuroraSpacing.sm, vertical = 10.dp),
-                    ) {
-                        val slots = if (isEditMode) {
-                            state.workspace.gridSpec.dockSlots
-                        } else {
-                            state.workspace.dockItems.size.coerceIn(1, state.workspace.gridSpec.dockSlots)
+                            val b = coords.boundsInWindow()
+                            dockBoundsInWindow = b
+                            dockOriginInRoot = Offset(
+                                x = b.left - homeRootOriginInWindow.x,
+                                y = b.top - homeRootOriginInWindow.y,
+                            )
                         }
+                        .then(dockSwipeUpModifier),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceEvenly,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(
+                                horizontal = dockMetrics.containerPaddingHorizontalDp.dp,
+                                vertical = dockMetrics.containerPaddingVerticalDp.dp,
+                            ),
+                    ) {
                         for (slotIdx in 0 until slots) {
-                            val dockItem = state.workspace.dockItems.getOrNull(slotIdx)
-                            key(dockItem?.id?.value ?: -(slotIdx + 1L)) {
-                                var dockCenterInWindow by remember { mutableStateOf(Offset.Zero) }
-                                val gridCols = state.workspace.gridSpec.columns
-                                val gridRows = state.workspace.gridSpec.rows
-                                val dockDragModifier = if (isEditMode && dockItem != null) {
-                                    Modifier.pointerInput(dockItem.id) {
-                                        detectDragGestures(
-                                            onDragStart = { startOffset ->
-                                                if (state.settings.desktopLocked) {
-                                                    onShowMessage(lockedNotice)
-                                                } else {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    draggedWindowPos = dockCenterInWindow + startOffset
-                                                    viewModel.beginDrag(dockItem, pageIndex = -1)
-                                                }
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                draggedWindowPos += dragAmount
-                                                val gRect = gridBoundsInWindow
+                            renderDockSlot(slotIdx, Modifier.weight(1f))
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(safeAreaInsets)
+                        .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
+                        .then(dockSwipeUpModifier),
+                ) {
+                    PageIndicatorRow(
+                        workspacePageCount = workspacePages.size,
+                        hasAppLibrary = showAppLibrary,
+                        currentPage = pagerState.currentPage,
+                        isEditMode = isEditMode,
+                        onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+                        onOpenPageManager = { showPageManagement = true },
+                    )
 
-                                                // Screen-edge dwell switches workspace page or creates a new page
-                                                if (draggedWindowPos.x <= edgeThresholdPx && pagerState.currentPage > 0) {
-                                                    if (edgeScrollJob?.isActive != true) {
-                                                        edgeScrollJob = scope.launch {
-                                                            delay(400L)
-                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            pagerState.animateScrollToPage(pagerState.currentPage - 1)
-                                                        }
-                                                    }
-                                                } else if (draggedWindowPos.x >= screenWidthPx - edgeThresholdPx) {
-                                                    if (pagerState.currentPage < workspacePages.lastIndex) {
-                                                        if (edgeScrollJob?.isActive != true) {
-                                                            edgeScrollJob = scope.launch {
-                                                                delay(400L)
-                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                pagerState.animateScrollToPage(pagerState.currentPage + 1)
-                                                            }
-                                                        }
-                                                    } else if (pagerState.currentPage == workspacePages.lastIndex) {
-                                                        if (edgeScrollJob?.isActive != true) {
-                                                            edgeScrollJob = scope.launch {
-                                                                delay(550L)
-                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                viewModel.addNewPage { newIdx ->
-                                                                    scope.launch { pagerState.animateScrollToPage(newIdx) }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                } else {
-                                                    edgeScrollJob?.cancel()
-                                                }
-
-                                                if (gRect != null) {
-                                                    val relX = (draggedWindowPos.x - gRect.left).coerceIn(0f, gRect.width - 1f)
-                                                    val relY = (draggedWindowPos.y - gRect.top).coerceIn(0f, gRect.height - 1f)
-                                                    val cellPxW = (gRect.width / gridCols).coerceAtLeast(1f)
-                                                    val cellPxH = (gRect.height / gridRows).coerceAtLeast(1f)
-                                                    val tx = (relX / cellPxW).toInt().coerceIn(0, gridCols - 1)
-                                                    val ty = (relY / cellPxH).toInt().coerceIn(0, gridRows - 1)
-                                                    val curPage = workspacePages.getOrNull(pagerState.currentPage)
-                                                    val occ = curPage?.items?.firstOrNull { other ->
-                                                        if (other.id == dockItem.id) return@firstOrNull false
-                                                        val bounds = GridOccupancyEngine.itemDesktopBounds(other) ?: return@firstOrNull false
-                                                        val (sx, sy) = GridOccupancyEngine.itemSpan(other)
-                                                        tx in bounds.first until (bounds.first + sx) && ty in bounds.second until (bounds.second + sy)
-                                                    }?.id
-                                                    val centerDistX = kotlin.math.abs((relX % cellPxW) - cellPxW / 2f) / cellPxW
-                                                    val centerDistY = kotlin.math.abs((relY % cellPxH) - cellPxH / 2f) / cellPxH
-                                                    hoveredItemId = if (occ != null && centerDistX < 0.32f && centerDistY < 0.32f) occ else null
-                                                } else {
-                                                    hoveredItemId = null
-                                                }
-                                            },
-                                            onDragCancel = {
-                                                edgeScrollJob?.cancel()
-                                                hoveredItemId = null
-                                                viewModel.cancelDrag()
-                                            },
-                                            onDragEnd = {
-                                                edgeScrollJob?.cancel()
-                                                val dRect = dockBoundsInWindow
-                                                val gRect = gridBoundsInWindow
-                                                val hoverId = hoveredItemId
-                                                hoveredItemId = null
-                                                val target: DropTarget? = when {
-                                                    hoverId != null -> DropTarget.HoverItem(hoverId)
-                                                    dRect != null && dRect.contains(draggedWindowPos) -> {
-                                                        val slotsCount = state.workspace.gridSpec.dockSlots
-                                                        val slotW = (dRect.width / slotsCount).coerceAtLeast(1f)
-                                                        val rank = ((draggedWindowPos.x - dRect.left) / slotW).toInt()
-                                                            .coerceIn(0, slotsCount - 1)
-                                                        DropTarget.DockSlot(rank)
-                                                    }
-                                                    gRect != null -> {
-                                                        val curPage = workspacePages.getOrNull(pagerState.currentPage)
-                                                        if (curPage != null) {
-                                                            val clampedX = (draggedWindowPos.x - gRect.left).coerceIn(0f, gRect.width - 1f)
-                                                            val clampedY = (draggedWindowPos.y - gRect.top).coerceIn(0f, gRect.height - 1f)
-                                                            val cellW = (gRect.width / gridCols).coerceAtLeast(1f)
-                                                            val cellH = (gRect.height / gridRows).coerceAtLeast(1f)
-                                                            val tx = (clampedX / cellW).toInt().coerceIn(0, gridCols - 1)
-                                                            val ty = (clampedY / cellH).toInt().coerceIn(0, gridRows - 1)
-                                                            DropTarget.DesktopCell(curPage.id, tx, ty)
-                                                        } else {
-                                                            null
-                                                        }
-                                                    }
-                                                    else -> null
-                                                }
-
-                                                if (target != null) {
-                                                    val effectiveFolderTitle = if (target is DropTarget.HoverItem) {
-                                                        resolveSmartFolderTitle(
-                                                            draggedId = dockItem.id,
-                                                            hoverTargetId = target.targetItemId,
-                                                            workspace = state.workspace,
-                                                            catalogByKey = state.catalogByKey,
-                                                            fallbackTitle = defaultFolderTitle,
-                                                            context = context,
-                                                        )
-                                                    } else {
-                                                        defaultFolderTitle
-                                                    }
-                                                    viewModel.completeDrop(
-                                                        draggedItemId = dockItem.id,
-                                                        target = target,
-                                                        defaultFolderTitle = effectiveFolderTitle,
-                                                        onRejected = {
-                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        },
-                                                    )
-                                                } else {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    viewModel.cancelDrag()
-                                                }
-                                            },
-                                        )
-                                    }
-                                } else {
-                                    Modifier
-                                }
-                                val isDockBeingDragged = activeDrag?.draggedItemId == dockItem?.id
-                                var dockBoundsInItem by remember { mutableStateOf(Rect.Zero) }
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .onGloballyPositioned { coords ->
-                                            val b = coords.boundsInWindow()
-                                            dockBoundsInItem = b
-                                            dockCenterInWindow = Offset(b.left, b.top)
-                                        }
-                                        .graphicsLayer {
-                                            alpha = if (isDockBeingDragged) 0.28f else 1f
-                                        }
-                                        .then(dockDragModifier),
-                                ) {
-                                when (dockItem) {
-                                    is WorkspaceItem.App -> {
-                                        val entry = state.catalogByKey[dockItem.component]
-                                        val label = entry?.label ?: dockItem.component.packageName
-                                        val bmp = rememberAppIcon(
-                                            viewModel.iconLoader,
-                                            dockItem.component,
-                                            state.settings.selectedIconPackPackage,
-                                        )
-                                        AppIconTile(
-                                            label = label,
-                                            iconBitmap = bmp,
-                                            iconSize = dockIconDp,
-                                            showLabel = false,
-                                            iconShape = state.settings.iconShape,
-                                            monochromeEnabled = state.settings.monochromeIcons,
-                                            isSuspendedOrPaused = entry == null || entry.isSuspended || entry.isQuietModePaused,
-                                            isLocked = entry?.isLocked == true,
-                                            isEditMode = isEditMode,
-                                            badgeCount = if (state.settings.notificationBadgesEnabled) {
-                                                badgeCounts[dockItem.component.packageName] ?: 0
-                                            } else {
-                                                0
-                                            },
-                                            profileBadge = entry?.profileBadge ?: app.aurora.launcher.core.model.ProfileBadge.PERSONAL,
-                                            useWallpaperScrimForLabel = false,
-                                            accessibilityActions = listOf(
-                                                CustomAccessibilityAction(a11yMoveDialog) {
-                                                    moveDialogTarget = dockItem
-                                                    true
-                                                },
-                                                CustomAccessibilityAction(a11yRemove) {
-                                                    viewModel.removeItemFromHome(dockItem.id)
-                                                    true
-                                                },
-                                            ),
-                                            onClick = {
-                                                if (!isEditMode) {
-                                                    val srcRect = android.graphics.Rect(
-                                                        dockBoundsInItem.left.toInt(),
-                                                        dockBoundsInItem.top.toInt(),
-                                                        dockBoundsInItem.right.toInt(),
-                                                        dockBoundsInItem.bottom.toInt(),
-                                                    )
-                                                    onLaunchApp(dockItem.component, srcRect)
-                                                }
-                                            },
-                                            onLongClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                if (!isEditMode) {
-                                                    qaAnchorBounds = dockBoundsInItem
-                                                    viewModel.openQuickActions(dockItem)
-                                                }
-                                            },
-                                            onRemoveClick = { viewModel.removeItemFromHome(dockItem.id) },
-                                        )
-                                    }
-
-                                    is WorkspaceItem.Folder -> {
-                                        folderTileSlot(
-                                            dockItem,
-                                            dockIconDp,
-                                            false,
-                                            isEditMode,
-                                            false,
-                                            listOf(
-                                                CustomAccessibilityAction(a11yMoveDialog) {
-                                                    if (state.settings.desktopLocked) {
-                                                        onShowMessage(lockedNotice)
-                                                    } else {
-                                                        moveDialogTarget = dockItem
-                                                    }
-                                                    true
-                                                },
-                                            ),
-                                            { if (!isEditMode) onOpenFolder(dockItem.id) },
-                                            {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                tryEnterEditMode()
-                                            },
-                                            {
-                                                if (state.settings.desktopLocked) {
-                                                    onShowMessage(lockedNotice)
-                                                } else {
-                                                    viewModel.removeItemFromHome(dockItem.id)
-                                                }
-                                            },
-                                        )
-                                    }
-
-                                    else -> {
-                                        Spacer(modifier = Modifier.size(dockIconDp))
-                                    }
-                                }
-                            }
+                    // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10.
+                    GlassSurface(
+                        tier = glassTier,
+                        cornerRadius = AuroraRadii.dock,
+                        blurRadiusDp = dockBlurRadiusDp,
+                        backdropContent = dockBackdropContent,
+                        modifier = Modifier
+                            .then(
+                                if (isTabletViewport) Modifier.widthIn(max = 520.dp) else Modifier.fillMaxWidth(),
+                            )
+                            .onGloballyPositioned { coords ->
+                                val b = coords.boundsInWindow()
+                                dockBoundsInWindow = b
+                                dockOriginInRoot = Offset(
+                                    x = b.left - homeRootOriginInWindow.x,
+                                    y = b.top - homeRootOriginInWindow.y,
+                                )
+                            },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    horizontal = dockMetrics.containerPaddingHorizontalDp.dp,
+                                    vertical = dockMetrics.containerPaddingVerticalDp.dp,
+                                ),
+                        ) {
+                            for (slotIdx in 0 until slots) {
+                                renderDockSlot(slotIdx, Modifier.weight(1f))
                             }
                         }
                     }
@@ -1433,21 +1941,26 @@ fun HomeScreen(
 
         // Floating ghost preview while dragging an item
         if (activeDrag != null) {
-            val ghostSizePx = with(density) { 64.dp.toPx() }
+            val ghostSizePx = with(density) { (dockIconDp + 4.dp).toPx() }
             val draggedItem = remember(activeDrag.draggedItemId, state.workspace) {
                 state.workspace.pages.flatMap { it.items }.firstOrNull { it.id == activeDrag.draggedItemId }
                     ?: state.workspace.dockItems.firstOrNull { it.id == activeDrag.draggedItemId }
             }
             val draggedAppEntry = activeDrag.sourceComponent?.let { state.catalogByKey[it] }
             val ghostBmp = activeDrag.sourceComponent?.let {
-                rememberAppIcon(viewModel.iconLoader, it, state.settings.selectedIconPackPackage)
+                rememberAppIcon(
+                    iconLoader = viewModel.iconLoader,
+                    key = it,
+                    iconPackPackage = state.settings.selectedIconPackPackage,
+                    overrideSpec = effectiveIconOverrides[it],
+                )
             }
             Box(
                 modifier = Modifier
                     .offset {
                         IntOffset(
-                            (draggedWindowPos.x - ghostSizePx / 2f).roundToInt(),
-                            (draggedWindowPos.y - ghostSizePx / 2f).roundToInt(),
+                            (draggedWindowPos.x - homeRootOriginInWindow.x - ghostSizePx / 2f).roundToInt(),
+                            (draggedWindowPos.y - homeRootOriginInWindow.y - ghostSizePx / 2f).roundToInt(),
                         )
                     }
                     .graphicsLayer {
@@ -1460,7 +1973,7 @@ fun HomeScreen(
                     is WorkspaceItem.Folder -> {
                         folderTileSlot(
                             draggedItem,
-                            60.dp,
+                            dockIconDp,
                             false,
                             false,
                             false,
@@ -1470,11 +1983,60 @@ fun HomeScreen(
                             null,
                         )
                     }
+                    is WorkspaceItem.PinnedShortcut -> {
+                        val scBmp = rememberShortcutIcon(
+                            iconLoader = viewModel.iconLoader,
+                            packageName = draggedItem.packageName,
+                            shortcutId = draggedItem.shortcutId,
+                            userSerial = draggedItem.userSerial,
+                            iconPackPackage = state.settings.selectedIconPackPackage,
+                        )
+                        AppIconTile(
+                            label = draggedItem.label,
+                            iconBitmap = scBmp,
+                            iconSize = dockIconDp,
+                            showLabel = false,
+                            iconShape = state.settings.iconShape,
+                            onClick = {},
+                        )
+                    }
+                    is WorkspaceItem.Widget, is WorkspaceItem.WidgetStack -> {
+                        val ghostLabel = when (draggedItem) {
+                            is WorkspaceItem.Widget -> draggedItem.label
+                            is WorkspaceItem.WidgetStack -> draggedItem.widgets.getOrNull(draggedItem.activeIndex)?.label
+                                ?: draggedItem.widgets.firstOrNull()?.label
+                                ?: stringResource(R.string.edit_bar_widgets)
+                            else -> ""
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(AuroraRadii.card))
+                                .background(palette.surface.copy(alpha = 0.92f))
+                                .border(1.5.dp, palette.accent, RoundedCornerShape(AuroraRadii.card))
+                                .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Widgets,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = ghostLabel,
+                                style = AuroraTypography.labelMedium,
+                                color = palette.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     else -> {
                         AppIconTile(
                             label = draggedAppEntry?.label.orEmpty(),
                             iconBitmap = ghostBmp,
-                            iconSize = 60.dp,
+                            iconSize = dockIconDp,
                             showLabel = false,
                             iconShape = state.settings.iconShape,
                             onClick = {},
@@ -1507,6 +2069,7 @@ fun HomeScreen(
                     .systemGestureExclusion(),
             )
         }
+        }
     }
 
     // Long-press Quick Actions Menu (UC-06, UC-16) - Spatially Anchored Floating Menu
@@ -1515,16 +2078,36 @@ fun HomeScreen(
         val label = qaTarget.appEntry?.label
             ?: (qaTarget.item as? WorkspaceItem.PinnedShortcut)?.label
             ?: stringResource(R.string.aurora_app_name)
-        val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
+        val effectiveWindowHeightPx = if (rootWindowHeightPx > 0f) {
+            rootWindowHeightPx
+        } else {
+            with(density) { configuration.screenHeightDp.dp.toPx() }
+        }
         val anchor = qaAnchorBounds
+        val qaFocusRequester = remember { FocusRequester() }
 
         Popup(
             onDismissRequest = viewModel::dismissQuickActions,
             properties = PopupProperties(focusable = true),
         ) {
+            LaunchedEffect(qaTarget.item.id) {
+                runCatching { qaFocusRequester.requestFocus() }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .focusRequester(qaFocusRequester)
+                    .focusable()
+                    .onPreviewKeyEvent { ev ->
+                        if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                            if (ev.type == KeyEventType.KeyDown) {
+                                viewModel.dismissQuickActions()
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1533,16 +2116,23 @@ fun HomeScreen(
             ) {
                 val cardWidthDp = 270.dp
                 val cardWidthPx = with(density) { cardWidthDp.toPx() }
+                val marginPx = with(density) { 16.dp.toPx() }
+                val maxClampedX = (screenWidthPx - cardWidthPx - marginPx).coerceAtLeast(marginPx)
                 val clampedX = if (anchor != null) {
-                    (anchor.center.x - cardWidthPx / 2f).coerceIn(
-                        with(density) { 16.dp.toPx() },
-                        screenWidthPx - cardWidthPx - with(density) { 16.dp.toPx() },
-                    )
+                    (anchor.center.x - cardWidthPx / 2f).coerceIn(marginPx, maxClampedX)
                 } else {
                     (screenWidthPx - cardWidthPx) / 2f
                 }
 
-                val isLowerHalf = anchor != null && anchor.center.y > screenHeightPx * 0.52f
+                val isLowerHalf = anchor != null && anchor.center.y > effectiveWindowHeightPx * 0.52f
+                val maxPopupHeightDp = with(density) {
+                    val availablePx = when {
+                        anchor == null -> effectiveWindowHeightPx - marginPx * 4f
+                        isLowerHalf -> anchor.top - marginPx * 2f
+                        else -> effectiveWindowHeightPx - anchor.bottom - marginPx * 2f
+                    }.coerceIn(150.dp.toPx(), 380.dp.toPx())
+                    availablePx.toDp()
+                }
 
                 Box(
                     modifier = Modifier
@@ -1553,20 +2143,24 @@ fun HomeScreen(
                                 Modifier
                                     .align(Alignment.BottomStart)
                                     .offset {
-                                        val bottomDist = (screenHeightPx - anchor.top + with(density) { 8.dp.toPx() }).roundToInt()
+                                        val bottomDist = (effectiveWindowHeightPx - anchor.top + with(density) { 8.dp.toPx() })
+                                            .coerceAtLeast(marginPx)
+                                            .roundToInt()
                                         IntOffset(clampedX.roundToInt(), -bottomDist)
                                     }
                             } else {
                                 Modifier
                                     .align(Alignment.TopStart)
                                     .offset {
-                                        val topDist = (anchor.bottom + with(density) { 8.dp.toPx() }).roundToInt()
+                                        val topDist = (anchor.bottom + with(density) { 8.dp.toPx() })
+                                            .coerceAtLeast(marginPx)
+                                            .roundToInt()
                                         IntOffset(clampedX.roundToInt(), topDist)
                                     }
                             }
                         )
                         .width(cardWidthDp)
-                        .heightIn(max = 380.dp)
+                        .heightIn(max = maxPopupHeightDp)
                         .clip(RoundedCornerShape(AuroraRadii.card))
                         .background(palette.surface)
                         .border(1.dp, palette.outline.copy(alpha = 0.35f), RoundedCornerShape(AuroraRadii.card))
@@ -1598,6 +2192,7 @@ fun HomeScreen(
                                     .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
                                     .clip(RoundedCornerShape(AuroraRadii.input))
                                     .background(palette.surfaceVariant)
+                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
                                     .clickable {
                                         viewModel.dismissQuickActions()
                                         val srcRect = qaAnchorBounds?.let { b ->
@@ -1640,6 +2235,9 @@ fun HomeScreen(
                                             }
                                         }
                                     },
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                        .auroraFocusRing(CircleShape),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.PushPin,
@@ -1675,6 +2273,32 @@ fun HomeScreen(
                         if (qaTarget.item is WorkspaceItem.App) {
                             val comp = qaTarget.item.component
                             val locked = qaTarget.appEntry?.isLocked == true
+                            val activeGesture = state.settings.perAppSwipeUpActions[comp.asCompactKey()]
+                            val activeGestureSummary = resolvePerAppSwipeSummary(
+                                action = activeGesture,
+                                catalogByKey = state.catalogByKey,
+                            )
+                            QuickMenuActionRow(stringResource(R.string.quick_action_share_app)) {
+                                val shareMsg = resources.getString(
+                                    R.string.share_app_message,
+                                    label,
+                                    comp.packageName,
+                                )
+                                viewModel.shareApp(comp, label, shareMsg)
+                            }
+                            QuickMenuActionRow(stringResource(R.string.quick_action_change_icon)) {
+                                viewModel.dismissQuickActions()
+                                iconOverrideTarget = comp to label
+                            }
+                            QuickMenuActionRow(
+                                label = stringResource(R.string.quick_action_swipe_gesture),
+                                subtitle = activeGestureSummary?.let {
+                                    stringResource(R.string.app_gesture_active_badge, it)
+                                },
+                            ) {
+                                viewModel.dismissQuickActions()
+                                swipeGestureTarget = comp to label
+                            }
                             QuickMenuActionRow(
                                 if (locked) {
                                     stringResource(R.string.quick_action_unlock_app)
@@ -1683,7 +2307,19 @@ fun HomeScreen(
                                 },
                             ) {
                                 viewModel.dismissQuickActions()
-                                viewModel.toggleLockApp(comp, locked)
+                                if (locked) {
+                                    scope.launch {
+                                        val verified = onAuthenticateBiometric(
+                                            biometricSettingsTitle,
+                                            biometricSettingsSubtitle,
+                                        )
+                                        if (verified) {
+                                            viewModel.toggleLockApp(comp, true)
+                                        }
+                                    }
+                                } else {
+                                    viewModel.toggleLockApp(comp, false)
+                                }
                             }
                             QuickMenuActionRow(stringResource(R.string.quick_action_hide_app)) {
                                 viewModel.dismissQuickActions()
@@ -1751,30 +2387,79 @@ fun HomeScreen(
             is WorkspaceItem.Widget -> movingItem.label
             is WorkspaceItem.WidgetStack -> defaultFolderTitle
         }
+        val initialMovePageIdx = pagerState.currentPage.coerceIn(0, (workspacePages.size - 1).coerceAtLeast(0))
+        var selectedMovePageIdx by remember(movingItem.id, initialMovePageIdx) { mutableIntStateOf(initialMovePageIdx) }
+        val selectedMovePage = workspacePages.getOrNull(selectedMovePageIdx) ?: workspacePages.firstOrNull()
+
         AlertDialog(
             onDismissRequest = { moveDialogTarget = null },
             title = { Text(stringResource(R.string.a11y_move_dialog_title, titleName)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
-                    val curPage = workspacePages.getOrNull(pagerState.currentPage) ?: workspacePages.first()
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
-                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
-                    ) {
-                        for (r in 0 until state.workspace.gridSpec.rows) {
-                            for (c in 0 until state.workspace.gridSpec.columns) {
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.moveItemToExplicitDestination(
-                                            movingItem.id,
-                                            DropTarget.DesktopCell(curPage.id, c, r),
-                                            defaultFolderTitle,
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    if (workspacePages.size > 1) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                        ) {
+                            workspacePages.forEachIndexed { idx, _ ->
+                                val isSel = idx == selectedMovePageIdx
+                                val chipShape = RoundedCornerShape(AuroraRadii.input)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 64.dp, minHeight = 44.dp)
+                                        .clip(chipShape)
+                                        .background(if (isSel) palette.accent else palette.surfaceVariant)
+                                        .auroraFocusRing(chipShape)
+                                        .selectable(
+                                            selected = isSel,
+                                            role = Role.Tab,
+                                            onClick = { selectedMovePageIdx = idx },
                                         )
-                                        moveDialogTarget = null
-                                    },
-                                    modifier = Modifier.defaultMinSize(minWidth = 56.dp, minHeight = 40.dp),
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
-                                    Text("${c + 1},${r + 1}", style = AuroraTypography.labelSmall)
+                                    Text(
+                                        text = stringResource(R.string.a11y_page_label, idx + 1),
+                                        style = AuroraTypography.labelMedium,
+                                        color = if (isSel) palette.onAccent else palette.onSurface,
+                                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (selectedMovePage != null) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        ) {
+                            for (r in 0 until state.workspace.gridSpec.rows) {
+                                for (c in 0 until state.workspace.gridSpec.columns) {
+                                    val cellCd = stringResource(R.string.a11y_move_cell_cd, c + 1, r + 1)
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.moveItemToExplicitDestination(
+                                                movingItem.id,
+                                                DropTarget.DesktopCell(selectedMovePage.id, c, r),
+                                                defaultFolderTitle,
+                                            )
+                                            moveDialogTarget = null
+                                        },
+                                        shape = RoundedCornerShape(AuroraRadii.input),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 56.dp, minHeight = 44.dp)
+                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
+                                            .semantics { contentDescription = cellCd },
+                                    ) {
+                                        Text("${c + 1},${r + 1}", style = AuroraTypography.labelSmall)
+                                    }
                                 }
                             }
                         }
@@ -1794,7 +2479,11 @@ fun HomeScreen(
                                 containerColor = palette.accent,
                                 contentColor = palette.onAccent,
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(AuroraRadii.input),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
                             Text(stringResource(R.string.a11y_move_to_dock))
                         }
@@ -1809,6 +2498,69 @@ fun HomeScreen(
         )
     }
 
+    // Per-app Icon Override dialog
+    val iconTarget = iconOverrideTarget
+    if (iconTarget != null) {
+        val (targetKey, targetLabel) = iconTarget
+        IconOverridePickerDialog(
+            appLabel = targetLabel,
+            activeIconPackPackage = state.settings.selectedIconPackPackage,
+            hasOverride = effectiveIconOverrides.containsKey(targetKey),
+            onDismiss = { iconOverrideTarget = null },
+            onPickPhoto = {
+                iconPhotoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            },
+            onLoadPackDrawables = { packPackage ->
+                viewModel.iconPackGateway.listDrawablesInPack(packPackage)
+            },
+            onLoadPackDrawablePreview = { packPackage, drawableName ->
+                viewModel.iconLoader.loadPackDrawablePreview(packPackage, drawableName)
+            },
+            onSelectPackDrawable = { packPackage, drawableName ->
+                viewModel.setIconOverride(
+                    IconOverrideSpec(
+                        component = targetKey,
+                        iconPackPackage = packPackage,
+                        drawableName = drawableName,
+                    ),
+                )
+                onShowMessage(iconUpdatedNotice)
+                iconOverrideTarget = null
+            },
+            onResetDefault = {
+                viewModel.clearIconOverride(targetKey)
+                onShowMessage(iconResetNotice)
+                iconOverrideTarget = null
+            },
+        )
+    }
+
+    // Per-app Swipe-Up Gesture dialog
+    val gestureTarget = swipeGestureTarget
+    if (gestureTarget != null) {
+        val (targetKey, targetLabel) = gestureTarget
+        val existingAction = state.settings.perAppSwipeUpActions[targetKey.asCompactKey()]
+        val selectableApps = remember(state.catalogByKey) {
+            state.catalogByKey.values
+                .filter { !it.isHidden }
+                .sortedBy { it.sortKey }
+        }
+        PerAppSwipeGestureDialog(
+            appLabel = targetLabel,
+            currentAction = existingAction,
+            availableApps = selectableApps,
+            onDismiss = { swipeGestureTarget = null },
+            onSelectAction = { chosen ->
+                viewModel.setPerAppSwipeAction(targetKey, chosen)
+                onShowMessage(gestureSavedNotice)
+                swipeGestureTarget = null
+            },
+        )
+    }
+
+    val currentVisiblePageId = workspacePages.getOrNull(pagerState.currentPage)?.id
     AnimatedVisibility(
         visible = showPageManagement,
         enter = fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.86f, animationSpec = tween(240, easing = FastOutSlowInEasing)),
@@ -1817,11 +2569,21 @@ fun HomeScreen(
         PageManagementOverlay(
             pages = state.workspace.pages,
             hiddenPageIds = state.settings.hiddenPageIds,
-            currentPageIndex = pagerState.currentPage,
+            currentPageId = currentVisiblePageId,
+            gridSpec = state.workspace.gridSpec,
             onToggleVisibility = viewModel::togglePageVisibility,
-            onAddPage = { viewModel.addNewPage() },
+            onAddPage = {
+                viewModel.addNewPage(
+                    onCreatedPageId = { createdId -> pendingScrollPageId = createdId },
+                    onLimitReached = { onShowMessage(pageMaxLimitNotice) },
+                )
+            },
             onDeletePage = { pageId ->
-                viewModel.deletePage(pageId)
+                viewModel.deletePage(pageId) { ok ->
+                    if (!ok) {
+                        onShowMessage(pageDeleteFullNotice)
+                    }
+                }
             },
             onDismiss = { showPageManagement = false },
         )
@@ -1831,6 +2593,7 @@ fun HomeScreen(
 @Composable
 private fun PreviewModeBanner(
     onSetDefault: () -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val palette = AuroraTheme.palette
@@ -1842,7 +2605,10 @@ private fun PreviewModeBanner(
             .clip(RoundedCornerShape(AuroraRadii.card))
             .background(palette.surface.copy(alpha = 0.94f))
             .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(AuroraRadii.card))
-            .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
+            .padding(
+                horizontal = AuroraSpacing.md,
+                vertical = if (compact) AuroraSpacing.xs else AuroraSpacing.sm,
+            ),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1850,12 +2616,16 @@ private fun PreviewModeBanner(
                 style = AuroraTypography.bodyMedium,
                 color = palette.onSurface,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = if (compact) 1 else 2,
+                overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = stringResource(R.string.preview_banner_body),
-                style = AuroraTypography.labelMedium,
-                color = palette.onSurfaceSecondary,
-            )
+            if (!compact) {
+                Text(
+                    text = stringResource(R.string.preview_banner_body),
+                    style = AuroraTypography.labelMedium,
+                    color = palette.onSurfaceSecondary,
+                )
+            }
         }
         Spacer(modifier = Modifier.width(AuroraSpacing.sm))
         Button(
@@ -1865,9 +2635,16 @@ private fun PreviewModeBanner(
                 contentColor = palette.onAccent,
             ),
             shape = RoundedCornerShape(AuroraRadii.input),
-            modifier = Modifier.defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+            contentPadding = if (compact) PaddingValues(horizontal = 12.dp, vertical = 4.dp) else ButtonDefaults.ContentPadding,
+            modifier = Modifier
+                .defaultMinSize(minHeight = if (compact) 44.dp else AuroraSpacing.minTouchTarget)
+                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
         ) {
-            Text(stringResource(R.string.preview_banner_action))
+            Text(
+                text = stringResource(R.string.preview_banner_action),
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }
@@ -1887,12 +2664,13 @@ private fun EditModeTopBar(
     modifier: Modifier = Modifier,
 ) {
     val palette = AuroraTheme.palette
+    val disabledIconTint = palette.onSurfaceSecondary.copy(alpha = 0.48f)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(max = 56.dp)
+            .defaultMinSize(minHeight = 56.dp)
             .clip(RoundedCornerShape(AuroraRadii.card))
             .background(palette.surface.copy(alpha = 0.95f))
             .border(1.dp, palette.outline.copy(alpha = 0.35f), RoundedCornerShape(AuroraRadii.card))
@@ -1901,10 +2679,11 @@ private fun EditModeTopBar(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .defaultMinSize(minHeight = 36.dp)
+                .defaultMinSize(minHeight = 44.dp)
                 .clip(RoundedCornerShape(AuroraRadii.input))
                 .background(palette.surfaceVariant)
-                .clickable(onClick = onAddWidget)
+                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
+                .clickable(role = Role.Button, onClick = onAddWidget)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
             Icon(
@@ -1920,80 +2699,95 @@ private fun EditModeTopBar(
                 color = palette.onSurface,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
-                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
         ) {
             IconButton(
                 onClick = onUndo,
                 enabled = canUndo,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier
+                    .size(44.dp)
+                    .auroraFocusRing(CircleShape),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.Undo,
                     contentDescription = stringResource(R.string.action_undo),
-                    tint = if (canUndo) palette.onSurface else palette.onSurface.copy(alpha = 0.25f),
-                    modifier = Modifier.size(18.dp),
+                    tint = if (canUndo) palette.onSurface else disabledIconTint,
+                    modifier = Modifier.size(20.dp),
                 )
             }
             IconButton(
                 onClick = onRedo,
                 enabled = canRedo,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier
+                    .size(44.dp)
+                    .auroraFocusRing(CircleShape),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.Redo,
                     contentDescription = stringResource(R.string.action_redo),
-                    tint = if (canRedo) palette.onSurface else palette.onSurface.copy(alpha = 0.25f),
-                    modifier = Modifier.size(18.dp),
+                    tint = if (canRedo) palette.onSurface else disabledIconTint,
+                    modifier = Modifier.size(20.dp),
                 )
             }
             IconButton(
                 onClick = onCycleWallpaper,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier
+                    .size(44.dp)
+                    .auroraFocusRing(CircleShape),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Wallpaper,
                     contentDescription = stringResource(R.string.edit_bar_wallpaper),
                     tint = palette.onSurface,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
             IconButton(
                 onClick = onTidyUp,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier
+                    .size(44.dp)
+                    .auroraFocusRing(CircleShape),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.AutoAwesome,
                     contentDescription = stringResource(R.string.edit_bar_tidy),
                     tint = palette.accent,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
             IconButton(
                 onClick = onOpenPageManager,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier
+                    .size(44.dp)
+                    .auroraFocusRing(CircleShape),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Layers,
                     contentDescription = stringResource(R.string.edit_bar_pages),
                     tint = palette.accent,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
             IconButton(
                 onClick = onOpenSettings,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier
+                    .size(44.dp)
+                    .auroraFocusRing(CircleShape),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Settings,
                     contentDescription = stringResource(R.string.edit_bar_settings),
                     tint = palette.onSurface,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -2005,8 +2799,10 @@ private fun EditModeTopBar(
                 contentColor = palette.onAccent,
             ),
             shape = RoundedCornerShape(AuroraRadii.input),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-            modifier = Modifier.height(36.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+            modifier = Modifier
+                .defaultMinSize(minHeight = 44.dp)
+                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Check,
@@ -2019,7 +2815,7 @@ private fun EditModeTopBar(
                 style = AuroraTypography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
-                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -2038,37 +2834,69 @@ private fun PageIndicatorRow(
     val total = workspacePageCount + if (hasAppLibrary) 1 else 0
     if (total <= 1 && !isEditMode) return
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
+    val editPagesCd = stringResource(R.string.edit_bar_pages)
+    val rowModifier = if (isEditMode) {
+        Modifier
+            .defaultMinSize(minHeight = 44.dp)
             .clip(CircleShape)
-            .background(palette.iconLabelScrim)
-            .clickable {
-                if (isEditMode) onOpenPageManager()
-            }
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .auroraFocusRing(CircleShape)
+            .semantics { contentDescription = editPagesCd }
+            .clickable(role = Role.Button, onClick = onOpenPageManager)
+    } else {
+        Modifier
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = rowModifier,
     ) {
-        for (idx in 0 until total) {
-            val isLibraryDot = hasAppLibrary && idx == workspacePageCount
-            val selected = idx == currentPage
-            val cd = if (isLibraryDot) {
-                stringResource(R.string.home_app_library_indicator_cd)
-            } else {
-                stringResource(R.string.home_page_indicator_cd, idx + 1, workspacePageCount)
-            }
-            Box(
-                modifier = Modifier
-                    .size(width = if (selected) 16.dp else 7.dp, height = 7.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (selected) palette.iconLabelText else palette.iconLabelText.copy(alpha = 0.42f),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(palette.iconLabelScrim)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+            for (idx in 0 until total) {
+                val isLibraryDot = hasAppLibrary && idx == workspacePageCount
+                val selected = idx == currentPage
+                val cd = if (isLibraryDot) {
+                    stringResource(R.string.home_app_library_indicator_cd)
+                } else {
+                    stringResource(R.string.home_page_indicator_cd, idx + 1, workspacePageCount)
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 24.dp, minHeight = 44.dp)
+                        .clip(CircleShape)
+                        .then(
+                            if (isEditMode) {
+                                Modifier
+                            } else {
+                                Modifier
+                                    .auroraFocusRing(CircleShape)
+                                    .semantics { contentDescription = cd }
+                                    .clickable(role = Role.Tab) { onSelectPage(idx) }
+                            },
+                        )
+                        .padding(horizontal = 4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = if (selected) 16.dp else 7.dp, height = 7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (selected) {
+                                    palette.iconLabelText
+                                } else {
+                                    palette.iconLabelText.copy(alpha = 0.62f)
+                                },
+                            ),
                     )
-                    .semantics { contentDescription = cd }
-                    .clickable {
-                        if (isEditMode) onOpenPageManager() else onSelectPage(idx)
-                    },
-            )
+                }
+            }
         }
     }
 }
@@ -2076,25 +2904,353 @@ private fun PageIndicatorRow(
 @Composable
 private fun QuickMenuActionRow(
     label: String,
+    subtitle: String? = null,
     isDestructive: Boolean = false,
     onClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
-    Box(
-        contentAlignment = Alignment.CenterStart,
+    Column(
+        verticalArrangement = Arrangement.Center,
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
             .clip(RoundedCornerShape(AuroraRadii.input))
-            .clickable(onClick = onClick)
-            .padding(horizontal = AuroraSpacing.sm),
+            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = AuroraSpacing.sm, vertical = 6.dp),
     ) {
         Text(
             text = label,
             style = AuroraTypography.bodyLarge,
             color = if (isDestructive) palette.error else palette.onSurface,
         )
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                style = AuroraTypography.labelSmall,
+                color = palette.accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
+}
+
+private fun canMergeHoverTarget(
+    dragged: WorkspaceItem,
+    target: WorkspaceItem,
+): Boolean {
+    if (dragged.id == target.id) return false
+    return when {
+        dragged is WorkspaceItem.App && (target is WorkspaceItem.App || target is WorkspaceItem.Folder) -> true
+        dragged is WorkspaceItem.Widget && target is WorkspaceItem.Widget ->
+            dragged.spanX == target.spanX && dragged.spanY == target.spanY
+        dragged is WorkspaceItem.Widget && target is WorkspaceItem.WidgetStack ->
+            dragged.spanX == target.spanX && dragged.spanY == target.spanY
+        else -> false
+    }
+}
+
+private fun Modifier.perAppSwipeUpGesture(
+    enabled: Boolean,
+    action: PerAppSwipeAction?,
+    onTrigger: (PerAppSwipeAction) -> Unit,
+): Modifier {
+    if (!enabled || action == null || action.type == AppSwipeActionType.NONE) {
+        return this
+    }
+    return this.pointerInput(enabled, action) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var totalDx = 0f
+            var totalDy = 0f
+            var lockedUp = false
+            var fired = false
+            val touchSlop = viewConfiguration.touchSlop
+            val triggerPx = 28.dp.toPx()
+
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                if (!lockedUp && change.isConsumed) break
+                if (fired) {
+                    // Drain remaining drag events until release so parent swipe-up handlers do not also trigger.
+                    change.consume()
+                    continue
+                }
+
+                totalDx += change.position.x - change.previousPosition.x
+                totalDy += change.position.y - change.previousPosition.y
+                val absX = abs(totalDx)
+                val absY = abs(totalDy)
+
+                if (!lockedUp) {
+                    if (absX > touchSlop || absY > touchSlop) {
+                        if (totalDy < 0f && absY > absX * 1.4f) {
+                            lockedUp = true
+                            change.consume()
+                        } else {
+                            break
+                        }
+                    }
+                } else {
+                    change.consume()
+                    if (-totalDy >= triggerPx && absY > absX * 1.4f) {
+                        fired = true
+                        onTrigger(action)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun resolvePerAppSwipeSummary(
+    action: PerAppSwipeAction?,
+    catalogByKey: Map<ComponentKey, AppEntry>,
+): String? {
+    if (action == null || action.type == AppSwipeActionType.NONE) return null
+    return when (action.type) {
+        AppSwipeActionType.NONE -> null
+        AppSwipeActionType.OPEN_APP_INFO -> stringResource(R.string.app_gesture_open_app_info)
+        AppSwipeActionType.OPEN_SPOTLIGHT -> stringResource(R.string.app_gesture_open_spotlight)
+        AppSwipeActionType.LAUNCH_APP -> {
+            val targetKey = action.targetComponentKey()
+            targetKey?.let { catalogByKey[it]?.label ?: it.packageName }
+                ?: stringResource(R.string.app_gesture_launch_app)
+        }
+    }
+}
+
+@Composable
+private fun PerAppSwipeGestureDialog(
+    appLabel: String,
+    currentAction: PerAppSwipeAction?,
+    availableApps: List<AppEntry>,
+    onDismiss: () -> Unit,
+    onSelectAction: (PerAppSwipeAction?) -> Unit,
+) {
+    val palette = AuroraTheme.palette
+    val inputShape = RoundedCornerShape(AuroraRadii.input)
+    var selectedType by remember(appLabel, currentAction) {
+        mutableStateOf(currentAction?.type ?: AppSwipeActionType.NONE)
+    }
+    var appSearchQuery by remember(appLabel) { mutableStateOf("") }
+    val currentTargetKey = currentAction?.targetComponentKey()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        titleContentColor = palette.onSurface,
+        textContentColor = palette.onSurface,
+        title = {
+            Text(
+                text = stringResource(R.string.app_gesture_dialog_title, appLabel),
+                style = AuroraTypography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                val options = listOf(
+                    AppSwipeActionType.NONE to R.string.app_gesture_none,
+                    AppSwipeActionType.OPEN_APP_INFO to R.string.app_gesture_open_app_info,
+                    AppSwipeActionType.OPEN_SPOTLIGHT to R.string.app_gesture_open_spotlight,
+                    AppSwipeActionType.LAUNCH_APP to R.string.app_gesture_launch_app,
+                )
+                options.forEach { (type, labelRes) ->
+                    val isSelected = selectedType == type
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                            .clip(inputShape)
+                            .background(if (isSelected) palette.surfaceVariant else Color.Transparent)
+                            .border(
+                                width = if (isSelected) 1.dp else 0.dp,
+                                color = if (isSelected) palette.accent else Color.Transparent,
+                                shape = inputShape,
+                            )
+                            .auroraFocusRing(inputShape)
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.RadioButton,
+                                onClick = {
+                                    selectedType = type
+                                    when (type) {
+                                        AppSwipeActionType.NONE -> onSelectAction(null)
+                                        AppSwipeActionType.OPEN_APP_INFO ->
+                                            onSelectAction(PerAppSwipeAction(type = AppSwipeActionType.OPEN_APP_INFO))
+                                        AppSwipeActionType.OPEN_SPOTLIGHT ->
+                                            onSelectAction(PerAppSwipeAction(type = AppSwipeActionType.OPEN_SPOTLIGHT))
+                                        AppSwipeActionType.LAUNCH_APP -> Unit
+                                    }
+                                },
+                            )
+                            .padding(horizontal = AuroraSpacing.sm, vertical = 6.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                            contentDescription = null,
+                            tint = if (isSelected) palette.accent else palette.onSurfaceSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = stringResource(labelRes),
+                            style = AuroraTypography.bodyMedium,
+                            color = palette.onSurface,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
+
+                if (selectedType == AppSwipeActionType.LAUNCH_APP) {
+                    Text(
+                        text = stringResource(R.string.app_gesture_pick_target_app),
+                        style = AuroraTypography.labelLarge,
+                        color = palette.onSurface,
+                        modifier = Modifier.padding(top = AuroraSpacing.xs),
+                    )
+                    OutlinedTextField(
+                        value = appSearchQuery,
+                        onValueChange = { appSearchQuery = it },
+                        singleLine = true,
+                        shape = inputShape,
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.library_search_placeholder),
+                                style = AuroraTypography.bodyMedium,
+                                color = palette.onSurfaceSecondary,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = null,
+                                tint = palette.onSurfaceSecondary,
+                            )
+                        },
+                        trailingIcon = if (appSearchQuery.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = { appSearchQuery = "" },
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                        .auroraFocusRing(CircleShape),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Clear,
+                                        contentDescription = stringResource(R.string.action_clear),
+                                        tint = palette.onSurfaceSecondary,
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .auroraFocusRing(inputShape),
+                    )
+                    val trimmed = appSearchQuery.trim()
+                    val filteredApps = remember(availableApps, trimmed) {
+                        if (trimmed.isEmpty()) {
+                            availableApps
+                        } else {
+                            availableApps.filter {
+                                it.label.contains(trimmed, ignoreCase = true) ||
+                                    it.key.packageName.contains(trimmed, ignoreCase = true)
+                            }
+                        }
+                    }
+                    if (filteredApps.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.library_empty_title),
+                            style = AuroraTypography.bodySmall,
+                            color = palette.onSurfaceSecondary,
+                            modifier = Modifier.padding(vertical = AuroraSpacing.sm),
+                        )
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 200.dp),
+                        ) {
+                            items(
+                                items = filteredApps,
+                                key = { it.key.asCompactKey() },
+                            ) { app ->
+                                val isChosenTarget = currentTargetKey == app.key
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .clip(inputShape)
+                                        .background(if (isChosenTarget) palette.surfaceVariant else Color.Transparent)
+                                        .auroraFocusRing(inputShape)
+                                        .clickable(role = Role.Button) {
+                                            onSelectAction(
+                                                PerAppSwipeAction(
+                                                    type = AppSwipeActionType.LAUNCH_APP,
+                                                    targetPackage = app.key.packageName,
+                                                    targetActivity = app.key.activityClass,
+                                                    targetUserSerial = app.key.userSerial,
+                                                ),
+                                            )
+                                        }
+                                        .padding(horizontal = AuroraSpacing.sm, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = app.label,
+                                        style = AuroraTypography.bodyMedium,
+                                        color = palette.onSurface,
+                                        fontWeight = if (isChosenTarget) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (isChosenTarget) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Check,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 44.dp)
+                    .auroraFocusRing(inputShape),
+            ) {
+                Text(
+                    text = stringResource(R.string.action_cancel),
+                    color = palette.onSurface,
+                )
+            }
+        },
+    )
 }
 
 private data class Quad(val x: Int, val y: Int, val spanX: Int, val spanY: Int)
@@ -2118,165 +3274,221 @@ private fun desktopCoords(item: WorkspaceItem): Quad? = when (item) {
 
 @Composable
 private fun SmartGlanceHeader(
+    layoutMode: SmartGlanceLayoutMode = SmartGlanceLayoutMode.STACKED,
     onOpenSearch: () -> Unit,
     isEditMode: Boolean = false,
     onDelete: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val palette = AuroraTheme.palette
+    val isCompact = layoutMode == SmartGlanceLayoutMode.COMPACT_ROW
     var timeText by remember { mutableStateOf("") }
     var dateText by remember { mutableStateOf("") }
+    val searchHint = stringResource(R.string.smart_glance_search_hint)
 
-    LaunchedEffect(Unit) {
-        val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
-        val dateFormat = SimpleDateFormat("EEEE, d MMMM", Locale.getDefault())
+    LaunchedEffect(configuration) {
         while (true) {
             val now = Date()
-            timeText = timeFormat.format(now)
-            dateText = dateFormat.format(now)
+            val locale = Locale.getDefault()
+            val is24Hour = AndroidDateFormat.is24HourFormat(context)
+            val timePattern = if (is24Hour) "HH:mm" else "h:mm a"
+            val datePattern = AndroidDateFormat.getBestDateTimePattern(locale, "EEEEdMMMM")
+            timeText = SimpleDateFormat(timePattern, locale).format(now)
+            dateText = SimpleDateFormat(datePattern, locale).format(now)
             kotlinx.coroutines.delay(1000L)
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(AuroraRadii.card))
-            .background(palette.surface.copy(alpha = 0.85f))
-            .border(0.75.dp, palette.glassHairline.copy(alpha = 0.25f), RoundedCornerShape(AuroraRadii.card))
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxSize(),
+    val openAlarms: () -> Unit = {
+        if (!isEditMode) {
+            val clockIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS)
+            clockIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(clockIntent) }
+        }
+    }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(AuroraRadii.card))
+                .background(palette.surface.copy(alpha = 0.85f))
+                .border(0.75.dp, palette.glassHairline.copy(alpha = 0.25f), RoundedCornerShape(AuroraRadii.card))
+                .padding(
+                    start = if (isEditMode && isCompact) 34.dp else if (isCompact) 12.dp else 14.dp,
+                    end = if (isCompact) 12.dp else 14.dp,
+                    top = if (isCompact) 4.dp else 6.dp,
+                    bottom = if (isCompact) 4.dp else 6.dp,
+                ),
         ) {
-            Column(
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
-                        if (isEditMode) return@clickable
-                        val clockIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS)
-                        clockIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        runCatching { context.startActivity(clockIntent) }
-                    }
-                    .padding(4.dp),
-            ) {
-                Text(
-                    text = timeText.ifEmpty { "00:00" },
-                    style = AuroraTypography.titleLarge,
-                    color = palette.onSurface,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-                Text(
-                    text = dateText,
-                    style = AuroraTypography.labelSmall,
-                    color = palette.onSurfaceSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            val launchGoogleWebSearch: () -> Unit = {
-                val searchIntent = Intent(Intent.ACTION_WEB_SEARCH).apply {
-                    putExtra(SearchManager.QUERY, "")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                val launched = runCatching {
-                    context.startActivity(searchIntent)
-                    true
-                }.getOrDefault(false)
-
-                if (!launched) {
-                    val googleAppIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.googlequicksearchbox")
-                    if (googleAppIntent != null) {
-                        googleAppIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        runCatching { context.startActivity(googleAppIntent) }
-                    } else {
-                        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        runCatching { context.startActivity(browserIntent) }.onFailure { onOpenSearch() }
-                    }
-                }
-            }
-
-            val launchGoogleVoiceSearch: () -> Unit = {
-                val voiceIntent = Intent(RecognizerIntent.ACTION_WEB_SEARCH).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                runCatching { context.startActivity(voiceIntent) }.onFailure {
-                    launchGoogleWebSearch()
-                }
-            }
-
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(palette.surfaceVariant)
-                    .clickable {
-                        if (isEditMode) return@clickable
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (isCompact) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(8.dp))
+                            .auroraFocusRing(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button, onClick = openAlarms)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = timeText.ifEmpty { "00:00" },
+                            style = AuroraTypography.titleMedium,
+                            color = palette.onSurface,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        if (dateText.isNotEmpty()) {
+                            Text(
+                                text = "•",
+                                style = AuroraTypography.labelMedium,
+                                color = palette.onSurfaceSecondary,
+                                maxLines = 1,
+                            )
+                            Text(
+                                text = dateText,
+                                style = AuroraTypography.labelMedium,
+                                color = palette.onSurfaceSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .auroraFocusRing(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button, onClick = openAlarms)
+                            .padding(4.dp),
+                    ) {
+                        Text(
+                            text = timeText.ifEmpty { "00:00" },
+                            style = AuroraTypography.titleLarge,
+                            color = palette.onSurface,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            text = dateText,
+                            style = AuroraTypography.labelSmall,
+                            color = palette.onSurfaceSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                val launchGoogleWebSearch: () -> Unit = {
+                    val searchIntent = Intent(Intent.ACTION_WEB_SEARCH).apply {
+                        putExtra(SearchManager.QUERY, "")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    val launched = runCatching {
+                        context.startActivity(searchIntent)
+                        true
+                    }.getOrDefault(false)
+
+                    if (!launched) {
+                        val googleAppIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.googlequicksearchbox")
+                        if (googleAppIntent != null) {
+                            googleAppIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(googleAppIntent) }
+                        } else {
+                            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching { context.startActivity(browserIntent) }.onFailure { onOpenSearch() }
+                        }
+                    }
+                }
+
+                val launchGoogleVoiceSearch: () -> Unit = {
+                    val voiceIntent = Intent(RecognizerIntent.ACTION_WEB_SEARCH).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { context.startActivity(voiceIntent) }.onFailure {
                         launchGoogleWebSearch()
                     }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = stringResource(R.string.spotlight_placeholder),
-                    tint = palette.accent,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = "Google",
-                    style = AuroraTypography.labelMedium,
-                    color = palette.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                IconButton(
-                    onClick = {
-                        if (!isEditMode) launchGoogleVoiceSearch()
-                    },
-                    modifier = Modifier.size(24.dp),
+                }
+
+                val searchShape = RoundedCornerShape(AuroraRadii.input)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 6.dp),
+                    modifier = Modifier
+                        .widthIn(max = if (isCompact) 180.dp else 210.dp)
+                        .defaultMinSize(minHeight = if (isCompact) 36.dp else 44.dp)
+                        .clip(searchShape)
+                        .background(palette.surfaceVariant)
+                        .auroraFocusRing(searchShape)
+                        .semantics { contentDescription = searchHint }
+                        .clickable(role = Role.Button) {
+                            if (isEditMode) return@clickable
+                            launchGoogleWebSearch()
+                        }
+                        .padding(
+                            start = if (isCompact) 10.dp else 12.dp,
+                            end = 2.dp,
+                        ),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Mic,
-                        contentDescription = stringResource(R.string.spotlight_voice_cd),
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
                         tint = palette.accent,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(if (isCompact) 16.dp else 18.dp),
                     )
+                    Text(
+                        text = searchHint,
+                        style = AuroraTypography.labelMedium,
+                        color = palette.onSurface,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    IconButton(
+                        onClick = {
+                            if (!isEditMode) launchGoogleVoiceSearch()
+                        },
+                        modifier = Modifier
+                            .size(if (isCompact) 36.dp else 44.dp)
+                            .auroraFocusRing(CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Mic,
+                            contentDescription = stringResource(R.string.spotlight_voice_cd),
+                            tint = palette.accent,
+                            modifier = Modifier.size(if (isCompact) 16.dp else 18.dp),
+                        )
+                    }
                 }
             }
         }
 
         if (isEditMode) {
-            Box(
-                contentAlignment = Alignment.Center,
+            AuroraRemoveBadge(
+                contentDescription = stringResource(R.string.smart_glance_delete_cd),
+                onClick = onDelete,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = (-6).dp, y = (-6).dp)
-                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                    .clickable(onClick = onDelete),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFE53935)),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Remove,
-                        contentDescription = stringResource(R.string.smart_glance_delete_cd),
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
+                    .align(if (isCompact) Alignment.CenterStart else Alignment.TopStart)
+                    .offset(x = if (isCompact) (-4).dp else (-10).dp, y = if (isCompact) 0.dp else (-10).dp),
+            )
         }
     }
 }
@@ -2285,27 +3497,48 @@ private fun SmartGlanceHeader(
 private fun PageManagementOverlay(
     pages: List<WorkspacePage>,
     hiddenPageIds: Set<Long>,
-    currentPageIndex: Int,
+    currentPageId: PageId?,
+    gridSpec: GridSpec,
     onToggleVisibility: (PageId) -> Unit,
     onAddPage: () -> Unit,
     onDeletePage: (PageId) -> Unit,
     onDismiss: () -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
-    val palette = AuroraTheme.palette
+    val darkPalette = AuroraDarkPalette
+    val focusRequester = remember { FocusRequester() }
     var pagePendingDelete by remember { mutableStateOf<WorkspacePage?>(null) }
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .background(Color.Black.copy(alpha = 0.78f))
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                    if (ev.type == KeyEventType.KeyDown) {
+                        if (pagePendingDelete != null) {
+                            pagePendingDelete = null
+                        } else {
+                            onDismiss()
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            },
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.72f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2328,24 +3561,27 @@ private fun PageManagementOverlay(
                     Text(
                         text = stringResource(R.string.pages_manager_title),
                         style = AuroraTypography.titleLarge,
-                        color = Color.White,
+                        color = darkPalette.onSurface,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = stringResource(R.string.pages_manager_hint),
                         style = AuroraTypography.bodySmall,
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = darkPalette.onSurfaceSecondary,
                     )
                 }
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.accent,
-                        contentColor = palette.onAccent,
+                        containerColor = darkPalette.accent,
+                        contentColor = darkPalette.onAccent,
                     ),
                     shape = RoundedCornerShape(AuroraRadii.input),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                 ) {
                     Text(
                         text = stringResource(R.string.action_done),
@@ -2365,12 +3601,26 @@ private fun PageManagementOverlay(
             ) {
                 itemsIndexed(pages, key = { _, page -> page.id.value }) { idx, page ->
                     val isHidden = page.id.value in hiddenPageIds
-                    val isCurrent = idx == currentPageIndex
+                    val isCurrent = page.id == currentPageId
                     val itemCount = page.items.size
+                    val occupiedCells = remember(page.items, gridSpec) {
+                        val set = HashSet<Pair<Int, Int>>()
+                        for (item in page.items) {
+                            val pos = GridOccupancyEngine.itemDesktopBounds(item) ?: continue
+                            val (spanX, spanY) = GridOccupancyEngine.itemSpan(item)
+                            for (dx in 0 until spanX) {
+                                for (dy in 0 until spanY) {
+                                    set.add((pos.first + dx) to (pos.second + dy))
+                                }
+                            }
+                        }
+                        set
+                    }
+                    val cardShape = RoundedCornerShape(AuroraRadii.card)
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Box(
@@ -2381,14 +3631,15 @@ private fun PageManagementOverlay(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(palette.surfaceVariant.copy(alpha = if (isHidden) 0.35f else 0.88f))
+                                    .clip(cardShape)
+                                    .background(darkPalette.surface.copy(alpha = if (isHidden) 0.55f else 0.94f))
                                     .border(
                                         width = if (isCurrent) 2.dp else 1.dp,
-                                        color = if (isCurrent) palette.accent else palette.glassHairline.copy(alpha = 0.25f),
-                                        shape = RoundedCornerShape(18.dp),
+                                        color = if (isCurrent) darkPalette.accent else darkPalette.outline.copy(alpha = 0.55f),
+                                        shape = cardShape,
                                     )
-                                    .clickable {
+                                    .auroraFocusRing(cardShape)
+                                    .clickable(role = Role.Checkbox) {
                                         onToggleVisibility(page.id)
                                     }
                                     .padding(10.dp),
@@ -2400,34 +3651,36 @@ private fun PageManagementOverlay(
                                     ) {
                                         Text(
                                             text = stringResource(R.string.pages_manager_empty),
-                                            style = AuroraTypography.labelSmall,
-                                            color = palette.onSurfaceSecondary,
+                                            style = AuroraTypography.labelMedium,
+                                            color = darkPalette.onSurfaceSecondary,
                                         )
                                     }
                                 } else {
+                                    val previewRows = gridSpec.rows.coerceIn(1, 7)
+                                    val previewCols = gridSpec.columns.coerceIn(1, 7)
                                     Column(
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                         modifier = Modifier.fillMaxSize(),
                                     ) {
-                                        val rows = 4
-                                        val cols = 4
-                                        for (r in 0 until rows) {
+                                        for (r in 0 until previewRows) {
                                             Row(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxWidth(),
                                             ) {
-                                                for (c in 0 until cols) {
-                                                    val hasItem = (r * cols + c) < itemCount
+                                                for (c in 0 until previewCols) {
+                                                    val hasItem = (c to r) in occupiedCells
                                                     Box(
                                                         modifier = Modifier
                                                             .weight(1f)
-                                                            .height(26.dp)
-                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .fillMaxHeight()
+                                                            .clip(RoundedCornerShape(4.dp))
                                                             .background(
                                                                 if (hasItem) {
-                                                                    palette.accent.copy(alpha = if (isHidden) 0.25f else 0.65f)
+                                                                    darkPalette.accent.copy(alpha = if (isHidden) 0.35f else 0.78f)
                                                                 } else {
-                                                                    Color.Transparent
+                                                                    darkPalette.surfaceVariant.copy(alpha = 0.35f)
                                                                 },
                                                             ),
                                                     )
@@ -2439,13 +3692,16 @@ private fun PageManagementOverlay(
                             }
 
                             if (pages.size > 1) {
+                                val deleteCd = stringResource(R.string.pages_manager_delete)
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .size(44.dp)
                                         .zIndex(20f)
-                                        .clickable {
+                                        .clip(CircleShape)
+                                        .auroraFocusRing(CircleShape)
+                                        .clickable(role = Role.Button, onClickLabel = deleteCd) {
                                             if (itemCount > 0) {
                                                 pagePendingDelete = page
                                             } else {
@@ -2458,11 +3714,12 @@ private fun PageManagementOverlay(
                                         modifier = Modifier
                                             .size(28.dp)
                                             .clip(CircleShape)
-                                            .background(palette.error.copy(alpha = 0.95f)),
+                                            .background(Color(0xFFC62828))
+                                            .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.DeleteOutline,
-                                            contentDescription = stringResource(R.string.pages_manager_delete),
+                                            contentDescription = deleteCd,
                                             tint = Color.White,
                                             modifier = Modifier.size(16.dp),
                                         )
@@ -2474,18 +3731,27 @@ private fun PageManagementOverlay(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.clickable { onToggleVisibility(page.id) },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 44.dp)
+                                .clip(RoundedCornerShape(AuroraRadii.input))
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
+                                .toggleable(
+                                    value = !isHidden,
+                                    role = Role.Checkbox,
+                                    onValueChange = { onToggleVisibility(page.id) },
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                         ) {
                             Icon(
                                 imageVector = if (!isHidden) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                                 contentDescription = null,
-                                tint = if (!isHidden) palette.accent else palette.onSurfaceSecondary.copy(alpha = 0.6f),
+                                tint = if (!isHidden) darkPalette.accent else darkPalette.onSurfaceSecondary,
                                 modifier = Modifier.size(20.dp),
                             )
                             Text(
                                 text = stringResource(R.string.pages_manager_page_number, idx + 1),
                                 style = AuroraTypography.labelMedium,
-                                color = Color.White,
+                                color = darkPalette.onSurface,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -2493,9 +3759,10 @@ private fun PageManagementOverlay(
                 }
 
                 item(key = "add_page_card") {
+                    val addShape = RoundedCornerShape(AuroraRadii.card)
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Box(
@@ -2503,14 +3770,15 @@ private fun PageManagementOverlay(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(190.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(palette.surfaceVariant.copy(alpha = 0.45f))
+                                .clip(addShape)
+                                .background(darkPalette.surfaceVariant.copy(alpha = 0.85f))
                                 .border(
                                     width = 1.dp,
-                                    color = palette.accent.copy(alpha = 0.6f),
-                                    shape = RoundedCornerShape(18.dp),
+                                    color = darkPalette.accent.copy(alpha = 0.7f),
+                                    shape = addShape,
                                 )
-                                .clickable(onClick = onAddPage),
+                                .auroraFocusRing(addShape)
+                                .clickable(role = Role.Button, onClick = onAddPage),
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -2518,19 +3786,19 @@ private fun PageManagementOverlay(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Add,
-                                    contentDescription = stringResource(R.string.page_manager_add_page),
-                                    tint = palette.accent,
+                                    contentDescription = null,
+                                    tint = darkPalette.accent,
                                     modifier = Modifier.size(36.dp),
                                 )
                                 Text(
                                     text = stringResource(R.string.page_manager_add_page),
                                     style = AuroraTypography.labelMedium,
-                                    color = Color.White,
+                                    color = darkPalette.onSurface,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(20.dp))
+                        Spacer(modifier = Modifier.height(44.dp))
                     }
                 }
             }
@@ -2539,6 +3807,7 @@ private fun PageManagementOverlay(
 
     val deleteTarget = pagePendingDelete
     if (deleteTarget != null) {
+        val themePalette = AuroraTheme.palette
         AlertDialog(
             onDismissRequest = { pagePendingDelete = null },
             title = { Text(stringResource(R.string.page_manager_delete_confirm_title)) },
@@ -2551,7 +3820,7 @@ private fun PageManagementOverlay(
                         onDeletePage(target.id)
                     },
                 ) {
-                    Text(stringResource(R.string.pages_manager_delete), color = palette.error)
+                    Text(stringResource(R.string.pages_manager_delete), color = themePalette.error)
                 }
             },
             dismissButton = {
@@ -2561,6 +3830,20 @@ private fun PageManagementOverlay(
             },
         )
     }
+}
+
+private fun wallpaperStyleLabelRes(style: WallpaperStyle): Int = when (style) {
+    WallpaperStyle.BOREALIS_TWILIGHT -> R.string.settings_wallpaper_borealis
+    WallpaperStyle.IVORY_MIST -> R.string.settings_wallpaper_ivory
+    WallpaperStyle.SLATE_HORIZON -> R.string.settings_wallpaper_slate
+    WallpaperStyle.AURA_FLOW -> R.string.settings_wallpaper_aura_flow
+    WallpaperStyle.IRIDESCENT_STRATA -> R.string.settings_wallpaper_iridescent_strata
+    WallpaperStyle.NORDIC_PINE -> R.string.settings_wallpaper_nordic_pine
+    WallpaperStyle.OBSIDIAN_EMBER -> R.string.settings_wallpaper_obsidian_ember
+    WallpaperStyle.GLACIER_MORNING -> R.string.settings_wallpaper_glacier_morning
+    WallpaperStyle.NORDIC_DUNE -> R.string.settings_wallpaper_nordic_dune
+    WallpaperStyle.SYSTEM_WALLPAPER -> R.string.settings_wallpaper_system
+    WallpaperStyle.CUSTOM_IMAGE -> R.string.settings_wallpaper_pick_photo
 }
 
 private fun resolveSmartFolderTitle(

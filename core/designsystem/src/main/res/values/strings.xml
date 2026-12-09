@@ -22,6 +22,7 @@
     <string name="action_done">Done</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_close">Close</string>
+    <string name="action_back">Back</string>
     <string name="action_undo">Undo</string>
     <string name="action_redo">Redo</string>
     <string name="action_remove">Remove</string>
@@ -34,7 +35,7 @@
     <!-- Home & Edit Mode -->
     <string name="home_loading">Loading your workspace...</string>
     <string name="home_empty_title">Workspace is empty</string>
-    <string name="home_empty_body">Swipe to App Library to drag apps onto your home screen, or reset default shortcuts in Settings.</string>
+    <string name="home_empty_body">Swipe to App Library and long-press any app to add it to your home screen.</string>
     <string name="home_page_indicator_cd">Page %1$d of %2$d</string>
     <string name="home_app_library_indicator_cd">App Library page</string>
     <string name="edit_bar_widgets">Widgets</string>
@@ -50,6 +51,8 @@
     <string name="home_grid_added_notice">Added to home screen.</string>
     <string name="home_grid_full_notice">No free space left on workspace pages.</string>
     <string name="home_grid_locked_notice">Home screen layout is locked in Settings.</string>
+    <string name="home_page_delete_full_notice">Cannot delete page because other pages do not have enough free space.</string>
+    <string name="home_page_max_limit_notice">Maximum workspace page limit reached.</string>
 
     <!-- Accessibility custom actions (E23) -->
     <string name="a11y_enter_edit_mode">Edit home layout</string>
@@ -62,6 +65,15 @@
     <string name="a11y_move_dialog_title">Move %1$s</string>
     <string name="a11y_move_to_dock">Move to Dock</string>
     <string name="a11y_remove_from_home">Remove from Home</string>
+    <string name="a11y_badge_work">Work profile</string>
+    <string name="a11y_badge_clone">Clone profile</string>
+    <string name="a11y_badge_locked">Locked</string>
+    <string name="a11y_badge_suspended">Suspended</string>
+    <string name="a11y_badge_unread">%1$d unread notifications</string>
+    <string name="a11y_folder_summary">%1$s, folder, %2$d apps</string>
+    <string name="a11y_folder_overflow_cd">Open %1$s category</string>
+    <string name="a11y_move_cell_cd">Column %1$d, Row %2$d</string>
+    <string name="a11y_page_label">Page %1$d</string>
 
     <!-- Quick Actions Menu (UC-06, UC-16) -->
     <string name="quick_action_remove_home">Remove from Home</string>
@@ -107,6 +119,7 @@
     <string name="library_empty_body">Check your spelling or review Hidden Apps in Launcher Settings.</string>
     <string name="library_category_picker_title">Assign category for %1$s</string>
     <string name="library_category_auto">Automatic classification</string>
+    <string name="applibrary_loading">Loading apps...</string>
 
     <!-- Spotlight (UC-08) -->
     <string name="spotlight_placeholder">Search apps or shortcuts</string>
@@ -117,6 +130,8 @@
     <string name="spotlight_section_contacts">Contacts</string>
     <string name="spotlight_section_calculation">Calculation &amp; Conversion</string>
     <string name="spotlight_calculation_copied">Result copied to clipboard.</string>
+    <string name="spotlight_calc_copy_action">Copy result</string>
+    <string name="spotlight_empty_hint">Type to search apps, settings, or quick calculations like 24 * 7.</string>
     <string name="spotlight_clear_history">Clear History</string>
     <string name="spotlight_empty_title">No results for \"%1$s\"</string>
     <string name="spotlight_empty_body">Try searching by initials like \"gm\" or browse all apps in App Library.</string>
@@ -145,6 +160,12 @@
     <string name="widgets_resize_smaller_h">Shrink height</string>
     <string name="widgets_resize_larger_h">Expand height</string>
     <string name="widgets_stack_next">Next stacked widget</string>
+    <string name="widgets_needs_config_cta">Tap to configure widget</string>
+    <string name="widgets_rebind_needed">Widget restored from backup. Remove and add it again to activate.</string>
+    <string name="widgets_category_all">All</string>
+    <string name="widgets_category_clock">Clock &amp; Date</string>
+    <string name="widgets_category_system">System</string>
+    <string name="widgets_category_other">Apps</string>
 
     <!-- Control Panel (UC-11) -->
     <string name="control_panel_title">Quick Controls</string>
@@ -167,8 +188,13 @@
     <string name="biometric_prompt_title">Unlock %1$s</string>
     <string name="biometric_prompt_subtitle">Verify your identity to open this locked app</string>
     <string name="biometric_unavailable_notice">Set up a screen lock PIN or fingerprint in Android Settings first.</string>
+    <string name="biometric_unlock_settings_title">Verify Identity</string>
+    <string name="biometric_unlock_settings_subtitle">Confirm your identity to change app lock or view hidden apps</string>
     <string name="private_space_locked_title">Private Space</string>
     <string name="private_space_locked_desc">Tap to unlock hidden private apps</string>
+    <string name="private_space_section_title">Private Space</string>
+    <string name="private_space_lock_cta">Lock Private Space</string>
+    <string name="private_space_action_failed">Unable to change Private Space lock state.</string>
 
     <!-- Pin Request Activity (section 8.3 & 11.3) -->
     <string name="pin_request_title">Add shortcut to Home?</string>
@@ -190,13 +216,29 @@
     <string name="settings_glass_medium">Medium</string>
     <string name="settings_glass_high">High</string>
     <string name="settings_active_tier">Active rendering tier: %1$s</string>
+    <string name="settings_glass_tier_a">Tier A (AGSL + Blur)</string>
+    <string name="settings_glass_tier_b">Tier B (Blur)</string>
+    <string name="settings_glass_tier_c">Tier C (Solid)</string>
     <string name="settings_wallpaper_label">Home Wallpaper</string>
     <string name="settings_wallpaper_borealis">Borealis Twilight</string>
     <string name="settings_wallpaper_ivory">Ivory Mist</string>
     <string name="settings_wallpaper_slate">Slate Horizon</string>
     <string name="settings_wallpaper_aura_flow">Aura Flow</string>
     <string name="settings_wallpaper_iridescent_strata">Iridescent Strata</string>
+    <string name="settings_wallpaper_nordic_pine">Nordic Pine</string>
+    <string name="settings_wallpaper_obsidian_ember">Obsidian Ember</string>
+    <string name="settings_wallpaper_glacier_morning">Glacier Morning</string>
+    <string name="settings_wallpaper_nordic_dune">Nordic Dune</string>
+    <string name="settings_wallpaper_system">System / Live Wallpaper</string>
+    <string name="settings_wallpaper_system_picker_cta">Change System Wallpaper</string>
     <string name="settings_wallpaper_pick_photo">Choose Custom Photo</string>
+    <string name="settings_wallpaper_clear_custom">Clear Custom Photo</string>
+    <string name="settings_wallpaper_dim_label">Wallpaper Dimming (%1$d%%)</string>
+    <string name="settings_wallpaper_missing_fallback">Custom wallpaper file was unavailable. Switched to default preset.</string>
+    <string name="settings_wallpaper_import_error">Unable to import selected photo.</string>
+    <string name="settings_wallpaper_changed_notice">Wallpaper changed to %1$s.</string>
+    <string name="settings_wallpaper_light_tag">Light</string>
+    <string name="settings_wallpaper_dark_tag">Dark</string>
 
     <string name="settings_group_grid">Grid &amp; Dock</string>
     <string name="settings_grid_preset_label">Desktop Grid Size</string>
@@ -225,6 +267,10 @@
     <string name="settings_double_tap_control">Quick Controls</string>
     <string name="settings_double_tap_settings">Settings</string>
     <string name="settings_double_tap_app_library">App Library</string>
+    <string name="settings_swipe_up_label">Swipe Up on Home</string>
+    <string name="settings_swipe_up_app_library">App Library</string>
+    <string name="settings_swipe_up_spotlight">Spotlight Search</string>
+    <string name="settings_swipe_up_none">None</string>
     <string name="device_admin_lock_explanation">Aurora Launcher uses Device Administrator permission solely to lock the screen upon double-tap gesture on the home wallpaper.</string>
     <string name="device_admin_prompt_title">Device Admin Required</string>
     <string name="device_admin_prompt_body">To lock the screen on double tap, grant Device Administrator permission to Aurora Launcher. No accessibility services are used.</string>
@@ -258,6 +304,9 @@
     <string name="settings_snapshots_label">Recent Automatic Snapshots</string>
     <string name="settings_snapshots_empty">Snapshots appear automatically before grid changes and layout edits.</string>
     <string name="settings_restore_snapshot">Restore</string>
+    <string name="settings_snapshot_restore_confirm_title">Restore this snapshot?</string>
+    <string name="settings_snapshot_restore_confirm_body">Your current home screen layout will be replaced with this saved snapshot.</string>
+    <string name="settings_snapshot_restored_notice">Snapshot restored.</string>
     <string name="settings_switch_launcher">Switch Default Home App</string>
     <string name="settings_switch_launcher_sub">Open Android Default Apps settings to switch back at any time.</string>
 
@@ -316,6 +365,7 @@
     <string name="settings_potato_mode_subtitle">Force solid surfaces, drop wallpaper memory, and maximize responsiveness</string>
     <string name="control_ram_boost">RAM Boost</string>
     <string name="control_ram_boost_done">Freed %1$d MB of memory.</string>
+    <string name="control_ram_boost_clean">Icon cache trimmed.</string>
     <string name="library_tab_personal">Personal</string>
     <string name="library_tab_work">Work</string>
     <string name="library_work_paused_title">Work profile is paused</string>
@@ -326,4 +376,57 @@
     <string name="settings_backup_decrypt_title">Decrypt Backup</string>
     <string name="settings_backup_decrypt_prompt">Enter password to decrypt this backup:</string>
     <string name="settings_backup_decrypt_wrong_pass">Incorrect password or corrupted backup file</string>
+
+    <!-- v2.0 Share App -->
+    <string name="quick_action_share_app">Share App</string>
+    <string name="share_app_message">Check out %1$s: https://play.google.com/store/apps/details?id=%2$s</string>
+
+    <!-- v2.0 Per-App Icon Override -->
+    <string name="quick_action_change_icon">Change Icon</string>
+    <string name="icon_override_dialog_title">Change icon for %1$s</string>
+    <string name="icon_override_pick_photo">Choose Photo from Gallery</string>
+    <string name="icon_override_pick_from_pack">Choose from Icon Pack</string>
+    <string name="icon_override_reset_default">Reset to Default Icon</string>
+    <string name="icon_override_updated_notice">App icon updated.</string>
+    <string name="icon_override_reset_notice">App icon reset to default.</string>
+    <string name="icon_override_no_pack_hint">Select an icon pack in Launcher Settings to pick custom pack icons.</string>
+    <string name="icon_override_search_hint">Search icons</string>
+
+    <!-- v2.0 Per-App Swipe-Up Gesture -->
+    <string name="quick_action_swipe_gesture">Swipe-Up Action</string>
+    <string name="app_gesture_dialog_title">Swipe up on %1$s</string>
+    <string name="app_gesture_none">None</string>
+    <string name="app_gesture_open_app_info">Open App Info</string>
+    <string name="app_gesture_open_spotlight">Open Spotlight Search</string>
+    <string name="app_gesture_launch_app">Launch Another App</string>
+    <string name="app_gesture_pick_target_app">Choose target app</string>
+    <string name="app_gesture_updated_notice">Swipe-up gesture saved.</string>
+    <string name="app_gesture_active_badge">Swipe up: %1$s</string>
+
+    <!-- v2.0 Widget Stack Management -->
+    <string name="widget_stack_manage_cd">Manage widget stack</string>
+    <string name="widget_stack_manage_title">Manage Widget Stack</string>
+    <string name="widget_stack_move_up">Move up</string>
+    <string name="widget_stack_move_down">Move down</string>
+    <string name="widget_stack_unstack">Unstack to Home</string>
+    <string name="widget_stack_unstacked_notice">Widget moved out of stack.</string>
+    <string name="widget_stack_unstack_no_space">Not enough free space on this page to unstack widget.</string>
+    <string name="widget_stack_count_label">%1$d widgets in stack</string>
+
+    <!-- v2.0 Folder Quick Actions -->
+    <string name="folder_child_options_title">Options for %1$s</string>
+
+    <!-- v2.0 Spotlight & Contextual Recommendations -->
+    <string name="spotlight_section_shortcuts">App Shortcuts</string>
+    <string name="spotlight_section_recommended">Recommended for Now</string>
+    <string name="library_group_recommended">Recommended</string>
+
+    <!-- v2.0 Settings Toggles -->
+    <string name="settings_wallpaper_parallax_title">Wallpaper Depth Parallax</string>
+    <string name="settings_wallpaper_parallax_subtitle">Subtly shift wallpaper layers as you swipe across home pages</string>
+    <string name="settings_contextual_recs_title">Contextual App Recommendations</string>
+    <string name="settings_contextual_recs_subtitle">Suggest apps locally based on your time-of-day launch habits</string>
+
+    <!-- v2.0 App Library Modal -->
+    <string name="applibrary_close_cd">Close App Library</string>
 </resources>

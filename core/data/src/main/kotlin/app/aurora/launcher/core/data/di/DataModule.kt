@@ -36,6 +36,7 @@ object DatabaseProvidesModule {
             AuroraDatabase::class.java,
             "aurora_launcher.db",
         )
+            .addMigrations(*AuroraDatabase.ALL_MIGRATIONS)
             .addCallback(AuroraDatabase.PartialIndexCallback)
             .build()
     }

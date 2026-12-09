@@ -42,6 +42,7 @@ sealed interface LaunchTarget {
 sealed interface LaunchAppResult {
     data object Success : LaunchAppResult
     data class Suspended(val packageName: String) : LaunchAppResult
+    data class QuietModeUnpausing(val packageName: String) : LaunchAppResult
     data class BiometricRequired(
         val target: LaunchTarget,
         val appLabel: String,
@@ -66,9 +67,16 @@ class LaunchAppUseCase @Inject constructor(
             is LaunchTarget.Pinned -> target.item.userSerial
             is LaunchTarget.Dynamic -> target.shortcut.userSerial
         }
-        val entry = allApps.firstOrNull {
-            it.key.packageName == target.packageName && it.key.userSerial == targetSerial
-        } ?: allApps.firstOrNull { it.key.packageName == target.packageName }
+        val entry = when (target) {
+            is LaunchTarget.Component -> allApps.firstOrNull { it.key == target.key }
+            is LaunchTarget.Pinned, is LaunchTarget.Dynamic -> {
+                val sameUser = allApps.filter {
+                    it.key.packageName == target.packageName && it.key.userSerial == targetSerial
+                }
+                val pool = sameUser.ifEmpty { allApps.filter { it.key.packageName == target.packageName } }
+                pool.firstOrNull { it.isLocked || it.isSuspended } ?: pool.firstOrNull()
+            }
+        }
 
         if (entry != null && entry.isSuspended) {
             return LaunchAppResult.Suspended(target.packageName)
@@ -115,7 +123,11 @@ class LaunchAppUseCase @Inject constructor(
                 LaunchAppResult.Success
             }
             is SystemResult.Failure -> {
-                LaunchAppResult.Failed(result.reason)
+                if (result.reason == LauncherAppsGateway.QUIET_MODE_UNPAUSING_REASON) {
+                    LaunchAppResult.QuietModeUnpausing(target.packageName)
+                } else {
+                    LaunchAppResult.Failed(result.reason)
+                }
             }
         }
     }

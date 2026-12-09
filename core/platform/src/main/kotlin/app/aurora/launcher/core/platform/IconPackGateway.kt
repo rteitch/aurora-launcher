@@ -51,6 +51,21 @@ internal object IconPackXmlParser {
         }
         return mapping
     }
+
+    fun parseDrawableCatalog(parser: XmlPullParser): List<String> {
+        val drawables = LinkedHashSet<String>()
+        var eventType = parser.eventType
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            if (eventType == XmlPullParser.START_TAG && parser.name == "item") {
+                val drawable = parser.getAttributeValue(null, "drawable")?.trim()
+                if (!drawable.isNullOrEmpty()) {
+                    drawables.add(drawable)
+                }
+            }
+            eventType = parser.next()
+        }
+        return drawables.toList()
+    }
 }
 
 open class IconPackGateway(
@@ -58,6 +73,7 @@ open class IconPackGateway(
     private val dispatchers: AuroraDispatchers? = null,
 ) {
     private val parsedPacks = ConcurrentHashMap<String, Map<String, String>>()
+    private val parsedDrawableCatalogs = ConcurrentHashMap<String, List<String>>()
 
     open suspend fun discoverIconPacks(): List<IconPackCandidate> =
         withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
@@ -83,24 +99,55 @@ open class IconPackGateway(
             discovered.values.sortedBy { it.label.lowercase() }
         }
 
-    suspend fun loadCustomDrawable(
+    open suspend fun listDrawablesInPack(
         packPackage: String,
-        key: ComponentKey,
-    ): Drawable? = withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
-        val ctx = context ?: return@withContext null
+        limit: Int = 120,
+    ): List<String> = withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
+        if (packPackage.isBlank() || limit <= 0 || context == null) return@withContext emptyList()
+        val catalog = parsedDrawableCatalogs[packPackage] ?: loadDrawableCatalog(packPackage).also {
+            parsedDrawableCatalogs[packPackage] = it
+        }
         val mapping = parsedPacks[packPackage] ?: loadPackMapping(packPackage).also {
             parsedPacks[packPackage] = it
         }
-        val drawableName = mapping["${key.packageName}/${key.activityClass}"] ?: return@withContext null
-        safeSystemCall {
+        val combined = LinkedHashSet<String>()
+        catalog.forEach { if (it.isNotBlank()) combined.add(it) }
+        mapping.values.forEach { if (it.isNotBlank()) combined.add(it) }
+        combined
+            .sortedWith(String.CASE_INSENSITIVE_ORDER)
+            .take(limit)
+    }
+
+    open fun loadSpecificDrawable(
+        packPackage: String,
+        drawableName: String,
+    ): Drawable? {
+        if (packPackage.isBlank() || drawableName.isBlank()) return null
+        val ctx = context ?: return null
+        return safeSystemCall {
             val packRes: Resources = ctx.packageManager.getResourcesForApplication(packPackage)
             val resId = packRes.getIdentifier(drawableName, "drawable", packPackage)
+                .takeIf { it != 0 }
+                ?: packRes.getIdentifier(drawableName, "mipmap", packPackage)
             if (resId == 0) null else ResourcesCompat.getDrawable(packRes, resId, null)
         }.getOrNull()
     }
 
+    open suspend fun loadCustomDrawable(
+        packPackage: String,
+        key: ComponentKey,
+    ): Drawable? = withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
+        if (packPackage.isBlank() || context == null) return@withContext null
+        val mapping = parsedPacks[packPackage] ?: loadPackMapping(packPackage).also {
+            parsedPacks[packPackage] = it
+        }
+        val drawableName = mapping["${key.packageName}/${key.activityClass}"] ?: return@withContext null
+        loadSpecificDrawable(packPackage, drawableName)
+    }
+
     fun clearCache() {
         parsedPacks.clear()
+        parsedDrawableCatalogs.clear()
     }
 
     private fun loadPackMapping(packPackage: String): Map<String, String> {
@@ -120,6 +167,27 @@ open class IconPackGateway(
                 val parser = factory.newPullParser()
                 parser.setInput(stream, Charsets.UTF_8.name())
                 IconPackXmlParser.parseAppFilter(parser)
+            }
+        }.getOrNull().orEmpty()
+    }
+
+    private fun loadDrawableCatalog(packPackage: String): List<String> {
+        val ctx = context ?: return emptyList()
+        return safeSystemCall {
+            val packRes = ctx.packageManager.getResourcesForApplication(packPackage)
+            val xmlId = packRes.getIdentifier("drawable", "xml", packPackage)
+            if (xmlId != 0) {
+                packRes.getXml(xmlId).use { parser ->
+                    return@safeSystemCall IconPackXmlParser.parseDrawableCatalog(parser)
+                }
+            }
+            packRes.assets.open("drawable.xml").use { stream ->
+                val factory = XmlPullParserFactory.newInstance().apply {
+                    isNamespaceAware = false
+                }
+                val parser = factory.newPullParser()
+                parser.setInput(stream, Charsets.UTF_8.name())
+                IconPackXmlParser.parseDrawableCatalog(parser)
             }
         }.getOrNull().orEmpty()
     }

@@ -3,16 +3,23 @@ package app.aurora.launcher.core.data.repository
 import androidx.room.withTransaction
 import app.aurora.launcher.core.data.db.AppEntryEntity
 import app.aurora.launcher.core.data.db.AppUsageDailyEntity
+import app.aurora.launcher.core.data.db.AppUsageSlotEntity
 import app.aurora.launcher.core.data.db.AuroraDao
 import app.aurora.launcher.core.data.db.AuroraDatabase
+import app.aurora.launcher.core.data.db.IconOverrideEntity
 import app.aurora.launcher.core.data.db.SearchHistoryEntity
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.ContextualRecommendationEngine
+import app.aurora.launcher.core.model.DayTimeBucket
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.ProfileBadge
+import app.aurora.launcher.core.model.UsageSlotSignal
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -42,11 +49,43 @@ class AppCatalogRepositoryImpl @Inject constructor(
             .take(8)
     }
 
+    override val contextualRecommendedApps: Flow<List<AppEntry>> = combine(
+        allApps,
+        dao.observeUsageSlots(),
+    ) { apps, slotEntities ->
+        val now = System.currentTimeMillis()
+        val currentBucket = ContextualRecommendationEngine.bucketForEpochMs(now)
+        val signals = slotEntities.mapNotNull { it.toDomainSignal() }
+        ContextualRecommendationEngine.rankRecommendations(
+            apps = apps,
+            slotSignals = signals,
+            currentBucket = currentBucket,
+            nowEpochMs = now,
+            limit = 8,
+        )
+    }
+
+    override val iconOverrides: Flow<Map<ComponentKey, IconOverrideSpec>> = dao.observeIconOverrides().map { rows ->
+        rows.associate { entity ->
+            val spec = entity.toDomain()
+            spec.component to spec
+        }
+    }
+
     private val _isPrivateSpaceLocked = MutableStateFlow(false)
     override val isPrivateSpaceLocked: Flow<Boolean> = _isPrivateSpaceLocked.asStateFlow()
 
-    override suspend fun syncInstalledApps(installed: List<AppEntry>, isPrivateSpaceLocked: Boolean) {
-        _isPrivateSpaceLocked.value = isPrivateSpaceLocked
+    private val _profileEnvironment = MutableStateFlow(ProfileEnvironmentState())
+    override val profileEnvironment: Flow<ProfileEnvironmentState> = _profileEnvironment.asStateFlow()
+
+    override suspend fun syncInstalledApps(
+        installed: List<AppEntry>,
+        isPrivateSpaceLocked: Boolean,
+        profileEnvironment: ProfileEnvironmentState,
+    ) {
+        val effectivePrivateLocked = isPrivateSpaceLocked || profileEnvironment.isPrivateSpaceLocked
+        _isPrivateSpaceLocked.value = effectivePrivateLocked
+        _profileEnvironment.value = profileEnvironment.copy(isPrivateSpaceLocked = effectivePrivateLocked)
         database.withTransaction {
             val existingByKey = dao.getApps().associateBy {
                 ComponentKey(it.packageName, it.activityClass, it.userSerial)
@@ -92,6 +131,7 @@ class AppCatalogRepositoryImpl @Inject constructor(
 
     override suspend fun recordAppLaunch(key: ComponentKey, epochMs: Long) {
         val epochDay = epochMs / MILLIS_PER_DAY
+        val timeBucket = ContextualRecommendationEngine.bucketForEpochMs(epochMs)
         database.withTransaction {
             dao.incrementLaunchCount(key.packageName, key.activityClass, key.userSerial, epochMs)
             val prevDaily = dao.getDailyUsage(key.packageName, epochDay)
@@ -103,6 +143,19 @@ class AppCatalogRepositoryImpl @Inject constructor(
                 ),
             )
             dao.pruneDailyUsageBefore(epochDay - RETENTION_DAYS)
+
+            val prevSlot = dao.getUsageSlot(key.packageName, key.activityClass, key.userSerial, timeBucket.name)
+            dao.upsertUsageSlot(
+                AppUsageSlotEntity(
+                    packageName = key.packageName,
+                    activityClass = key.activityClass,
+                    userSerial = key.userSerial,
+                    timeBucket = timeBucket.name,
+                    launchCount = (prevSlot?.launchCount ?: 0) + 1,
+                    lastLaunchAt = epochMs,
+                ),
+            )
+            dao.pruneUsageSlotsBefore(epochMs - RETENTION_DAYS * MILLIS_PER_DAY)
         }
     }
 
@@ -116,6 +169,14 @@ class AppCatalogRepositoryImpl @Inject constructor(
 
     override suspend fun setCategoryOverride(key: ComponentKey, group: LibraryGroup?) {
         dao.updateAppCategoryOverride(key.packageName, key.activityClass, key.userSerial, group?.name)
+    }
+
+    override suspend fun setIconOverride(spec: IconOverrideSpec) {
+        dao.upsertIconOverride(spec.toEntity())
+    }
+
+    override suspend fun clearIconOverride(key: ComponentKey) {
+        dao.deleteIconOverride(key.packageName, key.activityClass, key.userSerial)
     }
 
     companion object {
@@ -167,3 +228,29 @@ internal fun AppEntryEntity.toDomain(): AppEntry = AppEntry(
     launchCount = launchCount,
     lastLaunchEpochMs = lastLaunchAt,
 )
+
+internal fun IconOverrideEntity.toDomain(): IconOverrideSpec = IconOverrideSpec(
+    component = ComponentKey(packageName, activityClass, userSerial),
+    iconPackPackage = packId?.takeIf { it.isNotBlank() },
+    drawableName = drawableName?.takeIf { it.isNotBlank() },
+    customImagePath = customImagePath?.takeIf { it.isNotBlank() },
+)
+
+internal fun IconOverrideSpec.toEntity(): IconOverrideEntity = IconOverrideEntity(
+    packageName = component.packageName,
+    activityClass = component.activityClass,
+    userSerial = component.userSerial,
+    packId = iconPackPackage?.takeIf { it.isNotBlank() },
+    drawableName = drawableName?.takeIf { it.isNotBlank() },
+    customImagePath = customImagePath?.takeIf { it.isNotBlank() },
+)
+
+internal fun AppUsageSlotEntity.toDomainSignal(): UsageSlotSignal? {
+    val bucket = runCatching { DayTimeBucket.valueOf(timeBucket) }.getOrNull() ?: return null
+    return UsageSlotSignal(
+        key = ComponentKey(packageName, activityClass, userSerial),
+        timeBucket = bucket,
+        launchCount = launchCount,
+        lastLaunchEpochMs = lastLaunchAt,
+    )
+}

@@ -2,6 +2,7 @@ package app.aurora.launcher.feature.widgets
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,41 +26,48 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +75,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,19 +83,30 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -97,10 +118,12 @@ import androidx.lifecycle.viewModelScope
 import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.designsystem.AuroraRadii
+import app.aurora.launcher.core.designsystem.AuroraRemoveBadge
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.R
+import app.aurora.launcher.core.designsystem.auroraFocusRing
 import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.GlassTier
 import app.aurora.launcher.core.model.GridSpec
@@ -119,6 +142,70 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
+enum class WidgetCategoryFilter {
+    ALL,
+    CLOCK,
+    SYSTEM,
+    OTHER,
+}
+
+internal fun classifyWidgetCategory(candidate: WidgetProviderCandidate): WidgetCategoryFilter {
+    val pkg = candidate.provider.packageName.lowercase()
+    val blob = "${candidate.appLabel} ${candidate.widgetLabel} ${candidate.description}".lowercase()
+    val isClockOrDate = pkg.contains("clock") ||
+        pkg.contains("deskclock") ||
+        pkg.contains("calendar") ||
+        pkg.contains("weather") ||
+        blob.contains("clock") ||
+        blob.contains("alarm") ||
+        blob.contains("calendar") ||
+        blob.contains("weather") ||
+        blob.contains("date") ||
+        blob.contains("jam") ||
+        blob.contains("kalender") ||
+        blob.contains("cuaca")
+    if (isClockOrDate) return WidgetCategoryFilter.CLOCK
+
+    val isSystem = pkg.startsWith("com.android.") ||
+        pkg.startsWith("android.") ||
+        pkg.startsWith("com.google.android.gms") ||
+        pkg.startsWith("com.google.android.apps.wellbeing") ||
+        pkg.startsWith("com.google.android.googlequicksearchbox") ||
+        pkg.startsWith("app.aurora.launcher") ||
+        blob.contains("battery") ||
+        blob.contains("baterai") ||
+        blob.contains("settings") ||
+        blob.contains("pengaturan") ||
+        blob.contains("wellbeing") ||
+        blob.contains("storage") ||
+        blob.contains("system")
+    if (isSystem) return WidgetCategoryFilter.SYSTEM
+
+    return WidgetCategoryFilter.OTHER
+}
+
+internal data class WidgetResizeBounds(
+    val minW: Int,
+    val maxW: Int,
+    val minH: Int,
+    val maxH: Int,
+) {
+    fun clampWidth(width: Int): Int = width.coerceIn(minW, maxW)
+    fun clampHeight(height: Int): Int = height.coerceIn(minH, maxH)
+    fun allowsPreset(width: Int, height: Int): Boolean = width in minW..maxW && height in minH..maxH
+}
+
+internal fun computeWidgetResizeBounds(
+    widget: WorkspaceItem.Widget,
+    gridSpec: GridSpec,
+): WidgetResizeBounds {
+    val maxW = minOf(widget.maxSpanX, gridSpec.columns).coerceAtLeast(1)
+    val minW = widget.minSpanX.coerceIn(1, maxW)
+    val maxH = minOf(widget.maxSpanY, gridSpec.rows).coerceAtLeast(1)
+    val minH = widget.minSpanY.coerceIn(1, maxH)
+    return WidgetResizeBounds(minW = minW, maxW = maxW, minH = minH, maxH = maxH)
+}
+
 data class WidgetPickerUiState(
     val isLoading: Boolean = true,
     val query: String = "",
@@ -136,6 +223,7 @@ class WidgetPickerViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(WidgetPickerUiState())
     val uiState: StateFlow<WidgetPickerUiState> = _uiState.asStateFlow()
+    private var lastGridSpec: GridSpec = GridSpec(4, 6, 4)
 
     init {
         viewModelScope.launch {
@@ -148,18 +236,23 @@ class WidgetPickerViewModel @Inject constructor(
         }
     }
 
-    fun restoreSmartHeader(onComplete: () -> Unit) {
+    fun restoreSmartHeader(
+        gridSpec: GridSpec = lastGridSpec,
+        onComplete: () -> Unit,
+    ) {
         if (_uiState.value.desktopLocked) {
             onComplete()
             return
         }
         viewModelScope.launch {
+            workspaceRepository.clearPage0TopRowForSmartHeader(gridSpec)
             settingsRepository.updateSettings { it.copy(showSmartHeaderOnPage1 = true) }
             onComplete()
         }
     }
 
     fun loadProviders(gridSpec: GridSpec) {
+        lastGridSpec = gridSpec
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true)
             val providers = hostManager.listInstalledProviders(gridSpec)
@@ -193,6 +286,7 @@ class WidgetPickerViewModel @Inject constructor(
                 preferredPageId = preferredPageId,
                 gridSpec = gridSpec,
                 needsConfig = false,
+                reservePage0TopRow = !uiState.value.showSmartGlanceCandidate,
             )
             if (itemId == null) {
                 hostManager.deleteWidgetId(appWidgetId)
@@ -220,7 +314,7 @@ fun WidgetPickerOverlay(
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+        runCatching { focusRequester.requestFocus() }
     }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -228,6 +322,10 @@ fun WidgetPickerOverlay(
     val addedNotice = stringResource(R.string.home_grid_added_notice)
     val fullNotice = stringResource(R.string.home_grid_full_notice)
     val lockedNotice = stringResource(R.string.home_grid_locked_notice)
+    val auroraAppName = stringResource(R.string.aurora_app_name)
+    val smartGlanceTitle = stringResource(R.string.smart_glance_widget_title)
+    val smartGlanceDesc = stringResource(R.string.smart_glance_widget_desc)
+    var selectedCategory by rememberSaveable { mutableStateOf(WidgetCategoryFilter.ALL) }
 
     LaunchedEffect(gridSpec) {
         viewModel.loadProviders(gridSpec)
@@ -281,12 +379,17 @@ fun WidgetPickerOverlay(
         }
     }
 
-    val filteredGroups = remember(state.candidates, state.query) {
+    val filteredGroups = remember(state.candidates, state.query, selectedCategory) {
         val q = state.query.trim().lowercase()
-        val matched = if (q.isEmpty()) {
+        val byCategory = if (selectedCategory == WidgetCategoryFilter.ALL) {
             state.candidates
         } else {
-            state.candidates.filter {
+            state.candidates.filter { classifyWidgetCategory(it) == selectedCategory }
+        }
+        val matched = if (q.isEmpty()) {
+            byCategory
+        } else {
+            byCategory.filter {
                 it.appLabel.lowercase().contains(q) ||
                     it.widgetLabel.lowercase().contains(q) ||
                     it.description.lowercase().contains(q)
@@ -295,11 +398,31 @@ fun WidgetPickerOverlay(
         matched.groupBy { it.appLabel }
     }
 
+    val showSmartGlanceItem = remember(
+        state.showSmartGlanceCandidate,
+        state.query,
+        selectedCategory,
+        auroraAppName,
+        smartGlanceTitle,
+        smartGlanceDesc,
+    ) {
+        if (!state.showSmartGlanceCandidate) return@remember false
+        val matchesCategory = selectedCategory == WidgetCategoryFilter.ALL ||
+            selectedCategory == WidgetCategoryFilter.CLOCK ||
+            selectedCategory == WidgetCategoryFilter.SYSTEM
+        if (!matchesCategory) return@remember false
+        val q = state.query.trim().lowercase()
+        if (q.isEmpty()) return@remember true
+        val searchable = "$auroraAppName $smartGlanceTitle $smartGlanceDesc aurora smart glance jam clock date google search".lowercase()
+        searchable.contains(q)
+    }
+
     Box(
         contentAlignment = Alignment.BottomCenter,
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.54f))
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
             .imePadding()
             .focusRequester(focusRequester)
             .focusable()
@@ -326,7 +449,6 @@ fun WidgetPickerOverlay(
                 .fillMaxHeight(0.92f)
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(palette.surface.copy(alpha = if (glassTier == GlassTier.TIER_C_SOLID) 0.98f else 0.94f))
-                .navigationBarsPadding()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -355,13 +477,18 @@ fun WidgetPickerOverlay(
                     style = AuroraTypography.titleLarge,
                     color = palette.onSurface,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.defaultMinSize(
-                        minWidth = AuroraSpacing.minTouchTarget,
-                        minHeight = AuroraSpacing.minTouchTarget,
-                    ),
+                    modifier = Modifier
+                        .defaultMinSize(
+                            minWidth = AuroraSpacing.minTouchTarget,
+                            minHeight = AuroraSpacing.minTouchTarget,
+                        )
+                        .auroraFocusRing(CircleShape),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
@@ -375,7 +502,13 @@ fun WidgetPickerOverlay(
                 value = state.query,
                 onValueChange = viewModel::updateQuery,
                 singleLine = true,
-                placeholder = { Text(stringResource(R.string.widgets_search_placeholder)) },
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.widgets_search_placeholder),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.Search,
@@ -383,9 +516,77 @@ fun WidgetPickerOverlay(
                         tint = palette.accent,
                     )
                 },
+                trailingIcon = {
+                    if (state.query.isNotEmpty()) {
+                        IconButton(
+                            onClick = { viewModel.updateQuery("") },
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Clear,
+                                contentDescription = stringResource(R.string.action_clear),
+                                tint = palette.onSurface,
+                            )
+                        }
+                    }
+                },
                 shape = RoundedCornerShape(AuroraRadii.input),
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                WidgetCategoryFilter.entries.forEach { category ->
+                    val chipLabel = when (category) {
+                        WidgetCategoryFilter.ALL -> stringResource(R.string.widgets_category_all)
+                        WidgetCategoryFilter.CLOCK -> stringResource(R.string.widgets_category_clock)
+                        WidgetCategoryFilter.SYSTEM -> stringResource(R.string.widgets_category_system)
+                        WidgetCategoryFilter.OTHER -> stringResource(R.string.widgets_category_other)
+                    }
+                    val isSelected = selectedCategory == category
+                    val chipShape = RoundedCornerShape(AuroraRadii.input)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = AuroraSpacing.minTouchTarget,
+                                minHeight = AuroraSpacing.minTouchTarget,
+                            )
+                            .clip(chipShape)
+                            .background(if (isSelected) palette.accent else palette.surfaceVariant)
+                            .border(
+                                width = 1.dp,
+                                color = if (isSelected) palette.accent else palette.outline.copy(alpha = 0.35f),
+                                shape = chipShape,
+                            )
+                            .auroraFocusRing(chipShape)
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.Tab,
+                                onClick = { selectedCategory = category },
+                            )
+                            .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.xs),
+                    ) {
+                        Text(
+                            text = chipLabel,
+                            style = AuroraTypography.labelMedium,
+                            color = if (isSelected) palette.onAccent else palette.onSurface,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
 
             when {
                 state.isLoading -> {
@@ -410,7 +611,7 @@ fun WidgetPickerOverlay(
                     }
                 }
 
-                filteredGroups.isEmpty() && !state.showSmartGlanceCandidate -> {
+                filteredGroups.isEmpty() && !showSmartGlanceItem -> {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                         modifier = Modifier
@@ -438,10 +639,10 @@ fun WidgetPickerOverlay(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        if (state.showSmartGlanceCandidate && (state.query.isBlank() || "aurora smart glance jam clock google search".contains(state.query.trim().lowercase()))) {
+                        if (showSmartGlanceItem) {
                             item(key = "hdr_aurora_system", span = { GridItemSpan(maxLineSpan) }) {
                                 Text(
-                                    text = "Aurora Launcher",
+                                    text = auroraAppName,
                                     style = AuroraTypography.titleSmall,
                                     color = palette.accent,
                                     fontWeight = FontWeight.SemiBold,
@@ -454,7 +655,7 @@ fun WidgetPickerOverlay(
                                         if (state.desktopLocked) {
                                             onShowMessage(lockedNotice)
                                         } else {
-                                            viewModel.restoreSmartHeader {
+                                            viewModel.restoreSmartHeader(gridSpec) {
                                                 onShowMessage(addedNotice)
                                                 onDismiss()
                                             }
@@ -567,7 +768,10 @@ private fun SmartGlanceCandidateCard(
                 contentColor = palette.onAccent,
             ),
             shape = RoundedCornerShape(AuroraRadii.input),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier
+                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Add,
@@ -579,6 +783,8 @@ private fun SmartGlanceCandidateCard(
                 text = stringResource(R.string.widgets_add_button),
                 style = AuroraTypography.labelMedium,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -707,8 +913,9 @@ private fun WidgetCandidateCard(
             shape = RoundedCornerShape(AuroraRadii.input),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(34.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
         ) {
             Text(
                 text = stringResource(R.string.widgets_add_button),
@@ -716,6 +923,7 @@ private fun WidgetCandidateCard(
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -733,18 +941,53 @@ fun WidgetHostSlot(
     onRemove: (ItemId) -> Unit,
     onLongPressEnterEdit: () -> Unit,
     modifier: Modifier = Modifier,
+    onShowMessage: ((String) -> Unit)? = null,
+    onWidgetConfigured: ((AppWidgetId) -> Unit)? = null,
 ) {
     val palette = AuroraTheme.palette
+    val context = LocalContext.current
     val errorText = stringResource(R.string.widgets_error_card)
     val missingText = stringResource(R.string.widgets_missing_provider)
+    val rebindNeededText = stringResource(R.string.widgets_rebind_needed)
+    val needsConfigCta = stringResource(R.string.widgets_needs_config_cta)
     val cardShape = RoundedCornerShape(22.dp)
     var showResizeDialog by remember { mutableStateOf(false) }
+    var locallyConfigured by remember(widget.id, widget.appWidgetId.value, widget.status) {
+        mutableStateOf(false)
+    }
+    var hostViewUnavailable by remember(widget.id, widget.appWidgetId.value, widget.status, locallyConfigured) {
+        mutableStateOf(
+            widget.status == WidgetStatus.ACTIVE &&
+                hostManager.getProviderInfo(widget.appWidgetId.value) == null,
+        )
+    }
+
+    val reconfigLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            locallyConfigured = true
+            hostViewUnavailable = hostManager.getProviderInfo(widget.appWidgetId.value) == null
+            onWidgetConfigured?.invoke(widget.appWidgetId)
+        }
+    }
+
+    val reportFeedback: (String) -> Unit = { msg ->
+        if (onShowMessage != null) {
+            onShowMessage(msg)
+        } else {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val shrinkW = stringResource(R.string.widgets_resize_smaller_w)
     val expandW = stringResource(R.string.widgets_resize_larger_w)
     val shrinkH = stringResource(R.string.widgets_resize_smaller_h)
     val expandH = stringResource(R.string.widgets_resize_larger_h)
     val removeLabel = stringResource(R.string.action_remove)
+    val resizeBounds = remember(widget.minSpanX, widget.maxSpanX, widget.minSpanY, widget.maxSpanY, gridSpec) {
+        computeWidgetResizeBounds(widget, gridSpec)
+    }
 
     val reduceMotion = AuroraTheme.reduceMotion
     val rotationAnim = if (isEditMode && !reduceMotion) {
@@ -768,16 +1011,16 @@ fun WidgetHostSlot(
             .clip(cardShape)
             .semantics {
                 customActions = buildList {
-                    if (widget.spanX > widget.minSpanX) {
+                    if (widget.spanX > resizeBounds.minW) {
                         add(CustomAccessibilityAction(shrinkW) { onResize(widget.id, widget.spanX - 1, widget.spanY); true })
                     }
-                    if (widget.spanX < minOf(widget.maxSpanX, gridSpec.columns)) {
+                    if (widget.spanX < resizeBounds.maxW) {
                         add(CustomAccessibilityAction(expandW) { onResize(widget.id, widget.spanX + 1, widget.spanY); true })
                     }
-                    if (widget.spanY > widget.minSpanY) {
+                    if (widget.spanY > resizeBounds.minH) {
                         add(CustomAccessibilityAction(shrinkH) { onResize(widget.id, widget.spanX, widget.spanY - 1); true })
                     }
-                    if (widget.spanY < minOf(widget.maxSpanY, gridSpec.rows)) {
+                    if (widget.spanY < resizeBounds.maxH) {
                         add(CustomAccessibilityAction(expandH) { onResize(widget.id, widget.spanX, widget.spanY + 1); true })
                     }
                     add(CustomAccessibilityAction(removeLabel) { onRemove(widget.id); true })
@@ -794,97 +1037,179 @@ fun WidgetHostSlot(
                 }
             ),
     ) {
-        if (widget.status == WidgetStatus.PROVIDER_MISSING || widget.status == WidgetStatus.ERROR) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(palette.surfaceVariant)
-                    .padding(AuroraSpacing.md),
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+        when {
+            widget.status == WidgetStatus.NEEDS_CONFIG && !locallyConfigured -> {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.surfaceVariant)
+                        .border(1.dp, palette.accent.copy(alpha = 0.35f), cardShape)
+                        .auroraFocusRing(cardShape)
+                        .clickable(
+                            enabled = !isEditMode,
+                            role = Role.Button,
+                            onClickLabel = needsConfigCta,
+                        ) {
+                            val configIntent = hostManager.createConfigurationIntent(widget.appWidgetId.value)
+                            if (configIntent != null) {
+                                runCatching { reconfigLauncher.launch(configIntent) }.onFailure {
+                                    reportFeedback(errorText)
+                                }
+                            } else {
+                                reportFeedback(rebindNeededText)
+                            }
+                        }
+                        .padding(AuroraSpacing.sm),
                 ) {
-                    Text(
-                        text = if (widget.status == WidgetStatus.PROVIDER_MISSING) missingText else errorText,
-                        style = AuroraTypography.bodyMedium,
-                        color = palette.onSurface,
-                    )
-                    IconButton(onClick = { onRemove(widget.id) }) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                    ) {
                         Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = removeLabel,
-                            tint = palette.error,
+                            imageVector = Icons.Outlined.Tune,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = needsConfigCta,
+                            style = AuroraTypography.bodyMedium,
+                            color = palette.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
-        } else {
-            AndroidView(
-                factory = { ctx ->
-                    hostManager.createHostView(ctx, widget.appWidgetId.value, errorText)
-                        ?: android.widget.FrameLayout(ctx)
-                },
-                update = { view ->
-                    (view as? app.aurora.launcher.core.platform.SafeAppWidgetHostView)
-                        ?.setDragFrozen(isDragging || isEditMode)
-                    (view as? android.appwidget.AppWidgetHostView)?.let { hostView ->
-                        hostManager.updateWidgetSize(
-                            view = hostView,
-                            appWidgetId = widget.appWidgetId.value,
-                            spanX = widget.spanX,
-                            spanY = widget.spanY,
-                            gridSpec = gridSpec,
-                        )
+
+            widget.status == WidgetStatus.PROVIDER_MISSING || widget.status == WidgetStatus.ERROR || hostViewUnavailable -> {
+                val isProviderInstalled = remember(widget.provider.packageName, widget.status) {
+                    if (widget.status != WidgetStatus.PROVIDER_MISSING) {
+                        false
+                    } else {
+                        runCatching {
+                            @Suppress("DEPRECATION")
+                            context.packageManager.getPackageInfo(widget.provider.packageName, 0)
+                            true
+                        }.getOrDefault(false)
                     }
-                },
-                onRelease = { view ->
-                    (view as? app.aurora.launcher.core.platform.SafeAppWidgetHostView)
-                        ?.setDragFrozen(false)
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+                }
+                val cardMessage = when {
+                    widget.status == WidgetStatus.ERROR -> errorText
+                    hostViewUnavailable || isProviderInstalled -> rebindNeededText
+                    else -> missingText
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.surfaceVariant)
+                        .border(1.dp, palette.outline.copy(alpha = 0.3f), cardShape)
+                        .padding(AuroraSpacing.sm),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                    ) {
+                        Text(
+                            text = cardMessage,
+                            style = AuroraTypography.bodySmall,
+                            color = palette.onSurface,
+                            textAlign = TextAlign.Center,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        IconButton(
+                            onClick = { onRemove(widget.id) },
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = removeLabel,
+                                tint = palette.error,
+                            )
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                AndroidView(
+                    factory = { ctx ->
+                        val created = hostManager.createHostView(ctx, widget.appWidgetId.value, errorText)
+                        if (created == null) {
+                            hostViewUnavailable = true
+                            android.widget.FrameLayout(ctx)
+                        } else {
+                            created
+                        }
+                    },
+                    update = { view ->
+                        (view as? app.aurora.launcher.core.platform.SafeAppWidgetHostView)
+                            ?.setDragFrozen(isDragging || isEditMode)
+                        (view as? android.appwidget.AppWidgetHostView)?.let { hostView ->
+                            hostManager.updateWidgetSize(
+                                view = hostView,
+                                appWidgetId = widget.appWidgetId.value,
+                                spanX = widget.spanX,
+                                spanY = widget.spanY,
+                                gridSpec = gridSpec,
+                            )
+                        }
+                    },
+                    onRelease = { view ->
+                        (view as? app.aurora.launcher.core.platform.SafeAppWidgetHostView)
+                            ?.setDragFrozen(false)
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
 
         if (isEditMode) {
-            // iOS-style minus badge at TopStart
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp)
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xDD3A3A3C))
-                    .clickable { onRemove(widget.id) },
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Remove,
-                    contentDescription = removeLabel,
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
+            AuroraRemoveBadge(
+                contentDescription = removeLabel,
+                onClick = { onRemove(widget.id) },
+                modifier = Modifier.align(Alignment.TopStart),
+            )
 
-            // Universal resize button at TopEnd
+            val resizeLabel = stringResource(R.string.widgets_resize_dialog_title)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(26.dp)
+                    .size(AuroraSpacing.minTouchTarget)
                     .clip(CircleShape)
-                    .background(palette.surface.copy(alpha = 0.92f))
-                    .border(0.5.dp, palette.glassHairline.copy(alpha = 0.3f), CircleShape)
-                    .clickable { showResizeDialog = true },
+                    .auroraFocusRing(CircleShape)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = resizeLabel,
+                        onClick = { showResizeDialog = true },
+                    ),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.AspectRatio,
-                    contentDescription = stringResource(R.string.widgets_resize_dialog_title),
-                    tint = palette.accent,
-                    modifier = Modifier.size(15.dp),
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(palette.surface.copy(alpha = 0.96f))
+                        .border(1.dp, palette.outline, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AspectRatio,
+                        contentDescription = resizeLabel,
+                        tint = palette.accent,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
             }
         }
     }
@@ -908,8 +1233,11 @@ fun WidgetResizeDialog(
     onDismiss: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
-    var currentW by remember(widget.spanX) { mutableIntStateOf(widget.spanX) }
-    var currentH by remember(widget.spanY) { mutableIntStateOf(widget.spanY) }
+    val bounds = remember(widget.minSpanX, widget.maxSpanX, widget.minSpanY, widget.maxSpanY, gridSpec) {
+        computeWidgetResizeBounds(widget, gridSpec)
+    }
+    var currentW by remember(widget.spanX, bounds) { mutableIntStateOf(bounds.clampWidth(widget.spanX)) }
+    var currentH by remember(widget.spanY, bounds) { mutableIntStateOf(bounds.clampHeight(widget.spanY)) }
 
     Dialog(onDismissRequest = onDismiss) {
         Box(
@@ -923,6 +1251,9 @@ fun WidgetResizeDialog(
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -934,10 +1265,18 @@ fun WidgetResizeDialog(
                         style = AuroraTypography.titleMedium,
                         color = palette.onSurface,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = AuroraSpacing.minTouchTarget,
+                                minHeight = AuroraSpacing.minTouchTarget,
+                            )
+                            .auroraFocusRing(CircleShape),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
@@ -954,46 +1293,61 @@ fun WidgetResizeDialog(
                     fontWeight = FontWeight.SemiBold,
                 )
 
-                Text(
-                    text = stringResource(R.string.widgets_resize_presets),
-                    style = AuroraTypography.labelMedium,
-                    color = palette.onSurfaceSecondary,
-                    fontWeight = FontWeight.Medium,
+                val allPresets = listOf(
+                    Pair(stringResource(R.string.widgets_resize_preset_2x2), Pair(2, 2)),
+                    Pair(stringResource(R.string.widgets_resize_preset_4x1), Pair(4, 1)),
+                    Pair(stringResource(R.string.widgets_resize_preset_4x2), Pair(4, 2)),
+                    Pair(stringResource(R.string.widgets_resize_preset_4x3), Pair(4, 3)),
+                    Pair(stringResource(R.string.widgets_resize_preset_4x4), Pair(4, 4)),
                 )
+                val validPresets = remember(allPresets, bounds) {
+                    allPresets.filter { (_, dim) -> bounds.allowsPreset(dim.first, dim.second) }
+                }
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    val presets = listOf(
-                        Pair(stringResource(R.string.widgets_resize_preset_2x2), Pair(2, 2)),
-                        Pair(stringResource(R.string.widgets_resize_preset_4x1), Pair(4, 1)),
-                        Pair(stringResource(R.string.widgets_resize_preset_4x2), Pair(4, 2)),
-                        Pair(stringResource(R.string.widgets_resize_preset_4x3), Pair(4, 3)),
-                        Pair(stringResource(R.string.widgets_resize_preset_4x4), Pair(4, 4)),
+                if (validPresets.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.widgets_resize_presets),
+                        style = AuroraTypography.labelMedium,
+                        color = palette.onSurfaceSecondary,
+                        fontWeight = FontWeight.Medium,
                     )
-                    presets.forEach { (label, dim) ->
-                        val (pw, ph) = dim
-                        val isSelected = currentW == pw && currentH == ph
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSelected) palette.accent else palette.surfaceVariant)
-                                .clickable {
-                                    currentW = pw
-                                    currentH = ph
-                                    onResize(pw, ph)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = label,
-                                style = AuroraTypography.labelSmall,
-                                color = if (isSelected) palette.onAccent else palette.onSurface,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        validPresets.forEach { (label, dim) ->
+                            val clampedW = bounds.clampWidth(dim.first)
+                            val clampedH = bounds.clampHeight(dim.second)
+                            val isSelected = currentW == clampedW && currentH == clampedH
+                            val presetShape = RoundedCornerShape(AuroraRadii.input)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .defaultMinSize(
+                                        minWidth = AuroraSpacing.minTouchTarget,
+                                        minHeight = AuroraSpacing.minTouchTarget,
+                                    )
+                                    .clip(presetShape)
+                                    .background(if (isSelected) palette.accent else palette.surfaceVariant)
+                                    .auroraFocusRing(presetShape)
+                                    .clickable(role = Role.Button) {
+                                        currentW = clampedW
+                                        currentH = clampedH
+                                        onResize(clampedW, clampedH)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = AuroraTypography.labelMedium,
+                                    color = if (isSelected) palette.onAccent else palette.onSurface,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -1014,18 +1368,23 @@ fun WidgetResizeDialog(
                     ) {
                         IconButton(
                             onClick = {
-                                if (currentW > 1) {
-                                    currentW -= 1
+                                if (currentW > bounds.minW) {
+                                    currentW = bounds.clampWidth(currentW - 1)
                                     onResize(currentW, currentH)
                                 }
                             },
-                            enabled = currentW > 1,
-                            modifier = Modifier.size(36.dp),
+                            enabled = currentW > bounds.minW,
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Remove,
                                 contentDescription = stringResource(R.string.widgets_resize_smaller_w),
-                                tint = if (currentW > 1) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.3f),
+                                tint = if (currentW > bounds.minW) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.3f),
                             )
                         }
                         Text(
@@ -1036,18 +1395,23 @@ fun WidgetResizeDialog(
                         )
                         IconButton(
                             onClick = {
-                                if (currentW < gridSpec.columns) {
-                                    currentW += 1
+                                if (currentW < bounds.maxW) {
+                                    currentW = bounds.clampWidth(currentW + 1)
                                     onResize(currentW, currentH)
                                 }
                             },
-                            enabled = currentW < gridSpec.columns,
-                            modifier = Modifier.size(36.dp),
+                            enabled = currentW < bounds.maxW,
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Add,
                                 contentDescription = stringResource(R.string.widgets_resize_larger_w),
-                                tint = if (currentW < gridSpec.columns) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.3f),
+                                tint = if (currentW < bounds.maxW) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.3f),
                             )
                         }
                     }
@@ -1069,18 +1433,23 @@ fun WidgetResizeDialog(
                     ) {
                         IconButton(
                             onClick = {
-                                if (currentH > 1) {
-                                    currentH -= 1
+                                if (currentH > bounds.minH) {
+                                    currentH = bounds.clampHeight(currentH - 1)
                                     onResize(currentW, currentH)
                                 }
                             },
-                            enabled = currentH > 1,
-                            modifier = Modifier.size(36.dp),
+                            enabled = currentH > bounds.minH,
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Remove,
                                 contentDescription = stringResource(R.string.widgets_resize_smaller_h),
-                                tint = if (currentH > 1) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.3f),
+                                tint = if (currentH > bounds.minH) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.3f),
                             )
                         }
                         Text(
@@ -1091,18 +1460,23 @@ fun WidgetResizeDialog(
                         )
                         IconButton(
                             onClick = {
-                                if (currentH < gridSpec.rows) {
-                                    currentH += 1
+                                if (currentH < bounds.maxH) {
+                                    currentH = bounds.clampHeight(currentH + 1)
                                     onResize(currentW, currentH)
                                 }
                             },
-                            enabled = currentH < gridSpec.rows,
-                            modifier = Modifier.size(36.dp),
+                            enabled = currentH < bounds.maxH,
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Add,
                                 contentDescription = stringResource(R.string.widgets_resize_larger_h),
-                                tint = if (currentH < gridSpec.rows) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.3f),
+                                tint = if (currentH < bounds.maxH) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.3f),
                             )
                         }
                     }
@@ -1117,12 +1491,15 @@ fun WidgetResizeDialog(
                     shape = RoundedCornerShape(AuroraRadii.input),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp),
+                        .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                        .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                 ) {
                     Text(
                         text = stringResource(R.string.action_done),
                         style = AuroraTypography.labelLarge,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1142,13 +1519,33 @@ fun WidgetStackSlot(
     onRemove: (ItemId) -> Unit,
     onLongPressEnterEdit: () -> Unit,
     modifier: Modifier = Modifier,
+    onShowMessage: ((String) -> Unit)? = null,
+    onWidgetConfigured: ((AppWidgetId) -> Unit)? = null,
+    onReorderStack: ((ItemId, Int, Int) -> Unit)? = null,
+    onUnstackWidget: ((ItemId, ItemId) -> Unit)? = null,
 ) {
     val palette = AuroraTheme.palette
+    val context = LocalContext.current
     val count = stack.widgets.size.coerceAtLeast(1)
     val initialPage = stack.activeIndex.coerceIn(0, count - 1)
     val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { count })
     val scope = rememberCoroutineScope()
     val nextActionLabel = stringResource(R.string.widgets_stack_next)
+    val manageStackCd = stringResource(R.string.widget_stack_manage_cd)
+    var showManageDialog by remember(stack.id) { mutableStateOf(false) }
+
+    LaunchedEffect(stack.widgets.size) {
+        if (stack.widgets.size <= 1 && showManageDialog) {
+            showManageDialog = false
+        }
+    }
+
+    LaunchedEffect(stack.activeIndex, count) {
+        val target = stack.activeIndex.coerceIn(0, count - 1)
+        if (pagerState.currentPage != target && !pagerState.isScrollInProgress) {
+            pagerState.scrollToPage(target)
+        }
+    }
 
     LaunchedEffect(pagerState.settledPage) {
         if (pagerState.settledPage != stack.activeIndex) {
@@ -1164,6 +1561,10 @@ fun WidgetStackSlot(
                         scope.launch {
                             pagerState.animateScrollToPage((pagerState.currentPage + 1) % count)
                         }
+                        true
+                    },
+                    CustomAccessibilityAction(manageStackCd) {
+                        showManageDialog = true
                         true
                     },
                 )
@@ -1187,6 +1588,8 @@ fun WidgetStackSlot(
                     onRemove = { childId -> onRemove(childId) },
                     onLongPressEnterEdit = onLongPressEnterEdit,
                     modifier = Modifier.fillMaxSize(),
+                    onShowMessage = onShowMessage,
+                    onWidgetConfigured = onWidgetConfigured,
                 )
             }
         }
@@ -1213,5 +1616,284 @@ fun WidgetStackSlot(
                 }
             }
         }
+
+        if (isEditMode && count > 1) {
+            // BottomStart avoids overlap with TopStart remove badge, TopEnd resize badge, and CenterEnd page dots.
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .size(AuroraSpacing.minTouchTarget)
+                    .clip(CircleShape)
+                    .auroraFocusRing(CircleShape)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = manageStackCd,
+                        onClick = { showManageDialog = true },
+                    ),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(palette.surface.copy(alpha = 0.96f))
+                        .border(1.dp, palette.outline, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Layers,
+                        contentDescription = manageStackCd,
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
     }
+
+    if (showManageDialog && stack.widgets.size > 1) {
+        WidgetStackManageDialog(
+            stack = stack,
+            activeIndex = pagerState.currentPage.coerceIn(0, stack.widgets.lastIndex),
+            hostManager = hostManager,
+            onSelectActive = { idx ->
+                scope.launch {
+                    pagerState.animateScrollToPage(idx)
+                }
+                onActiveIndexChange(stack.id, idx)
+            },
+            onMoveUp = { idx ->
+                if (idx > 0) {
+                    onReorderStack?.invoke(stack.id, idx, idx - 1)
+                }
+            },
+            onMoveDown = { idx ->
+                if (idx < stack.widgets.lastIndex) {
+                    onReorderStack?.invoke(stack.id, idx, idx + 1)
+                }
+            },
+            onUnstack = { childId ->
+                onUnstackWidget?.invoke(stack.id, childId)
+            },
+            onRemoveChild = { childId ->
+                onRemove(childId)
+            },
+            canReorder = onReorderStack != null,
+            canUnstack = onUnstackWidget != null,
+            onDismiss = { showManageDialog = false },
+        )
+    }
+}
+
+internal fun resolveWidgetStackDisplayLabel(
+    widget: WorkspaceItem.Widget,
+    index: Int,
+    resolvedProviderLabel: String? = null,
+): String {
+    return widget.label.trim().takeIf { it.isNotEmpty() }
+        ?: resolvedProviderLabel?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "Widget #${index + 1}"
+}
+
+@Composable
+private fun WidgetStackManageDialog(
+    stack: WorkspaceItem.WidgetStack,
+    activeIndex: Int,
+    hostManager: AppWidgetHostManager,
+    onSelectActive: (Int) -> Unit,
+    onMoveUp: (Int) -> Unit,
+    onMoveDown: (Int) -> Unit,
+    onUnstack: (ItemId) -> Unit,
+    onRemoveChild: (ItemId) -> Unit,
+    canReorder: Boolean,
+    canUnstack: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val palette = AuroraTheme.palette
+    val context = LocalContext.current
+    val moveUpCd = stringResource(R.string.widget_stack_move_up)
+    val moveDownCd = stringResource(R.string.widget_stack_move_down)
+    val unstackLabel = stringResource(R.string.widget_stack_unstack)
+    val removeLabel = stringResource(R.string.action_remove)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.widget_stack_manage_title),
+                    style = AuroraTypography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.widget_stack_count_label, stack.widgets.size),
+                    style = AuroraTypography.bodySmall,
+                    color = palette.onSurfaceSecondary,
+                )
+            }
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                stack.widgets.forEachIndexed { idx, child ->
+                    val providerLabel = remember(child.appWidgetId.value) {
+                        hostManager.getProviderInfo(child.appWidgetId.value)?.let { info ->
+                            runCatching { info.loadLabel(context.packageManager)?.toString() }.getOrNull()
+                        }
+                    }
+                    val displayLabel = resolveWidgetStackDisplayLabel(child, idx, providerLabel)
+                    val isActive = idx == activeIndex
+                    val itemShape = RoundedCornerShape(AuroraRadii.input)
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(itemShape)
+                            .background(if (isActive) palette.accent.copy(alpha = 0.12f) else palette.surfaceVariant)
+                            .border(
+                                width = 1.dp,
+                                color = if (isActive) palette.accent else palette.outline.copy(alpha = 0.25f),
+                                shape = itemShape,
+                            )
+                            .auroraFocusRing(itemShape)
+                            .clickable(role = Role.Button) { onSelectActive(idx) }
+                            .padding(horizontal = AuroraSpacing.sm, vertical = AuroraSpacing.xs),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 36.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isActive) palette.accent else palette.surface),
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    style = AuroraTypography.labelSmall,
+                                    color = if (isActive) palette.onAccent else palette.onSurface,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Text(
+                                text = displayLabel,
+                                style = AuroraTypography.bodyMedium,
+                                color = palette.onSurface,
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                if (canReorder) {
+                                    IconButton(
+                                        onClick = { onMoveUp(idx) },
+                                        enabled = idx > 0,
+                                        modifier = Modifier
+                                            .defaultMinSize(
+                                                minWidth = AuroraSpacing.minTouchTarget,
+                                                minHeight = AuroraSpacing.minTouchTarget,
+                                            )
+                                            .auroraFocusRing(CircleShape),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ArrowUpward,
+                                            contentDescription = moveUpCd,
+                                            tint = if (idx > 0) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.35f),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onMoveDown(idx) },
+                                        enabled = idx < stack.widgets.lastIndex,
+                                        modifier = Modifier
+                                            .defaultMinSize(
+                                                minWidth = AuroraSpacing.minTouchTarget,
+                                                minHeight = AuroraSpacing.minTouchTarget,
+                                            )
+                                            .auroraFocusRing(CircleShape),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ArrowDownward,
+                                            contentDescription = moveDownCd,
+                                            tint = if (idx < stack.widgets.lastIndex) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.35f),
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                if (canUnstack) {
+                                    TextButton(
+                                        onClick = { onUnstack(child.id) },
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.OpenInNew,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = unstackLabel,
+                                            style = AuroraTypography.labelMedium,
+                                            color = palette.accent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRemoveChild(child.id) },
+                                    modifier = Modifier
+                                        .defaultMinSize(
+                                            minWidth = AuroraSpacing.minTouchTarget,
+                                            minHeight = AuroraSpacing.minTouchTarget,
+                                        )
+                                        .auroraFocusRing(CircleShape),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = removeLabel,
+                                        tint = palette.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_done))
+            }
+        },
+    )
 }

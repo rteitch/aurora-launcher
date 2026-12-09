@@ -208,4 +208,42 @@ class LaunchAppUseCaseTest {
         assertEquals(1, gateway.launchedBounds.size)
         assertTrue(gateway.launchedBounds.first() === expectedBounds)
     }
+
+    @Test
+    fun `prepareLaunch enforces biometric lock per exact activityClass in multi-activity packages`() = runTest {
+        val unlockedActivityKey = ComponentKey("com.example.suite", "ReaderActivity", 0L)
+        val lockedActivityKey = ComponentKey("com.example.suite", "VaultActivity", 0L)
+        val readerApp = AppEntry(unlockedActivityKey, "Suite Reader", "suite reader", isLocked = false)
+        val vaultApp = AppEntry(lockedActivityKey, "Suite Vault", "suite vault", isLocked = true)
+
+        val appCatalog = FakeAppCatalogRepository(listOf(readerApp, vaultApp))
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(biometricAppLockEnabled = true))
+        val gateway = FakeLauncherAppsGateway()
+        val useCase = LaunchAppUseCase(appCatalog, settingsRepo, gateway)
+
+        val readerRes = useCase.prepareLaunch(LaunchTarget.Component(unlockedActivityKey))
+        assertTrue(readerRes is LaunchAppResult.Success)
+        assertEquals(listOf(unlockedActivityKey), gateway.launchedActivities)
+
+        val vaultRes = useCase.prepareLaunch(LaunchTarget.Component(lockedActivityKey))
+        assertTrue(vaultRes is LaunchAppResult.BiometricRequired)
+        assertEquals("Suite Vault", (vaultRes as LaunchAppResult.BiometricRequired).appLabel)
+        assertEquals(1, gateway.launchedActivities.size)
+    }
+
+    @Test
+    fun `prepareLaunch returns QuietModeUnpausing without incrementing launchCount on async quiet unpause`() = runTest {
+        val appCatalog = FakeAppCatalogRepository(listOf(quietModeApp))
+        val settingsRepo = FakeSettingsRepository()
+        val gateway = FakeLauncherAppsGateway(
+            nextLaunchResult = app.aurora.launcher.core.common.SystemResult.Failure(
+                app.aurora.launcher.core.platform.LauncherAppsGateway.QUIET_MODE_UNPAUSING_REASON,
+            ),
+        )
+        val useCase = LaunchAppUseCase(appCatalog, settingsRepo, gateway)
+
+        val result = useCase.prepareLaunch(LaunchTarget.Component(quietModeKey))
+        assertTrue(result is LaunchAppResult.QuietModeUnpausing)
+        assertEquals(quietModeKey.packageName, (result as LaunchAppResult.QuietModeUnpausing).packageName)
+    }
 }

@@ -154,11 +154,13 @@ object GridOccupancyEngine {
         spanX: Int,
         spanY: Int,
         ignoreItemId: ItemId? = null,
+        minRow: Int = 0,
     ): Pair<Int, Int>? {
-        if (spanX > columns || spanY > rows) return null
+        val startRow = minRow.coerceAtLeast(0)
+        if (spanX > columns || spanY > rows || startRow > rows - spanY) return null
         if (columns * rows <= 64) {
             val occupiedMask = buildOccupancyBitmask(items, columns, rows, ignoreItemId)
-            for (y in 0..(rows - spanY)) {
+            for (y in startRow..(rows - spanY)) {
                 for (x in 0..(columns - spanX)) {
                     var targetMask = 0L
                     for (dy in 0 until spanY) {
@@ -174,7 +176,7 @@ object GridOccupancyEngine {
             return null
         }
         val grid = buildOccupancyGrid(items, columns, rows, ignoreItemId)
-        for (y in 0..(rows - spanY)) {
+        for (y in startRow..(rows - spanY)) {
             for (x in 0..(columns - spanX)) {
                 var free = true
                 for (dy in 0 until spanY) {
@@ -327,27 +329,45 @@ object GridOccupancyEngine {
     }
 
     /**
-     * Enforces E17 (1-item folder/stack auto-dissolution) and E19 (empty page pruning + 15-page ceiling).
+     * Enforces E17 (1-item folder/stack auto-dissolution) and optional E19 empty page pruning.
+     * Intentional empty pages are preserved unless [pruneEmptyPages] is true, and non-empty pages
+     * beyond [MAX_PAGES] are never silently discarded.
      */
-    fun normalizeSnapshot(snapshot: WorkspaceSnapshot): WorkspaceSnapshot {
+    fun normalizeSnapshot(
+        snapshot: WorkspaceSnapshot,
+        pruneEmptyPages: Boolean = false,
+    ): WorkspaceSnapshot {
         val normalizedDock = snapshot.dockItems
             .mapNotNull { normalizeContainerItem(it) }
             .sortedBy { dockRank(it) }
             .mapIndexed { idx, item -> rebindDockRank(item, idx) }
 
-        val nonEmptyPages = snapshot.pages
+        val normalizedPages = snapshot.pages
             .sortedBy { it.position }
             .map { page ->
                 page.copy(items = page.items.mapNotNull { normalizeContainerItem(it) })
             }
-            .filter { it.items.isNotEmpty() }
-            .take(MAX_PAGES)
+            .let { pages ->
+                if (pruneEmptyPages) {
+                    pages.filter { it.items.isNotEmpty() }
+                } else {
+                    pages
+                }
+            }
 
-        val finalPages = if (nonEmptyPages.isEmpty()) {
+        val cappedPages = if (normalizedPages.size <= MAX_PAGES) {
+            normalizedPages
+        } else {
+            val head = normalizedPages.take(MAX_PAGES)
+            val nonEmptyTail = normalizedPages.drop(MAX_PAGES).filter { it.items.isNotEmpty() }
+            head + nonEmptyTail
+        }
+
+        val finalPages = if (cappedPages.isEmpty()) {
             val fallbackId = snapshot.pages.firstOrNull()?.id ?: PageId(1L)
             listOf(WorkspacePage(id = fallbackId, position = 0, items = emptyList()))
         } else {
-            nonEmptyPages.mapIndexed { idx, page -> page.copy(position = idx) }
+            cappedPages.mapIndexed { idx, page -> page.copy(position = idx) }
         }
 
         return snapshot.copy(
@@ -364,6 +384,7 @@ object GridOccupancyEngine {
         snapshot: WorkspaceSnapshot,
         targetSpec: GridSpec,
         nextPageIdGenerator: (Int) -> PageId,
+        reservePage0TopRow: Boolean = false,
     ): WorkspaceSnapshot {
         val orderedSourceItems = snapshot.pages
             .sortedBy { it.position }
@@ -399,7 +420,15 @@ object GridOccupancyEngine {
             var pageIdx = 0
             while (!placed && pageIdx < MAX_PAGES) {
                 val (pageId, pageItems) = ensurePage(pageIdx)
-                val free = findFirstFreeSpan(pageItems, targetSpec.columns, targetSpec.rows, spanX, spanY)
+                val minRow = if (pageIdx == 0 && reservePage0TopRow && targetSpec.rows > 1) 1 else 0
+                val free = findFirstFreeSpan(
+                    items = pageItems,
+                    columns = targetSpec.columns,
+                    rows = targetSpec.rows,
+                    spanX = spanX,
+                    spanY = spanY,
+                    minRow = minRow,
+                )
                 if (free != null) {
                     pageItems.add(rebindDesktopPosition(clamped, pageId, free.first, free.second))
                     placed = true
@@ -424,7 +453,15 @@ object GridOccupancyEngine {
             var pageIdx = 0
             while (!placed && pageIdx < MAX_PAGES) {
                 val (pageId, pageItems) = ensurePage(pageIdx)
-                val free = findFirstFreeSpan(pageItems, targetSpec.columns, targetSpec.rows, 1, 1)
+                val minRow = if (pageIdx == 0 && reservePage0TopRow && targetSpec.rows > 1) 1 else 0
+                val free = findFirstFreeSpan(
+                    items = pageItems,
+                    columns = targetSpec.columns,
+                    rows = targetSpec.rows,
+                    spanX = 1,
+                    spanY = 1,
+                    minRow = minRow,
+                )
                 if (free != null) {
                     pageItems.add(rebindDesktopPosition(spilled, pageId, free.first, free.second))
                     placed = true
@@ -439,11 +476,12 @@ object GridOccupancyEngine {
         }
 
         return normalizeSnapshot(
-            WorkspaceSnapshot(
+            snapshot = WorkspaceSnapshot(
                 pages = resultPages,
                 dockItems = keptDock,
                 gridSpec = targetSpec,
             ),
+            pruneEmptyPages = true,
         )
     }
 
@@ -451,7 +489,11 @@ object GridOccupancyEngine {
      * Compacts all desktop items across pages in row-major continuous flow (iOS style).
      * Fills all empty gaps by shifting subsequent items forward and pruning trailing empty pages.
      */
-    fun packWorkspace(snapshot: WorkspaceSnapshot): WorkspaceSnapshot {
+    fun packWorkspace(
+        snapshot: WorkspaceSnapshot,
+        reservePage0TopRow: Boolean = false,
+        nextPageIdGenerator: ((Int) -> PageId)? = null,
+    ): WorkspaceSnapshot {
         val targetSpec = snapshot.gridSpec
         val cols = targetSpec.columns
         val rows = targetSpec.rows
@@ -469,12 +511,16 @@ object GridOccupancyEngine {
             }
 
         val existingPageIds = snapshot.pages.sortedBy { it.position }.map { it.id }
+        val maxExistingId = existingPageIds.maxOfOrNull { it.value } ?: 0L
         val builtPages = mutableListOf<MutableList<WorkspaceItem>>()
         val pageIds = mutableListOf<PageId>()
 
         fun ensurePage(index: Int): Pair<PageId, MutableList<WorkspaceItem>> {
             while (builtPages.size <= index) {
-                val id = existingPageIds.getOrElse(builtPages.size) { PageId((builtPages.size + 1).toLong()) }
+                val id = existingPageIds.getOrElse(builtPages.size) {
+                    nextPageIdGenerator?.invoke(builtPages.size)
+                        ?: PageId(maxExistingId + builtPages.size + 1L)
+                }
                 pageIds.add(id)
                 builtPages.add(mutableListOf())
             }
@@ -490,7 +536,15 @@ object GridOccupancyEngine {
             var pageIdx = 0
             while (!placed && pageIdx < MAX_PAGES) {
                 val (pageId, pageItems) = ensurePage(pageIdx)
-                val free = findFirstFreeSpan(pageItems, cols, rows, spanX, spanY)
+                val minRow = if (pageIdx == 0 && reservePage0TopRow && rows > 1) 1 else 0
+                val free = findFirstFreeSpan(
+                    items = pageItems,
+                    columns = cols,
+                    rows = rows,
+                    spanX = spanX,
+                    spanY = spanY,
+                    minRow = minRow,
+                )
                 if (free != null) {
                     pageItems.add(rebindDesktopPosition(clamped, pageId, free.first, free.second))
                     placed = true
@@ -505,9 +559,251 @@ object GridOccupancyEngine {
         }
 
         return normalizeSnapshot(
-            snapshot.copy(
+            snapshot = snapshot.copy(
                 pages = resultPages,
             ),
+            pruneEmptyPages = true,
+        )
+    }
+
+    /**
+     * Shifts any items currently occupying row 0 on Page 0 down to free cells (or subsequent pages)
+     * so the Smart Glance Header can be restored without colliding with existing items.
+     */
+    fun shiftPage0TopRowDown(
+        snapshot: WorkspaceSnapshot,
+        nextPageIdGenerator: ((Int) -> PageId)? = null,
+    ): WorkspaceSnapshot {
+        val orderedPages = snapshot.pages.sortedBy { it.position }
+        val page0 = orderedPages.firstOrNull() ?: return snapshot
+        val cols = snapshot.gridSpec.columns
+        val rows = snapshot.gridSpec.rows
+        if (rows <= 1) return snapshot
+
+        val (topRowItems, keptPage0Items) = page0.items.partition { item ->
+            val bounds = itemDesktopBounds(item)
+            bounds != null && bounds.second == 0
+        }
+        if (topRowItems.isEmpty()) return snapshot
+
+        val sortedDisplaced = topRowItems.sortedWith(
+            compareBy<WorkspaceItem>(
+                { itemDesktopBounds(it)?.first ?: 0 },
+                { it.id.value },
+            ),
+        )
+
+        val mutablePages = orderedPages.mapIndexed { idx, page ->
+            val items = if (idx == 0) keptPage0Items.toMutableList() else page.items.toMutableList()
+            page.id to items
+        }.toMutableList()
+        val maxExistingId = orderedPages.maxOfOrNull { it.id.value } ?: 0L
+
+        for (rawItem in sortedDisplaced) {
+            val clamped = clampSpanToGrid(rawItem, cols, rows)
+            val (spanX, spanY) = itemSpan(clamped)
+            var placed = false
+
+            // Prefer free cells below row 0 on Page 0, then existing subsequent pages.
+            for (pIdx in mutablePages.indices) {
+                val (pId, pItems) = mutablePages[pIdx]
+                val minRow = if (pIdx == 0) 1 else 0
+                val free = findFirstFreeSpan(
+                    items = pItems,
+                    columns = cols,
+                    rows = rows,
+                    spanX = spanX,
+                    spanY = spanY,
+                    minRow = minRow,
+                )
+                if (free != null) {
+                    pItems.add(rebindDesktopPosition(clamped, pId, free.first, free.second))
+                    placed = true
+                    break
+                }
+            }
+
+            if (!placed && mutablePages.size < MAX_PAGES) {
+                val newPageId = nextPageIdGenerator?.invoke(mutablePages.size)
+                    ?: PageId(maxExistingId + mutablePages.size + 1L)
+                val newItems = mutableListOf(rebindDesktopPosition(clamped, newPageId, 0, 0))
+                mutablePages.add(newPageId to newItems)
+                placed = true
+            }
+
+            // Never drop an item if already at MAX_PAGES with zero free slots anywhere.
+            if (!placed) {
+                mutablePages[0].second.add(rawItem)
+            }
+        }
+
+        val updatedPages = mutablePages.mapIndexed { idx, (pId, items) ->
+            WorkspacePage(id = pId, position = idx, items = items)
+        }
+        return normalizeSnapshot(
+            snapshot = snapshot.copy(pages = updatedPages),
+            pruneEmptyPages = false,
+        )
+    }
+
+    /**
+     * Reorders child widgets inside a [WorkspaceItem.WidgetStack], keeping the previously active
+     * widget focused at its updated index. Returns [snapshot] unchanged if indices or stackId are invalid.
+     */
+    fun reorderWidgetStack(
+        snapshot: WorkspaceSnapshot,
+        stackId: ItemId,
+        fromIndex: Int,
+        toIndex: Int,
+    ): WorkspaceSnapshot {
+        if (fromIndex == toIndex) return snapshot
+        var anyChanged = false
+        val updatedPages = snapshot.pages.map { page ->
+            var pageChanged = false
+            val updatedItems = page.items.map { item ->
+                if (item is WorkspaceItem.WidgetStack && item.id == stackId) {
+                    if (fromIndex !in item.widgets.indices || toIndex !in item.widgets.indices) {
+                        item
+                    } else {
+                        val activeWidgetId = item.widgets.getOrNull(item.activeIndex)?.id
+                        val reordered = item.widgets.toMutableList()
+                        val moved = reordered.removeAt(fromIndex)
+                        reordered.add(toIndex, moved)
+                        val nextActive = activeWidgetId?.let { id ->
+                            reordered.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+                        } ?: item.activeIndex.coerceIn(0, reordered.lastIndex)
+                        pageChanged = true
+                        anyChanged = true
+                        item.copy(
+                            widgets = reordered,
+                            activeIndex = nextActive,
+                        )
+                    }
+                } else {
+                    item
+                }
+            }
+            if (pageChanged) page.copy(items = updatedItems) else page
+        }
+        return if (anyChanged) snapshot.copy(pages = updatedPages) else snapshot
+    }
+
+    /**
+     * Extracts [childWidgetId] from [stackId] and places it into the first free span on the stack's
+     * current page, another existing page, or a newly created page (up to [MAX_PAGES]).
+     * Automatically dissolves the stack into a standalone [WorkspaceItem.Widget] when only 1 child remains.
+     * Returns `null` if the stack/child cannot be found or no free space exists anywhere.
+     */
+    fun unstackWidget(
+        snapshot: WorkspaceSnapshot,
+        stackId: ItemId,
+        childWidgetId: ItemId,
+        reservePage0TopRow: Boolean = false,
+        nextPageIdGenerator: ((Int) -> PageId)? = null,
+    ): WorkspaceSnapshot? {
+        val orderedPages = snapshot.pages.sortedBy { it.position }
+        val hostPage = orderedPages.firstOrNull { page ->
+            page.items.any { it is WorkspaceItem.WidgetStack && it.id == stackId }
+        } ?: return null
+        val stack = hostPage.items.firstOrNull { it is WorkspaceItem.WidgetStack && it.id == stackId }
+            as? WorkspaceItem.WidgetStack ?: return null
+        val extracted = stack.widgets.firstOrNull { it.id == childWidgetId } ?: return null
+
+        val cols = snapshot.gridSpec.columns
+        val rows = snapshot.gridSpec.rows
+        val spanX = stack.spanX.coerceIn(1, cols)
+        val spanY = stack.spanY.coerceIn(1, rows)
+
+        val activeWidgetId = stack.widgets.getOrNull(stack.activeIndex)?.id
+        val remainingWidgets = stack.widgets.filterNot { it.id == childWidgetId }
+        val replacementItem: WorkspaceItem? = when (remainingWidgets.size) {
+            0 -> null
+            1 -> remainingWidgets.first().copy(
+                pageId = stack.pageId,
+                cellX = stack.cellX,
+                cellY = stack.cellY,
+                spanX = spanX,
+                spanY = spanY,
+            )
+            else -> {
+                val nextActive = activeWidgetId?.let { id ->
+                    remainingWidgets.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+                } ?: stack.activeIndex.coerceIn(0, remainingWidgets.lastIndex)
+                stack.copy(
+                    spanX = spanX,
+                    spanY = spanY,
+                    activeIndex = nextActive,
+                    widgets = remainingWidgets.map { it.copy(spanX = spanX, spanY = spanY) },
+                )
+            }
+        }
+
+        val pagesAfterRemoval = orderedPages.map { page ->
+            if (page.id != hostPage.id) {
+                page
+            } else {
+                val updatedItems = page.items.mapNotNull { item ->
+                    if (item.id == stackId) replacementItem else item
+                }
+                page.copy(items = updatedItems)
+            }
+        }
+
+        val searchOrder = buildList {
+            pagesAfterRemoval.firstOrNull { it.id == hostPage.id }?.let { add(it) }
+            pagesAfterRemoval.filter { it.id != hostPage.id }.forEach { add(it) }
+        }
+
+        for (candidate in searchOrder) {
+            val minRow = if (candidate.position == 0 && reservePage0TopRow && rows > 1) 1 else 0
+            val free = findFirstFreeSpan(
+                items = candidate.items,
+                columns = cols,
+                rows = rows,
+                spanX = spanX,
+                spanY = spanY,
+                minRow = minRow,
+            )
+            if (free != null) {
+                val placedWidget = extracted.copy(
+                    pageId = candidate.id,
+                    cellX = free.first,
+                    cellY = free.second,
+                    spanX = spanX,
+                    spanY = spanY,
+                )
+                val updatedPages = pagesAfterRemoval.map { page ->
+                    if (page.id == candidate.id) page.copy(items = page.items + placedWidget) else page
+                }
+                return normalizeSnapshot(
+                    snapshot = snapshot.copy(pages = updatedPages),
+                    pruneEmptyPages = false,
+                )
+            }
+        }
+
+        if (pagesAfterRemoval.size >= MAX_PAGES) {
+            return null
+        }
+
+        val maxExistingId = pagesAfterRemoval.maxOfOrNull { it.id.value } ?: 0L
+        val newPageId = nextPageIdGenerator?.invoke(pagesAfterRemoval.size)
+            ?: PageId(maxExistingId + 1L)
+        val placedWidget = extracted.copy(
+            pageId = newPageId,
+            cellX = 0,
+            cellY = 0,
+            spanX = spanX,
+            spanY = spanY,
+        )
+        val newPage = WorkspacePage(
+            id = newPageId,
+            position = pagesAfterRemoval.size,
+            items = listOf(placedWidget),
+        )
+        return normalizeSnapshot(
+            snapshot = snapshot.copy(pages = pagesAfterRemoval + newPage),
+            pruneEmptyPages = false,
         )
     }
 
@@ -563,7 +859,7 @@ object GridOccupancyEngine {
         else -> item
     }
 
-    private fun rebindDesktopPosition(
+    fun rebindDesktopPosition(
         item: WorkspaceItem,
         pageId: PageId,
         cellX: Int,

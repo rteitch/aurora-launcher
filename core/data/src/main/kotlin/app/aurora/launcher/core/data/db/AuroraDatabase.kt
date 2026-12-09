@@ -2,6 +2,7 @@ package app.aurora.launcher.core.data.db
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
@@ -13,16 +14,69 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ShortcutPinEntity::class,
         IconOverrideEntity::class,
         AppUsageDailyEntity::class,
+        AppUsageSlotEntity::class,
         SearchHistoryEntity::class,
         LayoutSnapshotEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class AuroraDatabase : RoomDatabase() {
     abstract fun auroraDao(): AuroraDao
 
     companion object {
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Drop out-of-band partial index so Room's post-migration schema validation passes;
+                // PartialIndexCallback.onOpen immediately recreates uq_item_cell right after validation.
+                db.execSQL("DROP INDEX IF EXISTS `uq_item_cell`")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `app_usage_slot` (
+                        `package_name` TEXT NOT NULL,
+                        `activity_class` TEXT NOT NULL,
+                        `user_serial` INTEGER NOT NULL,
+                        `time_bucket` TEXT NOT NULL,
+                        `launch_count` INTEGER NOT NULL,
+                        `last_launch_at` INTEGER NOT NULL,
+                        PRIMARY KEY(`package_name`, `activity_class`, `user_serial`, `time_bucket`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `icon_override_v2` (
+                        `package_name` TEXT NOT NULL,
+                        `activity_class` TEXT NOT NULL,
+                        `user_serial` INTEGER NOT NULL,
+                        `pack_id` TEXT,
+                        `drawable_name` TEXT,
+                        `custom_image_path` TEXT,
+                        PRIMARY KEY(`package_name`, `activity_class`, `user_serial`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `icon_override_v2` (
+                        `package_name`,
+                        `activity_class`,
+                        `user_serial`,
+                        `pack_id`,
+                        `drawable_name`,
+                        `custom_image_path`
+                    )
+                    SELECT `package_name`, `activity_class`, 0, `pack_id`, `drawable_name`, NULL
+                    FROM `icon_override`
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP TABLE `icon_override`")
+                db.execSQL("ALTER TABLE `icon_override_v2` RENAME TO `icon_override`")
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
+
         val PartialIndexCallback = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)

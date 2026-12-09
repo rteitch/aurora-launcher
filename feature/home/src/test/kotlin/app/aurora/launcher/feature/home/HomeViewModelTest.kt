@@ -1,19 +1,25 @@
 package app.aurora.launcher.feature.home
 
 import app.aurora.launcher.core.model.AppEntry
+import app.aurora.launcher.core.model.AppSwipeActionType
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.DropTarget
+import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.HomeUiMode
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.PerAppSwipeAction
+import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.IconCacheAndLoader
+import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.testing.FakeAppCatalogRepository
 import app.aurora.launcher.core.testing.FakeLauncherAppsGateway
 import app.aurora.launcher.core.testing.FakeSettingsRepository
@@ -91,6 +97,8 @@ class HomeViewModelTest {
         appCatalogRepo: FakeAppCatalogRepository = FakeAppCatalogRepository(listOf(appA, appB)),
         settingsRepo: FakeSettingsRepository = FakeSettingsRepository(),
         gateway: FakeLauncherAppsGateway = FakeLauncherAppsGateway(),
+        iconLoader: IconCacheAndLoader = IconCacheAndLoader(),
+        iconPackGateway: IconPackGateway = IconPackGateway(),
     ): HomeViewModel {
         return HomeViewModel(
             workspaceRepository = workspaceRepo,
@@ -98,7 +106,8 @@ class HomeViewModelTest {
             settingsRepository = settingsRepo,
             launcherAppsGateway = gateway,
             widgetHostManager = AppWidgetHostManager(),
-            iconLoader = IconCacheAndLoader(),
+            iconLoader = iconLoader,
+            iconPackGateway = iconPackGateway,
         )
     }
 
@@ -282,6 +291,212 @@ class HomeViewModelTest {
         viewModel.removeSmartHeader()
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.settings.showSmartHeaderOnPage1)
+    }
+
+    @Test
+    fun `cycleWallpaperStyle advances curated cycle and notifies callback`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository()
+        val viewModel = createViewModel(settingsRepo = settingsRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var reportedStyle: WallpaperStyle? = null
+        viewModel.cycleWallpaperStyle { reportedStyle = it }
+        advanceUntilIdle()
+
+        assertEquals(WallpaperStyle.IVORY_MIST, reportedStyle)
+        assertEquals(WallpaperStyle.IVORY_MIST, settingsRepo.currentSettings.wallpaperStyle)
+    }
+
+    @Test
+    fun `toggleLockApp auto-enables biometricAppLockEnabled when locking an app`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository()
+        val viewModel = createViewModel(settingsRepo = settingsRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+        assertFalse(settingsRepo.currentSettings.biometricAppLockEnabled)
+
+        viewModel.toggleLockApp(keyA, currentlyLocked = false)
+        advanceUntilIdle()
+
+        assertTrue(settingsRepo.currentSettings.biometricAppLockEnabled)
+        assertTrue(viewModel.uiState.value.catalogByKey[keyA]?.isLocked == true)
+    }
+
+    @Test
+    fun `moveItemByAccessibility pushes undo and uses applyDropAndPack`() = runTest(testDispatcher) {
+        val workspaceRepo = FakeWorkspaceRepository(sampleSnapshot)
+        val viewModel = createViewModel(workspaceRepo = workspaceRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val item = sampleSnapshot.pages[0].items[0]
+        viewModel.moveItemByAccessibility(item, 1, 0, "Folder")
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.canUndo)
+        assertTrue(workspaceRepo.dropAndPackCallCount >= 1)
+    }
+
+    @Test
+    fun `addNewPage respects MAX_PAGES limit and reports onLimitReached`() = runTest(testDispatcher) {
+        val maxPages = List(GridOccupancyEngine.MAX_PAGES) { idx ->
+            WorkspacePage(PageId(idx + 1L), idx, emptyList())
+        }
+        val workspaceRepo = FakeWorkspaceRepository(
+            WorkspaceSnapshot(pages = maxPages, dockItems = emptyList(), gridSpec = GridSpec(4, 6, 4)),
+        )
+        val viewModel = createViewModel(workspaceRepo = workspaceRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var limitReached = false
+        viewModel.addNewPage(onLimitReached = { limitReached = true })
+        advanceUntilIdle()
+
+        assertTrue(limitReached)
+        assertEquals(GridOccupancyEngine.MAX_PAGES, viewModel.uiState.value.workspace.pages.size)
+        assertFalse(viewModel.uiState.value.canUndo)
+    }
+
+    @Test
+    fun `deletePage returns false and skips undo when remaining pages have no free space`() = runTest(testDispatcher) {
+        val fullPage0Items = buildList {
+            var id = 100L
+            for (y in 0 until 6) {
+                for (x in 0 until 4) {
+                    add(WorkspaceItem.App(ItemId(id++), LeafPlacement.Desktop(PageId(1L), x, y), keyA))
+                }
+            }
+        }
+        val page1Item = WorkspaceItem.App(ItemId(500L), LeafPlacement.Desktop(PageId(2L), 0, 0), keyB)
+        val workspaceRepo = FakeWorkspaceRepository(
+            WorkspaceSnapshot(
+                pages = listOf(
+                    WorkspacePage(PageId(1L), 0, fullPage0Items),
+                    WorkspacePage(PageId(2L), 1, listOf(page1Item)),
+                ),
+                dockItems = emptyList(),
+                gridSpec = GridSpec(4, 6, 4),
+            ),
+        )
+        val viewModel = createViewModel(workspaceRepo = workspaceRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var deleted: Boolean? = null
+        viewModel.deletePage(PageId(2L)) { deleted = it }
+        advanceUntilIdle()
+
+        assertEquals(false, deleted)
+        assertEquals(2, viewModel.uiState.value.workspace.pages.size)
+        assertFalse(viewModel.uiState.value.canUndo)
+    }
+
+    @Test
+    fun `setPerAppSwipeAction stores updates and clears per-app swipe gestures using compact key`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository()
+        val viewModel = createViewModel(settingsRepo = settingsRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val launchTargetAction = PerAppSwipeAction(
+            type = AppSwipeActionType.LAUNCH_APP,
+            targetPackage = keyB.packageName,
+            targetActivity = keyB.activityClass,
+            targetUserSerial = keyB.userSerial,
+        )
+        viewModel.setPerAppSwipeAction(keyA, launchTargetAction)
+        advanceUntilIdle()
+        assertEquals(launchTargetAction, settingsRepo.currentSettings.perAppSwipeUpActions[keyA.asCompactKey()])
+
+        val spotlightAction = PerAppSwipeAction(type = AppSwipeActionType.OPEN_SPOTLIGHT)
+        viewModel.setPerAppSwipeAction(keyA, spotlightAction)
+        advanceUntilIdle()
+        assertEquals(spotlightAction, settingsRepo.currentSettings.perAppSwipeUpActions[keyA.asCompactKey()])
+
+        viewModel.setPerAppSwipeAction(keyA, PerAppSwipeAction(type = AppSwipeActionType.NONE))
+        advanceUntilIdle()
+        assertFalse(settingsRepo.currentSettings.perAppSwipeUpActions.containsKey(keyA.asCompactKey()))
+
+        viewModel.setPerAppSwipeAction(keyA, spotlightAction)
+        advanceUntilIdle()
+        viewModel.setPerAppSwipeAction(keyA, null)
+        advanceUntilIdle()
+        assertFalse(settingsRepo.currentSettings.perAppSwipeUpActions.containsKey(keyA.asCompactKey()))
+    }
+
+    @Test
+    fun `setIconOverride and clearIconOverride update state delete previous file and evict icon cache`() = runTest(testDispatcher) {
+        val deletedPaths = mutableListOf<String>()
+        val evictedKeys = mutableListOf<ComponentKey>()
+        val spyLoader = object : IconCacheAndLoader() {
+            override fun deleteCustomIconOverrideFile(path: String?) {
+                if (!path.isNullOrBlank()) deletedPaths.add(path)
+            }
+
+            override fun evict(
+                key: ComponentKey,
+                iconPackPackage: String?,
+                overrideSpec: IconOverrideSpec?,
+            ) {
+                evictedKeys.add(key)
+            }
+        }
+        val viewModel = createViewModel(iconLoader = spyLoader)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val firstSpec = IconOverrideSpec(component = keyA, customImagePath = "/files/custom_icons/a_1.png")
+        viewModel.setIconOverride(firstSpec)
+        advanceUntilIdle()
+        assertEquals(firstSpec, viewModel.uiState.value.iconOverrides[keyA])
+        assertTrue(evictedKeys.contains(keyA))
+
+        val secondSpec = IconOverrideSpec(component = keyA, iconPackPackage = "com.pack.aurora", drawableName = "ic_a")
+        viewModel.setIconOverride(secondSpec)
+        advanceUntilIdle()
+        assertEquals(secondSpec, viewModel.uiState.value.iconOverrides[keyA])
+        assertEquals(listOf("/files/custom_icons/a_1.png"), deletedPaths)
+
+        viewModel.clearIconOverride(keyA)
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.iconOverrides[keyA])
+    }
+
+    @Test
+    fun `shareApp delegates to launcherAppsGateway and dismisses quick actions`() = runTest(testDispatcher) {
+        val gateway = FakeLauncherAppsGateway()
+        val viewModel = createViewModel(gateway = gateway)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val item = sampleSnapshot.pages[0].items[0]
+        viewModel.openQuickActions(item)
+        advanceUntilIdle()
+        assertNotNull(viewModel.uiState.value.quickActionsTarget)
+
+        viewModel.shareApp(keyA, "Test App A", "Check out Test App A: https://play.google.com/store/apps/details?id=app.test.a")
+        advanceUntilIdle()
+
+        assertNull(viewModel.uiState.value.quickActionsTarget)
+        assertEquals(listOf(keyA to "Test App A"), gateway.sharedApps)
     }
 }
 

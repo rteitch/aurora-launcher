@@ -1,12 +1,27 @@
 package app.aurora.launcher
 
 import app.aurora.launcher.core.common.AuroraDispatchers
+import app.aurora.launcher.core.common.SystemResult
+import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.data.usecase.LaunchAppUseCase
+import app.aurora.launcher.core.model.AppEntry
+import app.aurora.launcher.core.model.AppShortcutItem
+import app.aurora.launcher.core.model.AppWidgetId
+import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
+import app.aurora.launcher.core.model.LibraryGroup
+import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.ShellOverlay
+import app.aurora.launcher.core.model.WallpaperStyle
+import app.aurora.launcher.core.model.WorkspaceItem
+import app.aurora.launcher.core.model.WorkspacePage
+import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
+import app.aurora.launcher.core.platform.InstalledCatalogSnapshot
 import app.aurora.launcher.core.platform.LauncherAppsGateway
 import app.aurora.launcher.core.platform.NotificationBadgeGateway
 import app.aurora.launcher.core.platform.NotificationBadgeStore
@@ -19,6 +34,7 @@ import app.aurora.launcher.core.testing.FakeWorkspaceRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -28,6 +44,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -61,11 +78,28 @@ class LauncherShellViewModelTest {
     }
 
     private val widgetHostManager = AppWidgetHostManager(null, testDispatchers)
+    private val iconPackGateway = IconPackGateway(null, testDispatchers)
 
     private var trimmedLevel: Int? = null
-    private val iconLoader = object : IconCacheAndLoader(null, IconPackGateway(null, testDispatchers), testDispatchers) {
+    private val deletedCustomIconPaths = mutableListOf<String>()
+    private val evictedIconKeys = mutableListOf<ComponentKey>()
+    private val iconLoader = object : IconCacheAndLoader(null, iconPackGateway, testDispatchers) {
         override fun trimMemory(level: Int) {
             trimmedLevel = level
+        }
+
+        override fun deleteCustomIconOverrideFile(path: String?) {
+            if (!path.isNullOrBlank()) {
+                deletedCustomIconPaths.add(path)
+            }
+        }
+
+        override fun evict(
+            key: ComponentKey,
+            iconPackPackage: String?,
+            overrideSpec: IconOverrideSpec?,
+        ) {
+            evictedIconKeys.add(key)
         }
     }
 
@@ -74,6 +108,8 @@ class LauncherShellViewModelTest {
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
+        deletedCustomIconPaths.clear()
+        evictedIconKeys.clear()
         viewModel = LauncherShellViewModel(
             settingsRepository = settingsRepository,
             appCatalogRepository = appCatalogRepository,
@@ -86,6 +122,7 @@ class LauncherShellViewModelTest {
             badgeGateway = badgeGateway,
             widgetHostManager = widgetHostManager,
             iconLoader = iconLoader,
+            iconPackGateway = iconPackGateway,
         )
     }
 
@@ -181,5 +218,300 @@ class LauncherShellViewModelTest {
         viewModel.openWidgetPicker(null)
         advanceUntilIdle()
         assertEquals(ShellOverlay.None, viewModel.uiState.value.overlay)
+    }
+
+    @Test
+    fun `onOnboardingCompleted syncs catalog profile environment and seeds workspace`() = runTest {
+        val sampleApp = AppEntry(
+            key = ComponentKey("app.aurora.demo", "Main", 0L),
+            label = "Demo",
+            sortKey = "demo",
+            libraryGroup = LibraryGroup.UTILITIES,
+        )
+        val seededGateway = object : LauncherAppsGateway() {
+            override suspend fun queryInstalledCatalog(): InstalledCatalogSnapshot {
+                return InstalledCatalogSnapshot(
+                    apps = listOf(sampleApp),
+                    isPrivateSpaceLocked = false,
+                    hasWorkProfile = true,
+                    workProfileUserSerial = 10L,
+                    isWorkProfilePaused = true,
+                )
+            }
+        }
+        val localCatalog = FakeAppCatalogRepository()
+        val localWorkspace = FakeWorkspaceRepository()
+        val vm = LauncherShellViewModel(
+            settingsRepository = settingsRepository,
+            appCatalogRepository = localCatalog,
+            workspaceRepository = localWorkspace,
+            launcherAppsGateway = seededGateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            launchAppUseCase = LaunchAppUseCase(localCatalog, settingsRepository, seededGateway),
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManager = widgetHostManager,
+            iconLoader = iconLoader,
+            iconPackGateway = iconPackGateway,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        vm.onOnboardingCompleted(isTabletViewport = false)
+        advanceUntilIdle()
+
+        val env = localCatalog.profileEnvironment.first()
+        assertTrue(env.hasWorkProfile)
+        assertEquals(10L, env.workProfileUserSerial)
+        assertTrue(env.isWorkProfilePaused)
+        assertTrue(localWorkspace.current.value.dockItems.isNotEmpty() || localWorkspace.current.value.pages.any { it.items.isNotEmpty() })
+    }
+
+    @Test
+    fun `resizeWidget emits no-space notice when resize fails and blocks when desktop locked`() = runTest {
+        var resizeCalls = 0
+        val rejectingWorkspace = object : WorkspaceRepository by FakeWorkspaceRepository() {
+            override suspend fun resizeWidget(itemId: ItemId, newSpanX: Int, newSpanY: Int, gridSpec: GridSpec): Boolean {
+                resizeCalls++
+                return false
+            }
+        }
+        val vm = LauncherShellViewModel(
+            settingsRepository = settingsRepository,
+            appCatalogRepository = appCatalogRepository,
+            workspaceRepository = rejectingWorkspace,
+            launcherAppsGateway = launcherAppsGateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            launchAppUseCase = launchAppUseCase,
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManager = widgetHostManager,
+            iconLoader = iconLoader,
+            iconPackGateway = iconPackGateway,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        vm.resizeWidget(ItemId(7L), 4, 4, noSpaceNotice = "No space")
+        advanceUntilIdle()
+        assertEquals(1, resizeCalls)
+        assertEquals("No space", vm.uiState.value.snackbarMessage)
+
+        vm.clearMessage()
+        settingsRepository.updateSettings { it.copy(desktopLocked = true) }
+        advanceUntilIdle()
+        vm.resizeWidget(ItemId(7L), 2, 2, noSpaceNotice = "No space")
+        advanceUntilIdle()
+        assertEquals(1, resizeCalls)
+        assertNull(vm.uiState.value.snackbarMessage)
+    }
+
+    @Test
+    fun `launchTarget keeps overlay open on QuietModeUnpausing`() = runTest {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        launcherAppsGateway.nextLaunchResult = SystemResult.Failure(LauncherAppsGateway.QUIET_MODE_UNPAUSING_REASON)
+        viewModel.openSpotlight("work")
+        advanceUntilIdle()
+
+        viewModel.launchAppWithGate(
+            key = ComponentKey("app.work.mail", "Main", 10L),
+            biometricTitle = "Unlock",
+            biometricSubtitle = "Verify",
+            suspendedNotice = "Suspended",
+            failedNotice = "Failed",
+        )
+        advanceUntilIdle()
+
+        assertEquals(ShellOverlay.Spotlight("work"), viewModel.uiState.value.overlay)
+        assertNull(viewModel.uiState.value.snackbarMessage)
+    }
+
+    @Test
+    fun `handleCustomWallpaperMissing resets to BOREALIS_TWILIGHT and posts notice`() = runTest {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        settingsRepository.updateSettings {
+            it.copy(
+                wallpaperStyle = WallpaperStyle.CUSTOM_IMAGE,
+                customWallpaperPath = "/nonexistent/wallpaper.jpg",
+                customWallpaperIsLight = true,
+            )
+        }
+        advanceUntilIdle()
+
+        viewModel.handleCustomWallpaperMissing("Custom wallpaper missing")
+        advanceUntilIdle()
+
+        assertEquals(WallpaperStyle.BOREALIS_TWILIGHT, settingsRepository.currentSettings.wallpaperStyle)
+        assertNull(settingsRepository.currentSettings.customWallpaperPath)
+        assertEquals("Custom wallpaper missing", viewModel.uiState.value.snackbarMessage)
+    }
+
+    @Test
+    fun `openAppLibraryModal sets AppLibrary overlay and home intent closes it`() = runTest {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.openAppLibraryModal()
+        advanceUntilIdle()
+        assertEquals(ShellOverlay.AppLibrary, viewModel.uiState.value.overlay)
+
+        viewModel.onHomeIntentReceived()
+        advanceUntilIdle()
+        assertEquals(ShellOverlay.None, viewModel.uiState.value.overlay)
+    }
+
+    @Test
+    fun `reorderWidgetStack and unstackWidget update stack state and emit feedback notices`() = runTest {
+        val pageId = PageId(1L)
+        val w1 = WorkspaceItem.Widget(
+            id = ItemId(11L),
+            pageId = pageId,
+            cellX = 0,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            appWidgetId = AppWidgetId(101),
+            provider = ComponentKey("app.clock", "ClockWidget", 0L),
+            label = "Clock",
+        )
+        val w2 = WorkspaceItem.Widget(
+            id = ItemId(12L),
+            pageId = pageId,
+            cellX = 0,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            appWidgetId = AppWidgetId(102),
+            provider = ComponentKey("app.weather", "WeatherWidget", 0L),
+            label = "Weather",
+        )
+        val stack = WorkspaceItem.WidgetStack(
+            id = ItemId(10L),
+            pageId = pageId,
+            cellX = 0,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            activeIndex = 0,
+            widgets = listOf(w1, w2),
+        )
+        workspaceRepository.current.value = WorkspaceSnapshot(
+            pages = listOf(WorkspacePage(pageId, 0, listOf(stack))),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.reorderWidgetStack(stackId = stack.id, fromIndex = 0, toIndex = 1)
+        advanceUntilIdle()
+        val reordered = workspaceRepository.current.value.pages.first().items
+            .filterIsInstance<WorkspaceItem.WidgetStack>()
+            .first()
+        assertEquals(listOf(w2.id, w1.id), reordered.widgets.map { it.id })
+
+        viewModel.unstackWidget(
+            stackId = stack.id,
+            childWidgetId = w1.id,
+            unstackedNotice = "Widget moved out of stack.",
+            noSpaceNotice = "No space.",
+        )
+        advanceUntilIdle()
+        assertEquals("Widget moved out of stack.", viewModel.uiState.value.snackbarMessage)
+        assertTrue(workspaceRepository.current.value.pages.first().items.any { it.id == w1.id })
+    }
+
+    @Test
+    fun `setIconOverride and clearIconOverride persist overrides delete old files and evict cache`() = runTest {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val key = ComponentKey("app.aurora.notes", "MainActivity", 0L)
+        val photoSpec = IconOverrideSpec(component = key, customImagePath = "/files/custom_icons/notes_1.png")
+        viewModel.setIconOverride(photoSpec)
+        advanceUntilIdle()
+        assertEquals(photoSpec, viewModel.uiState.value.iconOverrides[key])
+        assertTrue(evictedIconKeys.contains(key))
+
+        val packSpec = IconOverrideSpec(component = key, iconPackPackage = "com.pack.nordic", drawableName = "ic_notes")
+        viewModel.setIconOverride(packSpec)
+        advanceUntilIdle()
+        assertEquals(packSpec, viewModel.uiState.value.iconOverrides[key])
+        assertTrue(deletedCustomIconPaths.contains("/files/custom_icons/notes_1.png"))
+
+        viewModel.clearIconOverride(key)
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.iconOverrides[key])
+    }
+
+    @Test
+    fun `shareApp and folder app quick action helpers delegate cleanly`() = runTest {
+        val key = ComponentKey("app.aurora.mail", "MainActivity", 0L)
+        appCatalogRepository.syncInstalledApps(
+            listOf(
+                AppEntry(
+                    key = key,
+                    label = "Aurora Mail",
+                    sortKey = "aurora mail",
+                    libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE,
+                ),
+            ),
+        )
+        launcherAppsGateway.stubShortcutsByPackage = mapOf(
+            key.packageName to listOf(
+                AppShortcutItem(
+                    id = "compose",
+                    packageName = key.packageName,
+                    userSerial = 0L,
+                    shortLabel = "Compose",
+                    longLabel = "Compose Email",
+                    isDynamic = true,
+                ),
+            ),
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.shareApp(key, "Aurora Mail", "Check out Aurora Mail: https://play.google.com/store/apps/details?id=app.aurora.mail")
+        assertEquals(listOf(key to "Aurora Mail"), launcherAppsGateway.sharedApps)
+
+        viewModel.openAppInfo(key)
+        assertEquals(listOf(key), launcherAppsGateway.openedAppInfos)
+
+        viewModel.uninstallApp(key)
+        assertEquals(listOf(key), launcherAppsGateway.requestedUninstalls)
+
+        val shortcuts = viewModel.queryShortcutsForApp(key)
+        assertEquals(1, shortcuts.size)
+        assertEquals("compose", shortcuts.first().id)
+
+        viewModel.setAppHidden(key, true)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.catalogByKey[key]?.isHidden == true)
+
+        viewModel.setAppLocked(key, true)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.catalogByKey[key]?.isLocked == true)
+        assertTrue(settingsRepository.currentSettings.biometricAppLockEnabled)
     }
 }

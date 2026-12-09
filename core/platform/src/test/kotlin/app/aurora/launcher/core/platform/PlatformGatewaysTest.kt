@@ -138,4 +138,81 @@ class PlatformGatewaysTest {
         loader.evict(app.aurora.launcher.core.model.ComponentKey("com.test", "MainActivity", 0L))
         loader.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
     }
+
+    @Test
+    fun `WallpaperGateway resolveExifTransform maps all EXIF orientations accurately`() {
+        assertTrue(WallpaperGateway.resolveExifTransform(android.media.ExifInterface.ORIENTATION_NORMAL).isIdentity)
+        assertTrue(WallpaperGateway.resolveExifTransform(android.media.ExifInterface.ORIENTATION_UNDEFINED).isIdentity)
+
+        assertEquals(
+            ExifTransform(rotationDegrees = 90f, flipHorizontal = false),
+            WallpaperGateway.resolveExifTransform(android.media.ExifInterface.ORIENTATION_ROTATE_90),
+        )
+        assertEquals(
+            ExifTransform(rotationDegrees = 180f, flipHorizontal = false),
+            WallpaperGateway.resolveExifTransform(android.media.ExifInterface.ORIENTATION_ROTATE_180),
+        )
+        assertEquals(
+            ExifTransform(rotationDegrees = 270f, flipHorizontal = false),
+            WallpaperGateway.resolveExifTransform(android.media.ExifInterface.ORIENTATION_ROTATE_270),
+        )
+        assertEquals(
+            ExifTransform(rotationDegrees = 0f, flipHorizontal = true),
+            WallpaperGateway.resolveExifTransform(android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL),
+        )
+        assertEquals(
+            ExifTransform(rotationDegrees = 180f, flipHorizontal = true),
+            WallpaperGateway.resolveExifTransform(android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL),
+        )
+        assertEquals(
+            ExifTransform(rotationDegrees = 90f, flipHorizontal = true),
+            WallpaperGateway.resolveExifTransform(android.media.ExifInterface.ORIENTATION_TRANSPOSE),
+        )
+        assertEquals(
+            ExifTransform(rotationDegrees = 270f, flipHorizontal = true),
+            WallpaperGateway.resolveExifTransform(android.media.ExifInterface.ORIENTATION_TRANSVERSE),
+        )
+    }
+
+    @Test
+    fun `WallpaperGateway relative luminance distinguishes light ivory and dark obsidian backdrops`() {
+        val ivoryLuminance = WallpaperGateway.computeRelativeLuminance(0xFFF6F5F0.toInt())
+        val obsidianLuminance = WallpaperGateway.computeRelativeLuminance(0xFF0C1017.toInt())
+        val whiteLuminance = WallpaperGateway.computeRelativeLuminance(0xFFFFFFFF.toInt())
+        val blackLuminance = WallpaperGateway.computeRelativeLuminance(0xFF000000.toInt())
+
+        assertEquals(1.0, whiteLuminance, 0.001)
+        assertEquals(0.0, blackLuminance, 0.001)
+        assertTrue(ivoryLuminance > 0.85)
+        assertTrue(obsidianLuminance < 0.02)
+
+        assertTrue(WallpaperGateway.isLightFromBandLuminance(ivoryLuminance, ivoryLuminance))
+        assertFalse(WallpaperGateway.isLightFromBandLuminance(obsidianLuminance, obsidianLuminance))
+        // Bright status-bar top band outweighs dark bottom band
+        assertTrue(WallpaperGateway.isLightFromBandLuminance(topBandLuminance = 0.70, bottomBandLuminance = 0.05))
+        // Dark status-bar top band keeps icons light even if bottom is slightly brighter
+        assertFalse(WallpaperGateway.isLightFromBandLuminance(topBandLuminance = 0.05, bottomBandLuminance = 0.45))
+    }
+
+    @Test
+    fun `WallpaperGateway null-context guards and file existence checks behave safely`() {
+        val gateway = WallpaperGateway(context = null)
+        gateway.deleteCustomWallpapers()
+        assertNull(gateway.readSystemWallpaperIsLight())
+        assertFalse(gateway.isCustomWallpaperPresent(null))
+        assertFalse(gateway.isCustomWallpaperPresent(""))
+        assertFalse(gateway.isCustomWallpaperPresent("   "))
+
+        val tempFile = java.io.File.createTempFile("aurora_wallpaper_test_", ".jpg")
+        try {
+            // Empty 0-byte file is not considered a valid custom wallpaper
+            assertFalse(gateway.isCustomWallpaperPresent(tempFile.absolutePath))
+
+            tempFile.writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()))
+            assertTrue(gateway.isCustomWallpaperPresent(tempFile.absolutePath))
+        } finally {
+            tempFile.delete()
+        }
+        assertFalse(gateway.isCustomWallpaperPresent(tempFile.absolutePath))
+    }
 }

@@ -101,7 +101,7 @@ object AppLibraryClassifier {
 
         when {
             normalizedPkg.contains(".game") || normalizedPkg.startsWith("com.supercell.") ||
-                normalizedPkg.startsWith("com.roblox.") || normalizedPkg.startsWith("com.miHoYo.") ->
+                normalizedPkg.startsWith("com.roblox.") || normalizedPkg.startsWith("com.mihoyo.") ->
                 return LibraryGroup.GAMES
 
             normalizedPkg.contains("camera") || normalizedPkg.contains("gallery") ||

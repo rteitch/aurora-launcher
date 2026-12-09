@@ -7,23 +7,29 @@ import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppShortcutItem
+import app.aurora.launcher.core.model.AppSwipeActionType
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.DropResolution
 import app.aurora.launcher.core.model.DropTarget
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.HomeUiMode
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.PerAppSwipeAction
+import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.IconCacheAndLoader
+import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.LauncherAppsGateway
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -56,6 +62,7 @@ data class HomeUiState(
     val quickActionsTarget: QuickActionsTarget? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
+    val iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -67,6 +74,7 @@ class HomeViewModel @Inject constructor(
     private val launcherAppsGateway: LauncherAppsGateway,
     private val widgetHostManager: AppWidgetHostManager,
     val iconLoader: IconCacheAndLoader,
+    val iconPackGateway: IconPackGateway,
 ) : ViewModel() {
 
     private val isTabletFlow = MutableStateFlow(false)
@@ -125,15 +133,23 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun addNewPage(onCreated: ((Int) -> Unit)? = null) {
+    fun addNewPage(
+        onCreated: ((Int) -> Unit)? = null,
+        onCreatedPageId: ((PageId) -> Unit)? = null,
+        onLimitReached: (() -> Unit)? = null,
+    ) {
         if (uiState.value.settings.desktopLocked) return
         val currentSnap = uiState.value.workspace
-        pushUndo(currentSnap)
         viewModelScope.launch {
-            val spec = uiState.value.workspace.gridSpec
-            workspaceRepository.addPage(spec)
-            val newIdx = uiState.value.workspace.pages.size
-            onCreated?.invoke(newIdx)
+            val spec = currentSnap.gridSpec
+            val newPageId = workspaceRepository.addPageIfBelowLimit(spec)
+            if (newPageId == null) {
+                onLimitReached?.invoke()
+            } else {
+                pushUndo(currentSnap)
+                onCreatedPageId?.invoke(newPageId)
+                onCreated?.invoke(currentSnap.pages.size)
+            }
         }
     }
     private var activeDragLease: AutoCloseable? = null
@@ -157,6 +173,7 @@ class HomeViewModel @Inject constructor(
         quickActionsFlow,
         _canUndo,
         _canRedo,
+        appCatalogRepository.iconOverrides,
     ) { args: Array<Any?> ->
         val workspace = args[0] as WorkspaceSnapshot
         @Suppress("UNCHECKED_CAST")
@@ -166,6 +183,8 @@ class HomeViewModel @Inject constructor(
         val quickActions = args[4] as? QuickActionsTarget
         val canUndo = args[5] as Boolean
         val canRedo = args[6] as Boolean
+        @Suppress("UNCHECKED_CAST")
+        val iconOverrides = args[7] as Map<ComponentKey, IconOverrideSpec>
         HomeUiState(
             isLoading = false,
             workspace = workspace,
@@ -175,6 +194,7 @@ class HomeViewModel @Inject constructor(
             quickActionsTarget = quickActions,
             canUndo = canUndo,
             canRedo = canRedo,
+            iconOverrides = iconOverrides,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -253,11 +273,13 @@ class HomeViewModel @Inject constructor(
 
         pushUndo(snapshot)
 
+        val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
         viewModelScope.launch {
             workspaceRepository.applyDropAndPack(
                 snapshot = snapshot,
                 resolution = resolution,
                 autoReflow = uiState.value.settings.autoReflowGrid,
+                reservePage0TopRow = reserveTopRow,
             )
         }
     }
@@ -286,13 +308,95 @@ class HomeViewModel @Inject constructor(
             is WorkspaceItem.Widget -> Triple(item.pageId, item.cellX, item.cellY)
             is WorkspaceItem.WidgetStack -> Triple(item.pageId, item.cellX, item.cellY)
         }
-        val targetX = (curX + dx).coerceIn(0, snapshot.gridSpec.columns - 1)
-        val targetY = (curY + dy).coerceIn(0, snapshot.gridSpec.rows - 1)
+        val (spanX, spanY) = GridOccupancyEngine.itemSpan(item)
+        val targetX = (curX + dx).coerceIn(0, (snapshot.gridSpec.columns - spanX).coerceAtLeast(0))
+        val targetY = (curY + dy).coerceIn(0, (snapshot.gridSpec.rows - spanY).coerceAtLeast(0))
         val target = DropTarget.DesktopCell(pageId = pageId, cellX = targetX, cellY = targetY)
         val resolution = GridOccupancyEngine.resolveDrop(snapshot, item.id, target, defaultFolderTitle)
         if (resolution !is DropResolution.Reject) {
+            pushUndo(snapshot)
+            val autoReflow = uiState.value.settings.autoReflowGrid
+            val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
             viewModelScope.launch {
-                workspaceRepository.applyDrop(snapshot, resolution)
+                workspaceRepository.applyDropAndPack(
+                    snapshot = snapshot,
+                    resolution = resolution,
+                    autoReflow = autoReflow,
+                    reservePage0TopRow = reserveTopRow,
+                )
+            }
+        }
+    }
+
+    fun moveItemToNextPageByAccessibility(
+        item: WorkspaceItem,
+        defaultFolderTitle: String,
+        onLimitReached: (() -> Unit)? = null,
+    ) {
+        if (uiState.value.settings.desktopLocked) return
+        val snapshot = uiState.value.workspace
+        val settings = uiState.value.settings
+        val currentPageId = when (item) {
+            is WorkspaceItem.App -> (item.placement as? LeafPlacement.Desktop)?.pageId
+            is WorkspaceItem.PinnedShortcut -> (item.placement as? LeafPlacement.Desktop)?.pageId
+            is WorkspaceItem.Folder -> (item.placement as? app.aurora.launcher.core.model.ContainerPlacement.Desktop)?.pageId
+            is WorkspaceItem.Widget -> item.pageId
+            is WorkspaceItem.WidgetStack -> item.pageId
+        } ?: return
+
+        val visiblePages = snapshot.pages.filter { it.id.value !in settings.hiddenPageIds }.ifEmpty { snapshot.pages }
+        val curIdx = visiblePages.indexOfFirst { it.id == currentPageId }
+        if (curIdx < 0) return
+
+        val (spanX, spanY) = GridOccupancyEngine.itemSpan(item)
+        viewModelScope.launch {
+            val nextPage = visiblePages.getOrNull(curIdx + 1)
+            val targetPageId: PageId
+            val targetCell: Pair<Int, Int>
+            val effectiveSnapshot: WorkspaceSnapshot
+            if (nextPage != null) {
+                val minRow = if (nextPage.position == 0 && settings.showSmartHeaderOnPage1 && snapshot.gridSpec.rows > 1) 1 else 0
+                val free = GridOccupancyEngine.findFirstFreeSpan(
+                    items = nextPage.items,
+                    columns = snapshot.gridSpec.columns,
+                    rows = snapshot.gridSpec.rows,
+                    spanX = spanX,
+                    spanY = spanY,
+                    minRow = minRow,
+                ) ?: (0 to minRow)
+                targetPageId = nextPage.id
+                targetCell = free
+                effectiveSnapshot = snapshot
+            } else {
+                val createdPageId = workspaceRepository.addPageIfBelowLimit(snapshot.gridSpec)
+                if (createdPageId == null) {
+                    onLimitReached?.invoke()
+                    return@launch
+                }
+                targetPageId = createdPageId
+                targetCell = 0 to 0
+                val updatedPages = if (snapshot.pages.any { it.id == createdPageId }) {
+                    snapshot.pages
+                } else {
+                    snapshot.pages + WorkspacePage(createdPageId, snapshot.pages.size, emptyList())
+                }
+                effectiveSnapshot = snapshot.copy(pages = updatedPages)
+            }
+
+            val target = DropTarget.DesktopCell(
+                pageId = targetPageId,
+                cellX = targetCell.first,
+                cellY = targetCell.second,
+            )
+            val resolution = GridOccupancyEngine.resolveDrop(effectiveSnapshot, item.id, target, defaultFolderTitle)
+            if (resolution !is DropResolution.Reject) {
+                pushUndo(snapshot)
+                workspaceRepository.applyDropAndPack(
+                    snapshot = effectiveSnapshot,
+                    resolution = resolution,
+                    autoReflow = settings.autoReflowGrid,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                )
             }
         }
     }
@@ -306,8 +410,16 @@ class HomeViewModel @Inject constructor(
         val snapshot = uiState.value.workspace
         val resolution = GridOccupancyEngine.resolveDrop(snapshot, itemId, target, defaultFolderTitle)
         if (resolution !is DropResolution.Reject) {
+            pushUndo(snapshot)
+            val autoReflow = uiState.value.settings.autoReflowGrid
+            val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
             viewModelScope.launch {
-                workspaceRepository.applyDrop(snapshot, resolution)
+                workspaceRepository.applyDropAndPack(
+                    snapshot = snapshot,
+                    resolution = resolution,
+                    autoReflow = autoReflow,
+                    reservePage0TopRow = reserveTopRow,
+                )
             }
         }
     }
@@ -342,11 +454,15 @@ class HomeViewModel @Inject constructor(
         if (uiState.value.settings.desktopLocked) return
         dismissQuickActions()
         pushUndo(uiState.value.workspace)
+        val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
         viewModelScope.launch {
             val removedWidgetIds = workspaceRepository.removeItemFromHome(itemId)
             removedWidgetIds.forEach { widgetHostManager.deleteWidgetId(it.value) }
             if (uiState.value.settings.autoReflowGrid) {
-                workspaceRepository.packWorkspace(uiState.value.workspace.gridSpec)
+                workspaceRepository.packWorkspace(
+                    gridSpec = uiState.value.workspace.gridSpec,
+                    reservePage0TopRow = reserveTopRow,
+                )
             }
         }
     }
@@ -357,6 +473,7 @@ class HomeViewModel @Inject constructor(
             return
         }
         dismissQuickActions()
+        val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
         viewModelScope.launch {
             val ok = workspaceRepository.pinShortcut(
                 shortcutId = shortcut.id,
@@ -364,6 +481,7 @@ class HomeViewModel @Inject constructor(
                 userSerial = shortcut.userSerial,
                 label = shortcut.shortLabel,
                 gridSpec = uiState.value.workspace.gridSpec,
+                reservePage0TopRow = reserveTopRow,
             )
             onResult(ok)
         }
@@ -388,8 +506,12 @@ class HomeViewModel @Inject constructor(
 
     fun toggleLockApp(key: ComponentKey, currentlyLocked: Boolean) {
         dismissQuickActions()
+        val targetLocked = !currentlyLocked
         viewModelScope.launch {
-            appCatalogRepository.setAppLocked(key, !currentlyLocked)
+            appCatalogRepository.setAppLocked(key, targetLocked)
+            if (targetLocked && !uiState.value.settings.biometricAppLockEnabled) {
+                settingsRepository.updateSettings { it.copy(biometricAppLockEnabled = true) }
+            }
         }
     }
 
@@ -410,31 +532,76 @@ class HomeViewModel @Inject constructor(
         launcherAppsGateway.requestUninstall(key)
     }
 
-    fun cycleWallpaperStyle() {
+    fun shareApp(key: ComponentKey, label: String, formattedMessage: String) {
+        dismissQuickActions()
+        launcherAppsGateway.shareApp(
+            key = key,
+            label = label,
+            formattedMessage = formattedMessage,
+        )
+    }
+
+    fun setIconOverride(spec: IconOverrideSpec) {
+        val previous = uiState.value.iconOverrides[spec.component]
+        val activePack = uiState.value.settings.selectedIconPackPackage
+        viewModelScope.launch {
+            appCatalogRepository.setIconOverride(spec)
+            val oldPath = previous?.customImagePath
+            if (!oldPath.isNullOrBlank() && oldPath != spec.customImagePath) {
+                iconLoader.deleteCustomIconOverrideFile(oldPath)
+            }
+            iconLoader.evict(spec.component, activePack, previous)
+            iconLoader.evict(spec.component, activePack, spec)
+        }
+    }
+
+    fun clearIconOverride(key: ComponentKey) {
+        val previous = uiState.value.iconOverrides[key]
+        val activePack = uiState.value.settings.selectedIconPackPackage
+        viewModelScope.launch {
+            appCatalogRepository.clearIconOverride(key)
+            iconLoader.deleteCustomIconOverrideFile(previous?.customImagePath)
+            iconLoader.evict(key, activePack, previous)
+        }
+    }
+
+    fun setPerAppSwipeAction(key: ComponentKey, action: PerAppSwipeAction?) {
+        val compactKey = key.asCompactKey()
         viewModelScope.launch {
             settingsRepository.updateSettings { cur ->
-                val next = when (cur.wallpaperStyle) {
-                    app.aurora.launcher.core.model.WallpaperStyle.BOREALIS_TWILIGHT ->
-                        app.aurora.launcher.core.model.WallpaperStyle.IVORY_MIST
-                    app.aurora.launcher.core.model.WallpaperStyle.IVORY_MIST ->
-                        app.aurora.launcher.core.model.WallpaperStyle.SLATE_HORIZON
-                    app.aurora.launcher.core.model.WallpaperStyle.SLATE_HORIZON ->
-                        app.aurora.launcher.core.model.WallpaperStyle.AURA_FLOW
-                    app.aurora.launcher.core.model.WallpaperStyle.AURA_FLOW ->
-                        app.aurora.launcher.core.model.WallpaperStyle.IRIDESCENT_STRATA
-                    else -> app.aurora.launcher.core.model.WallpaperStyle.BOREALIS_TWILIGHT
+                val updated = cur.perAppSwipeUpActions.toMutableMap()
+                if (action == null || action.type == AppSwipeActionType.NONE) {
+                    updated.remove(compactKey)
+                } else {
+                    updated[compactKey] = action
                 }
+                cur.copy(perAppSwipeUpActions = updated)
+            }
+        }
+    }
+
+    fun cycleWallpaperStyle(onChanged: ((WallpaperStyle) -> Unit)? = null) {
+        viewModelScope.launch {
+            var selectedNext: WallpaperStyle? = null
+            settingsRepository.updateSettings { cur ->
+                val customPath = cur.customWallpaperPath
+                val hasValidCustom = !customPath.isNullOrBlank() &&
+                    runCatching { File(customPath).let { it.isFile && it.length() > 0L } }.getOrDefault(false)
+                val next = cur.nextWallpaperStyleInCycle(hasValidCustomWallpaper = hasValidCustom)
+                selectedNext = next
                 cur.copy(wallpaperStyle = next)
             }
+            selectedNext?.let { onChanged?.invoke(it) }
         }
     }
 
     fun packWorkspace() {
         if (uiState.value.settings.desktopLocked) return
         val spec = uiState.value.workspace.gridSpec
+        val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
         pushUndo(uiState.value.workspace)
         viewModelScope.launch {
-            workspaceRepository.packWorkspace(spec)
+            workspaceRepository.packWorkspace(spec, reservePage0TopRow = reserveTopRow)
         }
     }
 
@@ -461,11 +628,17 @@ class HomeViewModel @Inject constructor(
             onResult(false)
             return
         }
-        val spec = uiState.value.workspace.gridSpec
-        pushUndo(uiState.value.workspace)
+        val prevSnap = uiState.value.workspace
+        val spec = prevSnap.gridSpec
+        val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
         viewModelScope.launch {
-            val ok = workspaceRepository.deletePage(pageId, spec)
+            val ok = workspaceRepository.deletePage(
+                pageId = pageId,
+                gridSpec = spec,
+                reservePage0TopRow = reserveTopRow,
+            )
             if (ok) {
+                pushUndo(prevSnap)
                 settingsRepository.updateSettings { cur ->
                     if (pageId.value in cur.hiddenPageIds) {
                         cur.copy(hiddenPageIds = cur.hiddenPageIds - setOf(pageId.value))

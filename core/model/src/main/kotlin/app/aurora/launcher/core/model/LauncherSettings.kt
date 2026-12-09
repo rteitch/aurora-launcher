@@ -26,13 +26,32 @@ enum class GlassTier {
 }
 
 @Serializable
-enum class WallpaperStyle {
-    BOREALIS_TWILIGHT,
-    IVORY_MIST,
-    SLATE_HORIZON,
-    AURA_FLOW,
-    IRIDESCENT_STRATA,
-    CUSTOM_IMAGE,
+enum class WallpaperStyle(val isLightBackdrop: Boolean) {
+    BOREALIS_TWILIGHT(isLightBackdrop = false),
+    IVORY_MIST(isLightBackdrop = true),
+    SLATE_HORIZON(isLightBackdrop = false),
+    AURA_FLOW(isLightBackdrop = false),
+    IRIDESCENT_STRATA(isLightBackdrop = false),
+    NORDIC_PINE(isLightBackdrop = false),
+    OBSIDIAN_EMBER(isLightBackdrop = false),
+    GLACIER_MORNING(isLightBackdrop = true),
+    NORDIC_DUNE(isLightBackdrop = true),
+    SYSTEM_WALLPAPER(isLightBackdrop = false),
+    CUSTOM_IMAGE(isLightBackdrop = false);
+
+    companion object {
+        val curatedPresets: List<WallpaperStyle> = listOf(
+            BOREALIS_TWILIGHT,
+            IVORY_MIST,
+            SLATE_HORIZON,
+            GLACIER_MORNING,
+            NORDIC_PINE,
+            NORDIC_DUNE,
+            OBSIDIAN_EMBER,
+            AURA_FLOW,
+            IRIDESCENT_STRATA,
+        )
+    }
 }
 
 @Serializable
@@ -69,6 +88,28 @@ enum class DoubleTapAction {
 }
 
 @Serializable
+enum class AppSwipeActionType {
+    NONE,
+    OPEN_APP_INFO,
+    OPEN_SPOTLIGHT,
+    LAUNCH_APP,
+}
+
+@Serializable
+data class PerAppSwipeAction(
+    val type: AppSwipeActionType = AppSwipeActionType.NONE,
+    val targetPackage: String? = null,
+    val targetActivity: String? = null,
+    val targetUserSerial: Long = 0L,
+) {
+    fun targetComponentKey(): ComponentKey? {
+        val pkg = targetPackage?.takeIf { it.isNotBlank() } ?: return null
+        val cls = targetActivity?.takeIf { it.isNotBlank() } ?: return null
+        return ComponentKey(pkg, cls, targetUserSerial)
+    }
+}
+
+@Serializable
 data class LauncherSettings(
     val onboardingCompleted: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -100,6 +141,11 @@ data class LauncherSettings(
     val reduceMotionOverride: Boolean? = null,
     val desktopLocked: Boolean = false,
     val potatoModeEnabled: Boolean = false,
+    val wallpaperDimAlpha: Float = 0f,
+    val customWallpaperIsLight: Boolean = false,
+    val wallpaperParallaxEnabled: Boolean = true,
+    val contextualRecommendationsEnabled: Boolean = true,
+    val perAppSwipeUpActions: Map<String, PerAppSwipeAction> = emptyMap(),
 ) {
     fun effectiveGridSpec(isTabletViewport: Boolean): GridSpec {
         val preset = if (isTabletViewport && adaptiveTabletGrid && gridPreset == GridPreset.GRID_4X6) {
@@ -121,7 +167,8 @@ data class LauncherSettings(
         isPowerSaveMode: Boolean,
         isLiveWallpaperActive: Boolean,
     ): GlassTier {
-        if (potatoModeEnabled || lightModeForced || glassIntensity == GlassIntensity.OFF || isLowRamDevice || isPowerSaveMode || isLiveWallpaperActive) {
+        val liveWallpaperBlocksBlur = isLiveWallpaperActive && wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER
+        if (potatoModeEnabled || lightModeForced || glassIntensity == GlassIntensity.OFF || isLowRamDevice || isPowerSaveMode || liveWallpaperBlocksBlur) {
             return GlassTier.TIER_C_SOLID
         }
         return when {
@@ -129,5 +176,69 @@ data class LauncherSettings(
             sdkInt >= 31 -> GlassTier.TIER_B_BLUR
             else -> GlassTier.TIER_C_SOLID
         }
+    }
+
+    /**
+     * Resolves backdrop blur radius (dp) for modal overlays (Folder, Spotlight, ControlPanel, WidgetPicker).
+     */
+    fun resolveOverlayBlurDp(): Int {
+        if (potatoModeEnabled || lightModeForced) return 0
+        return when (glassIntensity) {
+            GlassIntensity.OFF -> 0
+            GlassIntensity.LOW -> 10
+            GlassIntensity.MEDIUM -> 18
+            GlassIntensity.AUTO -> 20
+            GlassIntensity.HIGH -> 28
+        }
+    }
+
+    /**
+     * Resolves backdrop blur radius (dp) for the floating Home Dock surface.
+     */
+    fun resolveDockBlurDp(): Int {
+        if (potatoModeEnabled || lightModeForced) return 0
+        return when (glassIntensity) {
+            GlassIntensity.OFF -> 0
+            GlassIntensity.LOW -> 10
+            GlassIntensity.MEDIUM -> 18
+            GlassIntensity.AUTO -> 20
+            GlassIntensity.HIGH -> 28
+        }
+    }
+
+    /**
+     * Determines whether status and navigation bar icons should be dark over the Home wallpaper.
+     */
+    fun resolveUseDarkStatusBarIcons(
+        isLightTheme: Boolean,
+        systemWallpaperIsLight: Boolean? = null,
+        customWallpaperAvailable: Boolean = !customWallpaperPath.isNullOrBlank(),
+    ): Boolean {
+        if (wallpaperDimAlpha.coerceIn(0f, 0.55f) >= 0.45f) return false
+        return when (wallpaperStyle) {
+            WallpaperStyle.CUSTOM_IMAGE -> {
+                if (customWallpaperAvailable) {
+                    customWallpaperIsLight
+                } else {
+                    WallpaperStyle.BOREALIS_TWILIGHT.isLightBackdrop
+                }
+            }
+            WallpaperStyle.SYSTEM_WALLPAPER -> systemWallpaperIsLight ?: isLightTheme
+            else -> wallpaperStyle.isLightBackdrop
+        }
+    }
+
+    /**
+     * Returns the next wallpaper style when cycling in Edit Mode across all curated presets,
+     * system wallpaper, and an active custom photo when present.
+     */
+    fun nextWallpaperStyleInCycle(hasValidCustomWallpaper: Boolean): WallpaperStyle {
+        val cycle = buildList {
+            addAll(WallpaperStyle.curatedPresets)
+            add(WallpaperStyle.SYSTEM_WALLPAPER)
+            if (hasValidCustomWallpaper) add(WallpaperStyle.CUSTOM_IMAGE)
+        }
+        val idx = cycle.indexOf(wallpaperStyle)
+        return if (idx < 0) cycle.first() else cycle[(idx + 1) % cycle.size]
     }
 }
