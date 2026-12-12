@@ -15,21 +15,29 @@ class WallpaperSettingsTest {
     }
 
     @Test
-    fun `WallpaperStyle curatedPresets exposes all 9 light and dark Nordic presets`() {
+    fun `WallpaperStyle curatedPresets exposes all 12 light and dark curated mesh presets`() {
         val presets = WallpaperStyle.curatedPresets
-        assertEquals(9, presets.size)
+        assertEquals(12, presets.size)
+        assertEquals(12, presets.toSet().size)
         assertFalse(WallpaperStyle.CUSTOM_IMAGE in presets)
         assertFalse(WallpaperStyle.SYSTEM_WALLPAPER in presets)
 
         val lightPresets = presets.filter { it.isLightBackdrop }
         val darkPresets = presets.filterNot { it.isLightBackdrop }
         assertEquals(
-            setOf(WallpaperStyle.IVORY_MIST, WallpaperStyle.GLACIER_MORNING, WallpaperStyle.NORDIC_DUNE),
+            setOf(
+                WallpaperStyle.IVORY_MIST,
+                WallpaperStyle.GLACIER_MORNING,
+                WallpaperStyle.NORDIC_DUNE,
+                WallpaperStyle.PASTEL_SILK,
+            ),
             lightPresets.toSet(),
         )
         assertEquals(
             setOf(
                 WallpaperStyle.BOREALIS_TWILIGHT,
+                WallpaperStyle.SOLAR_FLARE,
+                WallpaperStyle.MIDNIGHT_AURORA,
                 WallpaperStyle.SLATE_HORIZON,
                 WallpaperStyle.NORDIC_PINE,
                 WallpaperStyle.OBSIDIAN_EMBER,
@@ -184,11 +192,51 @@ class WallpaperSettingsTest {
         assertFalse(decodedLegacy.customWallpaperIsLight)
 
         val modern = LauncherSettings(
-            wallpaperStyle = WallpaperStyle.GLACIER_MORNING,
+            wallpaperStyle = WallpaperStyle.SOLAR_FLARE,
             wallpaperDimAlpha = 0.25f,
             customWallpaperIsLight = true,
+            homeLayoutStyle = HomeLayoutStyle.THUMB_REACH,
+            iconVisualStyle = IconVisualStyle.LIQUID_GLASS,
+            folderCoverStyle = FolderCoverStyle.COVER_FIRST_APP,
+            showBottomSearchPill = true,
+            wallpaperAdaptiveAccent = false,
         )
         val roundTripped = json.decodeFromString<LauncherSettings>(json.encodeToString(modern))
         assertEquals(modern, roundTripped)
+
+        // Legacy JSON defaults for v2.3 fields
+        assertEquals(HomeLayoutStyle.CLASSIC_GRID, decodedLegacy.homeLayoutStyle)
+        assertEquals(null, decodedLegacy.iconVisualStyle)
+        assertEquals(IconVisualStyle.ORIGINAL, decodedLegacy.effectiveIconVisualStyle())
+        assertEquals(FolderCoverStyle.GRID_3X3, decodedLegacy.folderCoverStyle)
+        assertFalse(decodedLegacy.showBottomSearchPill)
+        assertTrue(decodedLegacy.wallpaperAdaptiveAccent)
+    }
+
+    @Test
+    fun `effectiveIconVisualStyle falls back to monochromeIcons when iconVisualStyle is null`() {
+        assertEquals(
+            IconVisualStyle.ORIGINAL,
+            LauncherSettings(monochromeIcons = false, iconVisualStyle = null).effectiveIconVisualStyle(),
+        )
+        assertEquals(
+            IconVisualStyle.MONOCHROME,
+            LauncherSettings(monochromeIcons = true, iconVisualStyle = null).effectiveIconVisualStyle(),
+        )
+        assertEquals(
+            IconVisualStyle.LIQUID_GLASS,
+            LauncherSettings(monochromeIcons = false, iconVisualStyle = IconVisualStyle.LIQUID_GLASS).effectiveIconVisualStyle(),
+        )
+        assertEquals(
+            IconVisualStyle.ORIGINAL,
+            LauncherSettings(monochromeIcons = true, iconVisualStyle = IconVisualStyle.ORIGINAL).effectiveIconVisualStyle(),
+        )
+    }
+
+    @Test
+    fun `resolveUseDarkStatusBarIcons handles new v2_3 dark and light wallpaper presets`() {
+        assertFalse(LauncherSettings(wallpaperStyle = WallpaperStyle.SOLAR_FLARE).resolveUseDarkStatusBarIcons(isLightTheme = true))
+        assertFalse(LauncherSettings(wallpaperStyle = WallpaperStyle.MIDNIGHT_AURORA).resolveUseDarkStatusBarIcons(isLightTheme = true))
+        assertTrue(LauncherSettings(wallpaperStyle = WallpaperStyle.PASTEL_SILK).resolveUseDarkStatusBarIcons(isLightTheme = false))
     }
 }

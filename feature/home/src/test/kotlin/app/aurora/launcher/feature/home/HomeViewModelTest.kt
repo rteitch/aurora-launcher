@@ -37,6 +37,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -302,12 +303,15 @@ class HomeViewModelTest {
         }
         advanceUntilIdle()
 
+        val initialStyle = settingsRepo.currentSettings.wallpaperStyle
+        val expectedNext = settingsRepo.currentSettings.nextWallpaperStyleInCycle(hasValidCustomWallpaper = false)
         var reportedStyle: WallpaperStyle? = null
         viewModel.cycleWallpaperStyle { reportedStyle = it }
         advanceUntilIdle()
 
-        assertEquals(WallpaperStyle.IVORY_MIST, reportedStyle)
-        assertEquals(WallpaperStyle.IVORY_MIST, settingsRepo.currentSettings.wallpaperStyle)
+        assertNotEquals(initialStyle, reportedStyle)
+        assertEquals(expectedNext, reportedStyle)
+        assertEquals(expectedNext, settingsRepo.currentSettings.wallpaperStyle)
     }
 
     @Test
@@ -587,6 +591,27 @@ class HomeViewModelTest {
         viewModel.setCustomAppLabel(keyA, null)
         advanceUntilIdle()
         assertFalse(settingsRepo.currentSettings.customAppLabels.containsKey(keyA.asCompactKey()))
+    }
+
+    @Test
+    fun `wallpaperStyleLabelRes maps every WallpaperStyle entry including v2_3 presets`() {
+        val curatedLabels = WallpaperStyle.curatedPresets.map { style ->
+            val resId = wallpaperStyleLabelRes(style)
+            assertTrue("Expected valid string res for $style", resId != 0)
+            resId
+        }
+        assertEquals(12, WallpaperStyle.curatedPresets.size)
+        assertEquals(
+            "Every curated wallpaper preset must have a distinct label resource",
+            WallpaperStyle.curatedPresets.size,
+            curatedLabels.toSet().size,
+        )
+        assertTrue(WallpaperStyle.SOLAR_FLARE in WallpaperStyle.curatedPresets)
+        assertTrue(WallpaperStyle.MIDNIGHT_AURORA in WallpaperStyle.curatedPresets)
+        assertTrue(WallpaperStyle.PASTEL_SILK in WallpaperStyle.curatedPresets)
+        WallpaperStyle.entries.forEach { style ->
+            assertTrue("Expected valid string res for $style", wallpaperStyleLabelRes(style) != 0)
+        }
     }
 }
 

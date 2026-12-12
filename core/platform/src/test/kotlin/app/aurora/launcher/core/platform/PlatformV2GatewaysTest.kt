@@ -80,6 +80,7 @@ class PlatformV2GatewaysTest {
             "com.pack.global",
             IconOverrideSpec(key, customImagePath = "/files/custom_icons/chat.png"),
         )
+        assertTrue(baseKey.startsWith("v2|com.pack.global|"))
         assertNotEquals(baseKey, packOverrideKey)
         assertNotEquals(baseKey, fileOverrideKey)
         assertNotEquals(packOverrideKey, fileOverrideKey)

@@ -3,6 +3,7 @@ package app.aurora.launcher.feature.home
 import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.net.Uri
 import android.provider.AlarmClock
 import android.speech.RecognizerIntent
@@ -87,12 +88,14 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Mic
@@ -130,12 +133,16 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -158,11 +165,15 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.sp
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -180,6 +191,7 @@ import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.GlassSurface
 import app.aurora.launcher.core.designsystem.IconOverridePickerDialog
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
+import app.aurora.launcher.core.designsystem.ProceduralWallpaperForegroundDepthLayer
 import app.aurora.launcher.core.designsystem.RenameAppDialog
 import app.aurora.launcher.core.data.usecase.LaunchTarget
 import app.aurora.launcher.core.designsystem.R
@@ -195,20 +207,24 @@ import app.aurora.launcher.core.model.DropTarget
 import app.aurora.launcher.core.model.GlassTier
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.HomeUiMode
 import app.aurora.launcher.core.model.IconOverrideSpec
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.PerAppSwipeAction
+import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.SwipeDownAction
 import app.aurora.launcher.core.model.SwipeUpAction
 import app.aurora.launcher.core.model.ViewportClassifier
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
+import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.rememberAppIcon
 import app.aurora.launcher.core.platform.rememberShortcutIcon
 import kotlinx.coroutines.Job
@@ -226,6 +242,8 @@ fun HomeScreen(
     glassTier: GlassTier,
     badgeCounts: Map<String, Int>,
     homeButtonSignal: Int,
+    depthTiltX: Float = 0f,
+    depthTiltY: Float = 0f,
     onRequestSetDefaultHome: () -> Unit,
     onLaunchApp: (ComponentKey, android.graphics.Rect?) -> Unit,
     onLaunchShortcut: (LaunchTarget) -> Unit = {},
@@ -377,8 +395,6 @@ fun HomeScreen(
     }
 
     LaunchedEffect(pagerState.currentPage, state.isLoading, hasInitializedPage) {
-        focusManager.clearFocus(force = true)
-        keyboardController?.hide()
         if (!state.isLoading && hasInitializedPage && workspacePages.isNotEmpty() && pagerState.currentPage in 0 until totalPagerPages) {
             savedPageIndex = pagerState.currentPage
         }
@@ -500,7 +516,7 @@ fun HomeScreen(
     }
 
     val defaultFolderTitle = stringResource(R.string.folder_default_name)
-    val context = LocalContext.current
+    val homeContext = LocalContext.current
     val resources = LocalResources.current
     val orphanNotice = stringResource(R.string.home_orphan_placeholder_notice)
     val addedNotice = stringResource(R.string.home_grid_added_notice)
@@ -548,6 +564,13 @@ fun HomeScreen(
 
     LaunchedEffect(onAppLibraryPage) {
         onAppLibraryPageChanged(onAppLibraryPage)
+    }
+
+    LaunchedEffect(pagerState.currentPage, onAppLibraryPage) {
+        if (!onAppLibraryPage) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
     }
 
     DisposableEffect(Unit) {
@@ -736,6 +759,36 @@ fun HomeScreen(
         }
         val dockIconDp = dockMetrics.iconSizeDp.dp
         val showDockLabels = state.settings.showDockLabels && dockMetrics.placement != DockPlacement.END
+        val effectiveIconVisualStyle = state.settings.effectiveIconVisualStyle()
+        val showBottomSearchPill = HomeLayoutMetricsCalculator.shouldShowBottomSearchPill(
+            layoutStyle = state.settings.homeLayoutStyle,
+            showBottomSearchPillSetting = state.settings.showBottomSearchPill,
+            isEditMode = isEditMode,
+            isLandscapeCompactHeight = isLandscapeCompactHeight,
+        )
+        val effectiveCurrentPageStyle = HomeLayoutMetricsCalculator.resolveEffectivePageLayoutStyle(
+            requestedStyle = state.settings.homeLayoutStyle,
+            pageIndex = pagerState.currentPage,
+            isEditMode = isEditMode,
+            isLandscapeCompactHeight = isLandscapeCompactHeight,
+        )
+        val showDockOnCurrentPage = showDock && effectiveCurrentPageStyle != HomeLayoutStyle.FOCUS_LIST
+        val customWallpaperPath = state.settings.customWallpaperPath
+        val customWallpaperValid = remember(customWallpaperPath) {
+            !customWallpaperPath.isNullOrBlank() &&
+                runCatching { File(customWallpaperPath).isFile }.getOrDefault(false)
+        }
+        val isLightWallpaperBackdrop = state.settings.resolveUseDarkStatusBarIcons(
+            isLightTheme = !palette.isDark,
+            customWallpaperAvailable = customWallpaperValid,
+        )
+        val openAppLibraryAction: () -> Unit = {
+            if (showAppLibrary) {
+                scope.launch { pagerState.animateScrollToPage(workspacePages.size) }
+            } else {
+                onOpenAppLibraryModal()
+            }
+        }
 
         val latestWorkspace = rememberUpdatedState(state.workspace)
         val latestWorkspacePages = rememberUpdatedState(workspacePages)
@@ -1004,7 +1057,7 @@ fun HomeScreen(
                                         workspace = ws,
                                         catalogByKey = latestCatalogByKey.value,
                                         fallbackTitle = defaultFolderTitle,
-                                        context = context,
+                                        resources = resources,
                                     )
                                 } else {
                                     defaultFolderTitle
@@ -1054,21 +1107,29 @@ fun HomeScreen(
                 appLibrarySlot()
             } else {
                 val page = workspacePages.getOrNull(pageIndex)
+                val effectivePageStyle = HomeLayoutMetricsCalculator.resolveEffectivePageLayoutStyle(
+                    requestedStyle = state.settings.homeLayoutStyle,
+                    pageIndex = pageIndex,
+                    isEditMode = isEditMode,
+                    isLandscapeCompactHeight = isLandscapeCompactHeight,
+                )
+                val showDockForPage = showDock && effectivePageStyle != HomeLayoutStyle.FOCUS_LIST
+                val hasPageIndicator = totalPagerPages > 1 || isEditMode
                 val workspaceEndReserve = if (dockMetrics.placement == DockPlacement.END) {
-                    if (showDock) dockMetrics.workspaceReserveEndDp.dp else AuroraSpacing.md
+                    if (showDockForPage) dockMetrics.workspaceReserveEndDp.dp else AuroraSpacing.md
                 } else {
                     AuroraSpacing.workspaceHorizontalMargin
                 }
-                val workspaceBottomReserve = when {
-                    !showDock -> when {
-                        totalPagerPages > 1 || isEditMode -> if (isLandscapeCompactHeight) 48.dp else 52.dp
-                        isLandscapeCompactHeight -> AuroraSpacing.xs
-                        else -> AuroraSpacing.md
-                    }
-                    dockMetrics.placement == DockPlacement.END -> dockMetrics.workspaceReserveBottomDp.dp
-                    else -> (dockMetrics.workspaceReserveBottomDp + if (showDockLabels) 18f else 0f).dp
-                }
+                val workspaceBottomReserve = HomeLayoutMetricsCalculator.computeWorkspaceBottomReserveDp(
+                    dockMetrics = dockMetrics,
+                    showDock = showDockForPage,
+                    showDockLabels = showDockLabels,
+                    showBottomSearchPill = showBottomSearchPill,
+                    hasPageIndicator = hasPageIndicator,
+                    isLandscapeCompactHeight = isLandscapeCompactHeight,
+                ).dp
                 Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(safeAreaInsets)
@@ -1119,7 +1180,9 @@ fun HomeScreen(
                         PreviewModeBanner(
                             onSetDefault = onRequestSetDefaultHome,
                             compact = isLandscapeCompactHeight,
-                            modifier = Modifier.padding(bottom = if (isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm),
+                            modifier = Modifier
+                                .widthIn(max = HomeLayoutMetricsCalculator.TABLET_SMART_GLANCE_MAX_WIDTH_DP.dp)
+                                .padding(bottom = if (isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm),
                         )
                     }
 
@@ -1144,6 +1207,7 @@ fun HomeScreen(
                             },
                             onFinishEdit = viewModel::exitEditMode,
                             modifier = Modifier
+                                .widthIn(max = HomeLayoutMetricsCalculator.TABLET_GRID_MAX_WIDTH_DP.dp)
                                 .padding(bottom = if (isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm)
                                 .onGloballyPositioned { coords ->
                                     if (pageIndex == pagerState.currentPage) {
@@ -1154,7 +1218,72 @@ fun HomeScreen(
                     }
 
                     if (page != null) {
-                        if (page.items.isEmpty() && (!showDock || state.workspace.dockItems.isEmpty()) && !isEditMode) {
+                        if (effectivePageStyle == HomeLayoutStyle.FOCUS_LIST) {
+                            val focusItems = remember(state.workspace.dockItems, page.items, state.catalogByKey) {
+                                HomeLayoutMetricsCalculator.collectFocusListItems(
+                                    dockItems = state.workspace.dockItems,
+                                    page1Items = page.items,
+                                    catalogByKey = state.catalogByKey,
+                                )
+                            }
+                            FocusListPageContent(
+                                items = focusItems,
+                                catalogByKey = state.catalogByKey,
+                                settings = state.settings,
+                                badgeCounts = badgeCounts,
+                                iconVisualStyle = effectiveIconVisualStyle,
+                                iconLoader = viewModel.iconLoader,
+                                iconOverrides = effectiveIconOverrides,
+                                isLightWallpaperBackdrop = isLightWallpaperBackdrop,
+                                parallaxFraction = if (state.settings.wallpaperParallaxEnabled) currentParallaxFraction else 0f,
+                                depthTiltX = depthTiltX,
+                                depthTiltY = depthTiltY,
+                                compactHeader = safeHeightDp < 640.dp,
+                                onLaunchApp = { item, bounds ->
+                                    val entry = state.catalogByKey[item.component]
+                                    if (item.orphanSinceEpochMs != null && entry == null) {
+                                        onShowMessage(orphanNotice)
+                                    } else {
+                                        val srcRect = android.graphics.Rect(
+                                            bounds.left.toInt(),
+                                            bounds.top.toInt(),
+                                            bounds.right.toInt(),
+                                            bounds.bottom.toInt(),
+                                        )
+                                        onLaunchApp(item.component, srcRect)
+                                    }
+                                },
+                                onLaunchShortcut = { item, bounds ->
+                                    val srcRect = android.graphics.Rect(
+                                        bounds.left.toInt(),
+                                        bounds.top.toInt(),
+                                        bounds.right.toInt(),
+                                        bounds.bottom.toInt(),
+                                    )
+                                    onLaunchShortcut(LaunchTarget.Pinned(item, srcRect))
+                                },
+                                onOpenFolder = onOpenFolder,
+                                onOpenQuickActions = { item, bounds ->
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    qaAnchorBounds = bounds
+                                    viewModel.openQuickActions(item)
+                                },
+                                onOpenAllApps = openAppLibraryAction,
+                                onEnterEditMode = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    tryEnterEditMode()
+                                },
+                                folderTileSlot = folderTileSlot,
+                                modifier = Modifier
+                                    .widthIn(max = HomeLayoutMetricsCalculator.FOCUS_LIST_MAX_WIDTH_DP.dp)
+                                    .fillMaxSize(),
+                            )
+                        } else if (
+                            effectivePageStyle == HomeLayoutStyle.CLASSIC_GRID &&
+                            page.items.isEmpty() &&
+                            (!showDock || state.workspace.dockItems.isEmpty()) &&
+                            !isEditMode
+                        ) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier.fillMaxSize(),
@@ -1180,9 +1309,18 @@ fun HomeScreen(
                                 }
                             }
                         } else {
+                            val capWideDesktopGrid = configuration.screenWidthDp >= HomeLayoutMetricsCalculator.WIDE_TABLET_MIN_WIDTH_DP
                             BoxWithConstraints(
                                 modifier = Modifier
+                                    .then(
+                                        if (capWideDesktopGrid) {
+                                            Modifier.widthIn(max = HomeLayoutMetricsCalculator.TABLET_GRID_MAX_WIDTH_DP.dp)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .fillMaxSize()
+                                    .clipToBounds()
                                     .onGloballyPositioned { coords ->
                                         if (pageIndex == pagerState.currentPage) {
                                             gridBoundsInWindow = coords.boundsInWindow()
@@ -1191,378 +1329,534 @@ fun HomeScreen(
                             ) {
                                 val cols = state.workspace.gridSpec.columns
                                 val rows = state.workspace.gridSpec.rows
-                                val cellMetrics = remember(
-                                    maxWidth,
-                                    maxHeight,
-                                    cols,
-                                    rows,
-                                    state.settings.iconSizeDp,
-                                    state.settings.showIconLabels,
-                                    density.fontScale,
-                                ) {
-                                    HomeLayoutMetricsCalculator.computeGridCellMetrics(
-                                        gridWidthDp = maxWidth.value,
-                                        gridHeightDp = maxHeight.value,
-                                        columns = cols,
-                                        rows = rows,
-                                        preferredIconSizeDp = state.settings.iconSizeDp,
-                                        showLabelsRequested = state.settings.showIconLabels,
-                                        fontScale = density.fontScale,
-                                    )
-                                }
-                                val cellW = cellMetrics.cellWidthDp.dp
-                                val cellH = cellMetrics.cellHeightDp.dp
-                                val iconDp = cellMetrics.iconSizeDp.dp
-                                val showGridLabels = cellMetrics.showLabels
-
-                                val showSmartHeader = pageIndex == 0 &&
-                                    state.settings.showSmartHeaderOnPage1 &&
-                                    page.items.none { item ->
-                                        val b = desktopCoords(item) ?: return@none false
-                                        b.y == 0
+                                val visiblePageItems = remember(page.items, state.catalogByKey) {
+                                    page.items.filter { item ->
+                                        item !is WorkspaceItem.App || state.catalogByKey[item.component]?.isHidden != true
                                     }
-
-                                if (showSmartHeader) {
-                                    val isCompactHeader = cellMetrics.smartGlanceMode == SmartGlanceLayoutMode.COMPACT_ROW
-                                    SmartGlanceHeader(
-                                        layoutMode = cellMetrics.smartGlanceMode,
-                                        onOpenSearch = { launchSpotlight() },
-                                        isEditMode = isEditMode,
-                                        onDelete = {
-                                            if (state.settings.desktopLocked) {
-                                                onShowMessage(lockedNotice)
-                                            } else {
-                                                viewModel.removeSmartHeader()
-                                                onShowMessage(smartGlanceRemovedNotice)
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .offset(x = 0.dp, y = 0.dp)
-                                            .size(width = maxWidth, height = cellH)
-                                            .padding(
-                                                horizontal = 4.dp,
-                                                vertical = if (isCompactHeader) 2.dp else 4.dp,
-                                            )
-                                            .zIndex(10f),
-                                    )
                                 }
 
-                                if (isEditMode) {
-                                    val isLightWallpaperBackdrop = state.settings.resolveUseDarkStatusBarIcons(
-                                        isLightTheme = !palette.isDark,
-                                        customWallpaperAvailable = !state.settings.customWallpaperPath.isNullOrBlank() &&
-                                            runCatching { File(state.settings.customWallpaperPath!!).isFile }.getOrDefault(false),
-                                    )
-                                    val cellGuideColor = if (isLightWallpaperBackdrop) {
-                                        Color(0xFF11161F).copy(alpha = 0.28f)
-                                    } else {
-                                        Color.White.copy(alpha = 0.30f)
-                                    }
-                                    for (ry in 0 until rows) {
-                                        if (ry == 0 && showSmartHeader) continue
-                                        for (cx in 0 until cols) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .offset(x = cellW * cx, y = cellH * ry)
-                                                    .size(width = cellW, height = cellH)
-                                                    .padding(4.dp)
-                                                    .border(
-                                                        width = 0.75.dp,
-                                                        color = cellGuideColor,
-                                                        shape = RoundedCornerShape(14.dp),
-                                                    ),
+                                val renderDesktopGridItem: @Composable (
+                                    item: WorkspaceItem,
+                                    slot: DesktopItemRenderSlot,
+                                ) -> Unit = { item, slot ->
+                                    val iconDp = slot.iconDp
+                                    val showGridLabels = slot.showLabels
+                                    key(item.id.value) {
+                                        val isBeingDragged = activeDrag?.draggedItemId == item.id
+                                        val isHoverTarget = hoveredItemId == item.id && !isBeingDragged
+
+                                        val a11yActions = remember(item.id, isEditMode, state.settings.desktopLocked) {
+                                            listOf(
+                                                CustomAccessibilityAction(a11yLeft) {
+                                                    if (state.settings.desktopLocked) {
+                                                        onShowMessage(lockedNotice)
+                                                    } else {
+                                                        viewModel.moveItemByAccessibility(item, -1, 0, defaultFolderTitle)
+                                                    }
+                                                    true
+                                                },
+                                                CustomAccessibilityAction(a11yRight) {
+                                                    if (state.settings.desktopLocked) {
+                                                        onShowMessage(lockedNotice)
+                                                    } else {
+                                                        viewModel.moveItemByAccessibility(item, 1, 0, defaultFolderTitle)
+                                                    }
+                                                    true
+                                                },
+                                                CustomAccessibilityAction(a11yUp) {
+                                                    if (state.settings.desktopLocked) {
+                                                        onShowMessage(lockedNotice)
+                                                    } else {
+                                                        viewModel.moveItemByAccessibility(item, 0, -1, defaultFolderTitle)
+                                                    }
+                                                    true
+                                                },
+                                                CustomAccessibilityAction(a11yDown) {
+                                                    if (state.settings.desktopLocked) {
+                                                        onShowMessage(lockedNotice)
+                                                    } else {
+                                                        viewModel.moveItemByAccessibility(item, 0, 1, defaultFolderTitle)
+                                                    }
+                                                    true
+                                                },
+                                                CustomAccessibilityAction(a11yNextPage) {
+                                                    if (state.settings.desktopLocked) {
+                                                        onShowMessage(lockedNotice)
+                                                    } else {
+                                                        viewModel.moveItemToNextPageByAccessibility(
+                                                            item = item,
+                                                            defaultFolderTitle = defaultFolderTitle,
+                                                            onLimitReached = { onShowMessage(pageMaxLimitNotice) },
+                                                        )
+                                                    }
+                                                    true
+                                                },
+                                                CustomAccessibilityAction(a11yMoveDialog) {
+                                                    if (state.settings.desktopLocked) {
+                                                        onShowMessage(lockedNotice)
+                                                    } else {
+                                                        moveDialogTarget = item
+                                                    }
+                                                    true
+                                                },
+                                                CustomAccessibilityAction(a11yRemove) {
+                                                    if (state.settings.desktopLocked) {
+                                                        onShowMessage(lockedNotice)
+                                                    } else {
+                                                        viewModel.removeItemFromHome(item.id)
+                                                    }
+                                                    true
+                                                },
+                                                CustomAccessibilityAction(a11yEdit) {
+                                                    tryEnterEditMode()
+                                                    true
+                                                },
                                             )
                                         }
-                                    }
-                                }
 
-                                page.items.forEach { item ->
-                                    if (item is WorkspaceItem.App && state.catalogByKey[item.component]?.isHidden == true) {
-                                        return@forEach
-                                    }
-                                    val bounds = desktopCoords(item) ?: return@forEach
-                                    key(item.id.value) {
-                                    val (cx, cy, sx, sy) = bounds
-                                    val isBeingDragged = activeDrag?.draggedItemId == item.id
-                                    val isHoverTarget = hoveredItemId == item.id && !isBeingDragged
+                                        var itemBoundsInWindow by remember { mutableStateOf(Rect.Zero) }
+                                        DisposableEffect(item.id, page.id) {
+                                            onDispose {
+                                                if (desktopItemBounds[item.id]?.first == page.id) {
+                                                    desktopItemBounds.remove(item.id)
+                                                }
+                                            }
+                                        }
 
-                                    val a11yActions = remember(item.id, isEditMode, state.settings.desktopLocked) {
-                                        listOf(
-                                            CustomAccessibilityAction(a11yLeft) {
-                                                if (state.settings.desktopLocked) {
-                                                    onShowMessage(lockedNotice)
-                                                } else {
-                                                    viewModel.moveItemByAccessibility(item, -1, 0, defaultFolderTitle)
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .offset(x = slot.offsetX, y = slot.offsetY)
+                                                .size(width = slot.width, height = slot.height)
+                                                .onGloballyPositioned { coords ->
+                                                    val b = coords.boundsInWindow()
+                                                    itemBoundsInWindow = b
+                                                    desktopItemBounds[item.id] = Triple(page.id, item, b)
                                                 }
-                                                true
-                                            },
-                                            CustomAccessibilityAction(a11yRight) {
-                                                if (state.settings.desktopLocked) {
-                                                    onShowMessage(lockedNotice)
-                                                } else {
-                                                    viewModel.moveItemByAccessibility(item, 1, 0, defaultFolderTitle)
-                                                }
-                                                true
-                                            },
-                                            CustomAccessibilityAction(a11yUp) {
-                                                if (state.settings.desktopLocked) {
-                                                    onShowMessage(lockedNotice)
-                                                } else {
-                                                    viewModel.moveItemByAccessibility(item, 0, -1, defaultFolderTitle)
-                                                }
-                                                true
-                                            },
-                                            CustomAccessibilityAction(a11yDown) {
-                                                if (state.settings.desktopLocked) {
-                                                    onShowMessage(lockedNotice)
-                                                } else {
-                                                    viewModel.moveItemByAccessibility(item, 0, 1, defaultFolderTitle)
-                                                }
-                                                true
-                                            },
-                                            CustomAccessibilityAction(a11yNextPage) {
-                                                if (state.settings.desktopLocked) {
-                                                    onShowMessage(lockedNotice)
-                                                } else {
-                                                    viewModel.moveItemToNextPageByAccessibility(
-                                                        item = item,
-                                                        defaultFolderTitle = defaultFolderTitle,
-                                                        onLimitReached = { onShowMessage(pageMaxLimitNotice) },
+                                                .graphicsLayer {
+                                                    alpha = if (isBeingDragged) 0.28f else 1f
+                                                    val hoverScale = if (isHoverTarget) 1.12f else 1f
+                                                    scaleX = hoverScale
+                                                    scaleY = hoverScale
+                                                },
+                                        ) {
+                                            if (isHoverTarget) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(slot.hoverHaloSizeDp)
+                                                        .border(
+                                                            width = 2.dp,
+                                                            color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.94f else 0.72f),
+                                                            shape = SquircleShape.Default,
+                                                        )
+                                                        .background(
+                                                            color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.20f else 0.12f),
+                                                            shape = SquircleShape.Default,
+                                                        ),
+                                                )
+                                            }
+                                            when (item) {
+                                                is WorkspaceItem.App -> {
+                                                    val entry = state.catalogByKey[item.component]
+                                                    val fallbackLabel = entry?.label ?: item.component.packageName.substringAfterLast('.')
+                                                    val label = state.settings.effectiveAppLabel(item.component, fallbackLabel)
+                                                    val bmp = rememberAppIcon(
+                                                        iconLoader = viewModel.iconLoader,
+                                                        key = item.component,
+                                                        iconPackPackage = state.settings.selectedIconPackPackage,
+                                                        overrideSpec = effectiveIconOverrides[item.component],
+                                                    )
+                                                    val perAppSwipeAction = state.settings.perAppSwipeUpActions[item.component.asCompactKey()]
+                                                    val perAppSwipeModifier = Modifier.perAppSwipeUpGesture(
+                                                        enabled = !isEditMode && !isDragging,
+                                                        action = perAppSwipeAction,
+                                                        onTrigger = { action ->
+                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            when (action.type) {
+                                                                AppSwipeActionType.NONE -> Unit
+                                                                AppSwipeActionType.OPEN_APP_INFO -> viewModel.openAppInfo(item.component)
+                                                                AppSwipeActionType.OPEN_SPOTLIGHT -> onOpenSpotlight("")
+                                                                AppSwipeActionType.LAUNCH_APP -> {
+                                                                    action.targetComponentKey()?.let { targetKey ->
+                                                                        onLaunchApp(targetKey, null)
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                    )
+                                                    AppIconTile(
+                                                        label = label,
+                                                        iconBitmap = bmp,
+                                                        iconSize = iconDp,
+                                                        showLabel = showGridLabels,
+                                                        iconShape = state.settings.iconShape,
+                                                        monochromeEnabled = state.settings.monochromeIcons,
+                                                        iconVisualStyle = effectiveIconVisualStyle,
+                                                        isSuspendedOrPaused = entry == null || entry.isSuspended || entry.isQuietModePaused,
+                                                        isLocked = entry?.isLocked == true,
+                                                        isEditMode = isEditMode,
+                                                        badgeCount = if (state.settings.notificationBadgesEnabled) {
+                                                            badgeCounts[item.component.packageName] ?: 0
+                                                        } else {
+                                                            0
+                                                        },
+                                                        profileBadge = entry?.profileBadge ?: app.aurora.launcher.core.model.ProfileBadge.PERSONAL,
+                                                        useWallpaperScrimForLabel = true,
+                                                        accessibilityActions = a11yActions,
+                                                        modifier = perAppSwipeModifier,
+                                                        onClick = {
+                                                            if (isEditMode) return@AppIconTile
+                                                            if (item.orphanSinceEpochMs != null && entry == null) {
+                                                                onShowMessage(orphanNotice)
+                                                            } else {
+                                                                val srcRect = android.graphics.Rect(
+                                                                    itemBoundsInWindow.left.toInt(),
+                                                                    itemBoundsInWindow.top.toInt(),
+                                                                    itemBoundsInWindow.right.toInt(),
+                                                                    itemBoundsInWindow.bottom.toInt(),
+                                                                )
+                                                                onLaunchApp(item.component, srcRect)
+                                                            }
+                                                        },
+                                                        onLongClick = {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            if (!isEditMode) {
+                                                                qaAnchorBounds = itemBoundsInWindow
+                                                                viewModel.openQuickActions(item)
+                                                            }
+                                                        },
+                                                        onRemoveClick = { viewModel.removeItemFromHome(item.id) },
                                                     )
                                                 }
-                                                true
-                                            },
-                                            CustomAccessibilityAction(a11yMoveDialog) {
-                                                if (state.settings.desktopLocked) {
-                                                    onShowMessage(lockedNotice)
-                                                } else {
-                                                    moveDialogTarget = item
-                                                }
-                                                true
-                                            },
-                                            CustomAccessibilityAction(a11yRemove) {
-                                                if (state.settings.desktopLocked) {
-                                                    onShowMessage(lockedNotice)
-                                                } else {
-                                                    viewModel.removeItemFromHome(item.id)
-                                                }
-                                                true
-                                            },
-                                            CustomAccessibilityAction(a11yEdit) {
-                                                tryEnterEditMode()
-                                                true
-                                            },
-                                        )
-                                    }
 
-                                    var itemBoundsInWindow by remember { mutableStateOf(Rect.Zero) }
-                                    DisposableEffect(item.id, page.id) {
-                                        onDispose {
-                                            if (desktopItemBounds[item.id]?.first == page.id) {
-                                                desktopItemBounds.remove(item.id)
+                                                is WorkspaceItem.PinnedShortcut -> {
+                                                    val shortcutBmp = rememberShortcutIcon(
+                                                        iconLoader = viewModel.iconLoader,
+                                                        packageName = item.packageName,
+                                                        shortcutId = item.shortcutId,
+                                                        userSerial = item.userSerial,
+                                                        iconPackPackage = state.settings.selectedIconPackPackage,
+                                                    )
+                                                    AppIconTile(
+                                                        label = item.label,
+                                                        iconBitmap = shortcutBmp,
+                                                        iconSize = iconDp,
+                                                        showLabel = showGridLabels,
+                                                        iconShape = state.settings.iconShape,
+                                                        monochromeEnabled = state.settings.monochromeIcons,
+                                                        iconVisualStyle = effectiveIconVisualStyle,
+                                                        isEditMode = isEditMode,
+                                                        useWallpaperScrimForLabel = true,
+                                                        accessibilityActions = a11yActions,
+                                                        onClick = {
+                                                            if (!isEditMode) {
+                                                                val srcRect = android.graphics.Rect(
+                                                                    itemBoundsInWindow.left.toInt(),
+                                                                    itemBoundsInWindow.top.toInt(),
+                                                                    itemBoundsInWindow.right.toInt(),
+                                                                    itemBoundsInWindow.bottom.toInt(),
+                                                                )
+                                                                onLaunchShortcut(LaunchTarget.Pinned(item, srcRect))
+                                                            }
+                                                        },
+                                                        onLongClick = {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            if (!isEditMode) {
+                                                                qaAnchorBounds = itemBoundsInWindow
+                                                                viewModel.openQuickActions(item)
+                                                            }
+                                                        },
+                                                        onRemoveClick = { viewModel.removeItemFromHome(item.id) },
+                                                    )
+                                                }
+
+                                                is WorkspaceItem.Folder -> {
+                                                    folderTileSlot(
+                                                        item,
+                                                        iconDp,
+                                                        showGridLabels,
+                                                        isEditMode,
+                                                        true,
+                                                        a11yActions,
+                                                        { if (!isEditMode) onOpenFolder(item.id) },
+                                                        {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            tryEnterEditMode()
+                                                        },
+                                                        {
+                                                            if (state.settings.desktopLocked) {
+                                                                onShowMessage(lockedNotice)
+                                                            } else {
+                                                                viewModel.removeItemFromHome(item.id)
+                                                            }
+                                                        },
+                                                    )
+                                                }
+
+                                                is WorkspaceItem.Widget -> {
+                                                    widgetSlot(
+                                                        item,
+                                                        isEditMode,
+                                                        isDragging,
+                                                        {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            tryEnterEditMode()
+                                                        },
+                                                        Modifier
+                                                            .fillMaxSize()
+                                                            .padding(4.dp),
+                                                    )
+                                                }
+
+                                                is WorkspaceItem.WidgetStack -> {
+                                                    widgetStackSlot(
+                                                        item,
+                                                        isEditMode,
+                                                        isDragging,
+                                                        {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            tryEnterEditMode()
+                                                        },
+                                                        Modifier
+                                                            .fillMaxSize()
+                                                            .padding(4.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
+                                }
+
+                                if (effectivePageStyle == HomeLayoutStyle.THUMB_REACH) {
+                                    val occupiedRowBounds = remember(visiblePageItems, rows) {
+                                        var minRow = rows
+                                        var maxRowEnd = 0
+                                        visiblePageItems.forEach { item ->
+                                            val b = desktopCoords(item) ?: return@forEach
+                                            minRow = minOf(minRow, b.y)
+                                            maxRowEnd = maxOf(maxRowEnd, b.y + b.spanY)
+                                        }
+                                        if (minRow >= maxRowEnd) 0 to 1 else minRow to maxRowEnd
+                                    }
+                                    val minOccupiedRow = occupiedRowBounds.first
+                                    val maxOccupiedRowEnd = occupiedRowBounds.second
+                                    val thumbMetrics = remember(
+                                        maxWidth,
+                                        maxHeight,
+                                        cols,
+                                        rows,
+                                        minOccupiedRow,
+                                        maxOccupiedRowEnd,
+                                        state.settings.iconSizeDp,
+                                        state.settings.showIconLabels,
+                                        density.fontScale,
+                                        isTabletViewport,
+                                    ) {
+                                        HomeLayoutMetricsCalculator.computeThumbReachMetrics(
+                                            workspaceWidthDp = maxWidth.value,
+                                            workspaceHeightDp = maxHeight.value,
+                                            columns = cols,
+                                            rows = rows,
+                                            minOccupiedRow = minOccupiedRow,
+                                            maxOccupiedRowExclusive = maxOccupiedRowEnd,
+                                            preferredIconSizeDp = state.settings.iconSizeDp,
+                                            showLabelsRequested = state.settings.showIconLabels,
+                                            fontScale = density.fontScale,
+                                            isTabletViewport = isTabletViewport,
+                                        )
+                                    }
+                                    val thumbHeaderHeightDp = thumbMetrics.headerHeightDp.dp
+                                    val thumbCellW = thumbMetrics.cellMetrics.cellWidthDp.dp
+                                    val thumbCellH = thumbMetrics.cellMetrics.cellHeightDp.dp
+                                    val thumbIconDp = thumbMetrics.cellMetrics.iconSizeDp.dp
+                                    val thumbShowLabels = thumbMetrics.cellMetrics.showLabels
+                                    val thumbHoverHaloDp = thumbMetrics.cellMetrics.hoverHaloSizeDp.dp
 
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .offset(x = cellW * cx, y = cellH * cy)
-                                            .size(width = cellW * sx, height = cellH * sy)
-                                            .onGloballyPositioned { coords ->
-                                                val b = coords.boundsInWindow()
-                                                itemBoundsInWindow = b
-                                                desktopItemBounds[item.id] = Triple(page.id, item, b)
-                                            }
-                                            .graphicsLayer {
-                                                alpha = if (isBeingDragged) 0.28f else 1f
-                                                val hoverScale = if (isHoverTarget) 1.12f else 1f
-                                                scaleX = hoverScale
-                                                scaleY = hoverScale
-                                            },
+                                            .offset(x = 0.dp, y = 0.dp)
+                                            .size(width = maxWidth, height = thumbHeaderHeightDp)
+                                            .zIndex(5f),
                                     ) {
-                                        if (isHoverTarget) {
-                                            Box(
+                                        EditorialDepthClockHeader(
+                                            wallpaperStyle = state.settings.wallpaperStyle,
+                                            isLightWallpaperBackdrop = isLightWallpaperBackdrop,
+                                            depthEffectEnabled = state.settings.depthEffectEnabled,
+                                            potatoMode = state.settings.potatoModeEnabled,
+                                            parallaxFraction = if (state.settings.wallpaperParallaxEnabled) currentParallaxFraction else 0f,
+                                            depthTiltX = depthTiltX,
+                                            depthTiltY = depthTiltY,
+                                            compact = thumbMetrics.headerHeightDp < 132f,
+                                            modifier = Modifier
+                                                .widthIn(max = HomeLayoutMetricsCalculator.TABLET_SMART_GLANCE_MAX_WIDTH_DP.dp)
+                                                .fillMaxWidth(),
+                                        )
+                                    }
+
+                                    if (visiblePageItems.isEmpty() && (!showDock || state.workspace.dockItems.isEmpty())) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .offset(x = 0.dp, y = thumbHeaderHeightDp)
+                                                .size(width = maxWidth, height = thumbMetrics.lowerZoneHeightDp.dp),
+                                        ) {
+                                            Column(
+                                                verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                                                 modifier = Modifier
-                                                    .size(cellMetrics.hoverHaloSizeDp.dp)
-                                                    .border(
-                                                        width = 2.dp,
-                                                        color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.94f else 0.72f),
-                                                        shape = SquircleShape.Default,
-                                                    )
-                                                    .background(
-                                                        color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.20f else 0.12f),
-                                                        shape = SquircleShape.Default,
-                                                    ),
+                                                    .widthIn(max = 360.dp)
+                                                    .clip(RoundedCornerShape(AuroraRadii.card))
+                                                    .background(palette.surface.copy(alpha = 0.90f))
+                                                    .padding(AuroraSpacing.lg),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.home_empty_title),
+                                                    style = AuroraTypography.titleMedium,
+                                                    color = palette.onSurface,
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.home_empty_body),
+                                                    style = AuroraTypography.bodyMedium,
+                                                    color = palette.onSurfaceSecondary,
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        val lowerTopOrigin = thumbHeaderHeightDp + thumbMetrics.topBreathingOffsetDp.dp
+                                        visiblePageItems.forEach { item ->
+                                            val bounds = desktopCoords(item) ?: return@forEach
+                                            val (cx, cy, sx, sy) = bounds
+                                            val relativeRow = (cy - minOccupiedRow).coerceAtLeast(0)
+                                            renderDesktopGridItem(
+                                                item,
+                                                DesktopItemRenderSlot(
+                                                    offsetX = thumbCellW * cx,
+                                                    offsetY = lowerTopOrigin + thumbCellH * relativeRow,
+                                                    width = thumbCellW * sx,
+                                                    height = thumbCellH * sy,
+                                                    iconDp = thumbIconDp,
+                                                    showLabels = thumbShowLabels,
+                                                    hoverHaloSizeDp = thumbHoverHaloDp,
+                                                ),
                                             )
                                         }
-                                        when (item) {
-                                            is WorkspaceItem.App -> {
-                                                val entry = state.catalogByKey[item.component]
-                                                val fallbackLabel = entry?.label ?: item.component.packageName.substringAfterLast('.')
-                                                val label = state.settings.effectiveAppLabel(item.component, fallbackLabel)
-                                                val bmp = rememberAppIcon(
-                                                    iconLoader = viewModel.iconLoader,
-                                                    key = item.component,
-                                                    iconPackPackage = state.settings.selectedIconPackPackage,
-                                                    overrideSpec = effectiveIconOverrides[item.component],
+                                    }
+                                } else {
+                                    val cellMetrics = remember(
+                                        maxWidth,
+                                        maxHeight,
+                                        cols,
+                                        rows,
+                                        state.settings.iconSizeDp,
+                                        state.settings.showIconLabels,
+                                        density.fontScale,
+                                        isTabletViewport,
+                                    ) {
+                                        HomeLayoutMetricsCalculator.computeGridCellMetrics(
+                                            gridWidthDp = maxWidth.value,
+                                            gridHeightDp = maxHeight.value,
+                                            columns = cols,
+                                            rows = rows,
+                                            preferredIconSizeDp = state.settings.iconSizeDp,
+                                            showLabelsRequested = state.settings.showIconLabels,
+                                            fontScale = density.fontScale,
+                                            isTabletViewport = isTabletViewport,
+                                        )
+                                    }
+                                    val cellW = cellMetrics.cellWidthDp.dp
+                                    val cellH = cellMetrics.cellHeightDp.dp
+                                    val iconDp = cellMetrics.iconSizeDp.dp
+                                    val showGridLabels = cellMetrics.showLabels
+
+                                    val showSmartHeader = pageIndex == 0 &&
+                                        state.settings.showSmartHeaderOnPage1 &&
+                                        page.items.none { item ->
+                                            val b = desktopCoords(item) ?: return@none false
+                                            b.y == 0
+                                        }
+
+                                    if (showSmartHeader) {
+                                        val isCompactHeader = cellMetrics.smartGlanceMode == SmartGlanceLayoutMode.COMPACT_ROW
+                                        val smartGlanceWidthDp = minOf(
+                                            maxWidth.value,
+                                            HomeLayoutMetricsCalculator.TABLET_SMART_GLANCE_MAX_WIDTH_DP,
+                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .offset(x = 0.dp, y = 0.dp)
+                                                .size(width = maxWidth, height = cellH)
+                                                .padding(
+                                                    horizontal = 4.dp,
+                                                    vertical = if (isCompactHeader) 2.dp else 4.dp,
                                                 )
-                                                val perAppSwipeAction = state.settings.perAppSwipeUpActions[item.component.asCompactKey()]
-                                                val perAppSwipeModifier = Modifier.perAppSwipeUpGesture(
-                                                    enabled = !isEditMode && !isDragging,
-                                                    action = perAppSwipeAction,
-                                                    onTrigger = { action ->
-                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        when (action.type) {
-                                                            AppSwipeActionType.NONE -> Unit
-                                                            AppSwipeActionType.OPEN_APP_INFO -> viewModel.openAppInfo(item.component)
-                                                            AppSwipeActionType.OPEN_SPOTLIGHT -> onOpenSpotlight("")
-                                                            AppSwipeActionType.LAUNCH_APP -> {
-                                                                action.targetComponentKey()?.let { targetKey ->
-                                                                    onLaunchApp(targetKey, null)
-                                                                }
-                                                            }
-                                                        }
-                                                    },
-                                                )
-                                                AppIconTile(
-                                                    label = label,
-                                                    iconBitmap = bmp,
-                                                    iconSize = iconDp,
-                                                    showLabel = showGridLabels,
-                                                    iconShape = state.settings.iconShape,
-                                                    monochromeEnabled = state.settings.monochromeIcons,
-                                                    isSuspendedOrPaused = entry == null || entry.isSuspended || entry.isQuietModePaused,
-                                                    isLocked = entry?.isLocked == true,
-                                                    isEditMode = isEditMode,
-                                                    badgeCount = if (state.settings.notificationBadgesEnabled) {
-                                                        badgeCounts[item.component.packageName] ?: 0
+                                                .zIndex(10f),
+                                        ) {
+                                            SmartGlanceHeader(
+                                                layoutMode = cellMetrics.smartGlanceMode,
+                                                availableWidthDp = smartGlanceWidthDp,
+                                                wallpaperStyle = state.settings.wallpaperStyle,
+                                                depthEffectEnabled = state.settings.depthEffectEnabled,
+                                                potatoMode = state.settings.potatoModeEnabled,
+                                                parallaxFraction = if (state.settings.wallpaperParallaxEnabled) currentParallaxFraction else 0f,
+                                                depthTiltX = depthTiltX,
+                                                depthTiltY = depthTiltY,
+                                                onOpenSearch = { launchSpotlight() },
+                                                isEditMode = isEditMode,
+                                                onDelete = {
+                                                    if (state.settings.desktopLocked) {
+                                                        onShowMessage(lockedNotice)
                                                     } else {
-                                                        0
-                                                    },
-                                                    profileBadge = entry?.profileBadge ?: app.aurora.launcher.core.model.ProfileBadge.PERSONAL,
-                                                    useWallpaperScrimForLabel = true,
-                                                    accessibilityActions = a11yActions,
-                                                    modifier = perAppSwipeModifier,
-                                                    onClick = {
-                                                        if (isEditMode) return@AppIconTile
-                                                        if (item.orphanSinceEpochMs != null && entry == null) {
-                                                            onShowMessage(orphanNotice)
-                                                        } else {
-                                                            val srcRect = android.graphics.Rect(
-                                                                itemBoundsInWindow.left.toInt(),
-                                                                itemBoundsInWindow.top.toInt(),
-                                                                itemBoundsInWindow.right.toInt(),
-                                                                itemBoundsInWindow.bottom.toInt(),
-                                                            )
-                                                            onLaunchApp(item.component, srcRect)
-                                                        }
-                                                    },
-                                                    onLongClick = {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        if (!isEditMode) {
-                                                            qaAnchorBounds = itemBoundsInWindow
-                                                            viewModel.openQuickActions(item)
-                                                        }
-                                                    },
-                                                    onRemoveClick = { viewModel.removeItemFromHome(item.id) },
-                                                )
-                                            }
+                                                        viewModel.removeSmartHeader()
+                                                        onShowMessage(smartGlanceRemovedNotice)
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .widthIn(max = HomeLayoutMetricsCalculator.TABLET_SMART_GLANCE_MAX_WIDTH_DP.dp)
+                                                    .fillMaxSize(),
+                                            )
+                                        }
+                                    }
 
-                                            is WorkspaceItem.PinnedShortcut -> {
-                                                val shortcutBmp = rememberShortcutIcon(
-                                                    iconLoader = viewModel.iconLoader,
-                                                    packageName = item.packageName,
-                                                    shortcutId = item.shortcutId,
-                                                    userSerial = item.userSerial,
-                                                    iconPackPackage = state.settings.selectedIconPackPackage,
-                                                )
-                                                AppIconTile(
-                                                    label = item.label,
-                                                    iconBitmap = shortcutBmp,
-                                                    iconSize = iconDp,
-                                                    showLabel = showGridLabels,
-                                                    iconShape = state.settings.iconShape,
-                                                    monochromeEnabled = state.settings.monochromeIcons,
-                                                    isEditMode = isEditMode,
-                                                    useWallpaperScrimForLabel = true,
-                                                    accessibilityActions = a11yActions,
-                                                    onClick = {
-                                                        if (!isEditMode) {
-                                                            val srcRect = android.graphics.Rect(
-                                                                itemBoundsInWindow.left.toInt(),
-                                                                itemBoundsInWindow.top.toInt(),
-                                                                itemBoundsInWindow.right.toInt(),
-                                                                itemBoundsInWindow.bottom.toInt(),
-                                                            )
-                                                            onLaunchShortcut(LaunchTarget.Pinned(item, srcRect))
-                                                        }
-                                                    },
-                                                    onLongClick = {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        if (!isEditMode) {
-                                                            qaAnchorBounds = itemBoundsInWindow
-                                                            viewModel.openQuickActions(item)
-                                                        }
-                                                    },
-                                                    onRemoveClick = { viewModel.removeItemFromHome(item.id) },
-                                                )
-                                            }
-
-                                            is WorkspaceItem.Folder -> {
-                                                folderTileSlot(
-                                                    item,
-                                                    iconDp,
-                                                    showGridLabels,
-                                                    isEditMode,
-                                                    true,
-                                                    a11yActions,
-                                                    { if (!isEditMode) onOpenFolder(item.id) },
-                                                    {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        tryEnterEditMode()
-                                                    },
-                                                    {
-                                                        if (state.settings.desktopLocked) {
-                                                            onShowMessage(lockedNotice)
-                                                        } else {
-                                                            viewModel.removeItemFromHome(item.id)
-                                                        }
-                                                    },
-                                                )
-                                            }
-
-                                            is WorkspaceItem.Widget -> {
-                                                widgetSlot(
-                                                    item,
-                                                    isEditMode,
-                                                    isDragging,
-                                                    {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        tryEnterEditMode()
-                                                    },
-                                                    Modifier
-                                                        .fillMaxSize()
-                                                        .padding(4.dp),
-                                                )
-                                            }
-
-                                            is WorkspaceItem.WidgetStack -> {
-                                                widgetStackSlot(
-                                                    item,
-                                                    isEditMode,
-                                                    isDragging,
-                                                    {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        tryEnterEditMode()
-                                                    },
-                                                    Modifier
-                                                        .fillMaxSize()
-                                                        .padding(4.dp),
+                                    if (isEditMode) {
+                                        val cellGuideColor = if (isLightWallpaperBackdrop) {
+                                            Color(0xFF11161F).copy(alpha = 0.28f)
+                                        } else {
+                                            Color.White.copy(alpha = 0.30f)
+                                        }
+                                        for (ry in 0 until rows) {
+                                            if (ry == 0 && showSmartHeader) continue
+                                            for (cx in 0 until cols) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .offset(x = cellW * cx, y = cellH * ry)
+                                                        .size(width = cellW, height = cellH)
+                                                        .padding(4.dp)
+                                                        .border(
+                                                            width = 0.75.dp,
+                                                            color = cellGuideColor,
+                                                            shape = RoundedCornerShape(14.dp),
+                                                        ),
                                                 )
                                             }
                                         }
                                     }
+
+                                    visiblePageItems.forEach { item ->
+                                        val bounds = desktopCoords(item) ?: return@forEach
+                                        val (cx, cy, sx, sy) = bounds
+                                        renderDesktopGridItem(
+                                            item,
+                                            DesktopItemRenderSlot(
+                                                offsetX = cellW * cx,
+                                                offsetY = cellH * cy,
+                                                width = cellW * sx,
+                                                height = cellH * sy,
+                                                iconDp = iconDp,
+                                                showLabels = showGridLabels,
+                                                hoverHaloSizeDp = cellMetrics.hoverHaloSizeDp.dp,
+                                            ),
+                                        )
                                     }
                                 }
                             }
@@ -1605,6 +1899,24 @@ fun HomeScreen(
                 )
             }
 
+            val reduceMotion = AuroraTheme.reduceMotion
+            val dockTiltParallaxActive = state.settings.depthEffectEnabled &&
+                state.settings.depthTiltParallaxEnabled &&
+                !reduceMotion &&
+                !state.settings.potatoModeEnabled &&
+                !isEditMode &&
+                !isDragging
+            val dockParallaxTxPx = if (dockTiltParallaxActive) {
+                with(density) { (depthTiltX * 2.5f).dp.toPx() }
+            } else {
+                0f
+            }
+            val dockParallaxTyPx = if (dockTiltParallaxActive) {
+                with(density) { (depthTiltY * 2f).dp.toPx() }
+            } else {
+                0f
+            }
+
             val dockBlurRadiusDp = if (
                 state.settings.wallpaperStyle != WallpaperStyle.SYSTEM_WALLPAPER &&
                 glassTier != GlassTier.TIER_C_SOLID &&
@@ -1625,8 +1937,8 @@ fun HomeScreen(
                             .wrapContentSize(align = Alignment.TopStart, unbounded = true)
                             .size(width = rootWidthDp, height = rootHeightDp)
                             .graphicsLayer {
-                                translationX = -dockOriginInRoot.x
-                                translationY = -dockOriginInRoot.y
+                                translationX = -(dockOriginInRoot.x + dockParallaxTxPx)
+                                translationY = -(dockOriginInRoot.y + dockParallaxTyPx)
                             },
                     ) {
                         ProceduralWallpaperCanvas(
@@ -1635,6 +1947,9 @@ fun HomeScreen(
                             potatoMode = state.settings.potatoModeEnabled,
                             dimAlpha = state.settings.wallpaperDimAlpha,
                             parallaxFraction = if (state.settings.wallpaperParallaxEnabled) currentParallaxFraction else 0f,
+                            tiltX = depthTiltX,
+                            tiltY = depthTiltY,
+                            depthEffectEnabled = state.settings.depthEffectEnabled,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -1733,6 +2048,7 @@ fun HomeScreen(
                                     showLabel = showDockLabels,
                                     iconShape = state.settings.iconShape,
                                     monochromeEnabled = state.settings.monochromeIcons,
+                                    iconVisualStyle = effectiveIconVisualStyle,
                                     isSuspendedOrPaused = entry == null || entry.isSuspended || entry.isQuietModePaused,
                                     isLocked = entry?.isLocked == true,
                                     isEditMode = isEditMode,
@@ -1799,6 +2115,7 @@ fun HomeScreen(
                                     showLabel = showDockLabels,
                                     iconShape = state.settings.iconShape,
                                     monochromeEnabled = state.settings.monochromeIcons,
+                                    iconVisualStyle = effectiveIconVisualStyle,
                                     isEditMode = isEditMode,
                                     useWallpaperScrimForLabel = showDockLabels,
                                     accessibilityActions = listOf(
@@ -1927,6 +2244,10 @@ fun HomeScreen(
                                     y = b.top - homeRootOriginInWindow.y,
                                 )
                             }
+                            .graphicsLayer {
+                                translationX = dockParallaxTxPx
+                                translationY = dockParallaxTyPx
+                            }
                             .then(dockSwipeUpModifier),
                     ) {
                         Column(
@@ -1964,7 +2285,19 @@ fun HomeScreen(
                         onOpenPageManager = { showPageManagement = true },
                     )
 
-                    if (showDock) {
+                    if (showBottomSearchPill) {
+                        HomeBottomSearchPill(
+                            onOpenSpotlight = { launchSpotlight() },
+                            onVoiceSearch = {
+                                launchVoiceSearchOrFallback(
+                                    context = homeContext,
+                                    onFallback = { launchSpotlight() },
+                                )
+                            },
+                        )
+                    }
+
+                    if (showDockOnCurrentPage) {
                         // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10.
                         GlassSurface(
                             tier = glassTier,
@@ -1973,7 +2306,13 @@ fun HomeScreen(
                             backdropContent = dockBackdropContent,
                             modifier = Modifier
                                 .then(
-                                    if (isTabletViewport) Modifier.widthIn(max = 520.dp) else Modifier.fillMaxWidth(),
+                                    if (isTabletViewport) {
+                                        Modifier
+                                            .widthIn(max = HomeLayoutMetricsCalculator.TABLET_DOCK_MAX_WIDTH_DP.dp)
+                                            .fillMaxWidth()
+                                    } else {
+                                        Modifier.fillMaxWidth()
+                                    },
                                 )
                                 .onGloballyPositioned { coords ->
                                     val b = coords.boundsInWindow()
@@ -1982,6 +2321,10 @@ fun HomeScreen(
                                         x = b.left - homeRootOriginInWindow.x,
                                         y = b.top - homeRootOriginInWindow.y,
                                     )
+                                }
+                                .graphicsLayer {
+                                    translationX = dockParallaxTxPx
+                                    translationY = dockParallaxTyPx
                                 },
                         ) {
                             Row(
@@ -2062,6 +2405,8 @@ fun HomeScreen(
                             iconSize = dockIconDp,
                             showLabel = false,
                             iconShape = state.settings.iconShape,
+                            monochromeEnabled = state.settings.monochromeIcons,
+                            iconVisualStyle = effectiveIconVisualStyle,
                             onClick = {},
                         )
                     }
@@ -2107,6 +2452,8 @@ fun HomeScreen(
                             iconSize = dockIconDp,
                             showLabel = false,
                             iconShape = state.settings.iconShape,
+                            monochromeEnabled = state.settings.monochromeIcons,
+                            iconVisualStyle = effectiveIconVisualStyle,
                             onClick = {},
                         )
                     }
@@ -3376,6 +3723,16 @@ private fun PerAppSwipeGestureDialog(
     )
 }
 
+private data class DesktopItemRenderSlot(
+    val offsetX: Dp,
+    val offsetY: Dp,
+    val width: Dp,
+    val height: Dp,
+    val iconDp: Dp,
+    val showLabels: Boolean,
+    val hoverHaloSizeDp: Dp,
+)
+
 private data class Quad(val x: Int, val y: Int, val spanX: Int, val spanY: Int)
 
 private fun desktopCoords(item: WorkspaceItem): Quad? = when (item) {
@@ -3398,6 +3755,13 @@ private fun desktopCoords(item: WorkspaceItem): Quad? = when (item) {
 @Composable
 private fun SmartGlanceHeader(
     layoutMode: SmartGlanceLayoutMode = SmartGlanceLayoutMode.STACKED,
+    availableWidthDp: Float = 440f,
+    wallpaperStyle: WallpaperStyle = WallpaperStyle.BOREALIS_TWILIGHT,
+    depthEffectEnabled: Boolean = false,
+    potatoMode: Boolean = false,
+    parallaxFraction: Float = 0f,
+    depthTiltX: Float = 0f,
+    depthTiltY: Float = 0f,
     onOpenSearch: () -> Unit,
     isEditMode: Boolean = false,
     onDelete: () -> Unit = {},
@@ -3407,17 +3771,23 @@ private fun SmartGlanceHeader(
     val configuration = LocalConfiguration.current
     val palette = AuroraTheme.palette
     val isCompact = layoutMode == SmartGlanceLayoutMode.COMPACT_ROW
+    val dateSkeleton = remember(availableWidthDp, isCompact) {
+        HomeLayoutMetricsCalculator.resolveSmartGlanceDateSkeleton(
+            availableWidthDp = availableWidthDp,
+            isCompactRow = isCompact,
+        )
+    }
     var timeText by remember { mutableStateOf("") }
     var dateText by remember { mutableStateOf("") }
     val searchHint = stringResource(R.string.smart_glance_search_hint)
 
-    LaunchedEffect(configuration) {
+    LaunchedEffect(configuration, dateSkeleton) {
         while (true) {
             val now = Date()
             val locale = Locale.getDefault()
             val is24Hour = AndroidDateFormat.is24HourFormat(context)
             val timePattern = if (is24Hour) "HH:mm" else "h:mm a"
-            val datePattern = AndroidDateFormat.getBestDateTimePattern(locale, "EEEEdMMMM")
+            val datePattern = AndroidDateFormat.getBestDateTimePattern(locale, dateSkeleton)
             timeText = SimpleDateFormat(timePattern, locale).format(now)
             dateText = SimpleDateFormat(datePattern, locale).format(now)
             kotlinx.coroutines.delay(1000L)
@@ -3432,24 +3802,76 @@ private fun SmartGlanceHeader(
         }
     }
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    val showDepthLayering = depthEffectEnabled &&
+        !potatoMode &&
+        wallpaperStyle != WallpaperStyle.SYSTEM_WALLPAPER
+    val cardShape = RoundedCornerShape(AuroraRadii.card)
+    val cardBackgroundModifier = if (showDepthLayering) {
+        Modifier.background(
+            Brush.verticalGradient(
+                colors = if (palette.isDark) {
+                    listOf(
+                        palette.surface.copy(alpha = 0.88f),
+                        palette.background.copy(alpha = 0.80f),
+                    )
+                } else {
+                    listOf(
+                        palette.surface.copy(alpha = 0.91f),
+                        palette.background.copy(alpha = 0.84f),
+                    )
+                },
+            ),
+        )
+    } else {
+        Modifier.background(palette.surface.copy(alpha = 0.85f))
+    }
+    val cardBorderModifier = if (showDepthLayering) {
+        Modifier.border(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    palette.glassHairline.copy(alpha = if (palette.isDark) 0.45f else 0.72f),
+                    palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.18f),
+                    palette.outline.copy(alpha = 0.20f),
+                ),
+            ),
+            shape = cardShape,
+        )
+    } else {
+        Modifier.border(0.75.dp, palette.glassHairline.copy(alpha = 0.25f), cardShape)
+    }
+
+    Box(modifier = modifier) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(RoundedCornerShape(AuroraRadii.card))
-                .background(palette.surface.copy(alpha = 0.85f))
-                .border(0.75.dp, palette.glassHairline.copy(alpha = 0.25f), RoundedCornerShape(AuroraRadii.card))
-                .padding(
-                    start = if (isEditMode && isCompact) 34.dp else if (isCompact) 12.dp else 14.dp,
-                    end = if (isCompact) 12.dp else 14.dp,
-                    top = if (isCompact) 4.dp else 6.dp,
-                    bottom = if (isCompact) 4.dp else 6.dp,
-                ),
+                .clip(cardShape)
+                .then(cardBackgroundModifier)
+                .then(cardBorderModifier),
         ) {
+            if (showDepthLayering) {
+                ProceduralWallpaperForegroundDepthLayer(
+                    style = wallpaperStyle,
+                    potatoMode = potatoMode,
+                    parallaxFraction = parallaxFraction,
+                    tiltX = depthTiltX,
+                    tiltY = depthTiltY,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxSize(),
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        start = if (isEditMode && isCompact) 34.dp else if (isCompact) 12.dp else 14.dp,
+                        end = if (isCompact) 12.dp else 14.dp,
+                        top = if (isCompact) 4.dp else 6.dp,
+                        bottom = if (isCompact) 4.dp else if (showDepthLayering) 8.dp else 6.dp,
+                    ),
             ) {
                 if (isCompact) {
                     Row(
@@ -3507,7 +3929,7 @@ private fun SmartGlanceHeader(
                         )
                         Text(
                             text = dateText,
-                            style = AuroraTypography.labelSmall,
+                            style = if (availableWidthDp >= 600f) AuroraTypography.labelMedium else AuroraTypography.labelSmall,
                             color = palette.onSurfaceSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -3542,12 +3964,10 @@ private fun SmartGlanceHeader(
                 }
 
                 val launchGoogleVoiceSearch: () -> Unit = {
-                    val voiceIntent = Intent(RecognizerIntent.ACTION_WEB_SEARCH).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    runCatching { context.startActivity(voiceIntent) }.onFailure {
-                        launchGoogleWebSearch()
-                    }
+                    launchVoiceSearchOrFallback(
+                        context = context,
+                        onFallback = launchGoogleWebSearch,
+                    )
                 }
 
                 val searchShape = RoundedCornerShape(AuroraRadii.input)
@@ -4089,8 +4509,11 @@ private fun PageManagementOverlay(
     }
 }
 
-private fun wallpaperStyleLabelRes(style: WallpaperStyle): Int = when (style) {
+internal fun wallpaperStyleLabelRes(style: WallpaperStyle): Int = when (style) {
     WallpaperStyle.BOREALIS_TWILIGHT -> R.string.settings_wallpaper_borealis
+    WallpaperStyle.SOLAR_FLARE -> R.string.wallpaper_style_solar_flare
+    WallpaperStyle.MIDNIGHT_AURORA -> R.string.wallpaper_style_midnight_aurora
+    WallpaperStyle.PASTEL_SILK -> R.string.wallpaper_style_pastel_silk
     WallpaperStyle.IVORY_MIST -> R.string.settings_wallpaper_ivory
     WallpaperStyle.SLATE_HORIZON -> R.string.settings_wallpaper_slate
     WallpaperStyle.AURA_FLOW -> R.string.settings_wallpaper_aura_flow
@@ -4103,13 +4526,646 @@ private fun wallpaperStyleLabelRes(style: WallpaperStyle): Int = when (style) {
     WallpaperStyle.CUSTOM_IMAGE -> R.string.settings_wallpaper_pick_photo
 }
 
+private fun launchVoiceSearchOrFallback(
+    context: Context,
+    onFallback: () -> Unit,
+) {
+    val webVoiceIntent = Intent(RecognizerIntent.ACTION_WEB_SEARCH).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { context.startActivity(webVoiceIntent); true }.getOrDefault(false)) {
+        return
+    }
+    val voiceCommandIntent = Intent(Intent.ACTION_VOICE_COMMAND).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { context.startActivity(voiceCommandIntent); true }.getOrDefault(false)) {
+        return
+    }
+    onFallback()
+}
+
+@Composable
+private fun EditorialDepthClockHeader(
+    wallpaperStyle: WallpaperStyle,
+    isLightWallpaperBackdrop: Boolean,
+    depthEffectEnabled: Boolean,
+    potatoMode: Boolean,
+    parallaxFraction: Float,
+    depthTiltX: Float,
+    depthTiltY: Float,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val palette = AuroraTheme.palette
+    val clampedFontScale = density.fontScale.coerceIn(1f, 2f)
+    val baseClockSp = if (compact) 42f else 52f
+    val adaptiveClockSp = (baseClockSp / (1f + (clampedFontScale - 1f) * 0.65f)).sp
+    val adaptiveLineHeightSp = (adaptiveClockSp.value * 1.08f).sp
+
+    var timeText by remember { mutableStateOf("") }
+    var dateText by remember { mutableStateOf("") }
+
+    LaunchedEffect(configuration) {
+        while (true) {
+            val now = Date()
+            val locale = Locale.getDefault()
+            val is24Hour = AndroidDateFormat.is24HourFormat(context)
+            val timePattern = if (is24Hour) "HH:mm" else "h:mm"
+            val datePattern = AndroidDateFormat.getBestDateTimePattern(locale, "EEEEMMMd")
+            timeText = SimpleDateFormat(timePattern, locale).format(now)
+            dateText = SimpleDateFormat(datePattern, locale).format(now)
+            delay(1000L)
+        }
+    }
+
+    val openClockApp: () -> Unit = {
+        val clockIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(clockIntent) }
+    }
+
+    val isPhotoOrSystem = wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE ||
+        wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER
+    val useDarkClockInk = isLightWallpaperBackdrop && !isPhotoOrSystem
+    val clockColor = if (useDarkClockInk) Color(0xFF0E1520) else Color(0xFFF8FAFC)
+    val clockShadow = if (useDarkClockInk) {
+        Shadow(color = Color(0xCCFFFFFF), offset = Offset(0f, 1.5f), blurRadius = 10f)
+    } else {
+        Shadow(color = Color(0xB8060A12), offset = Offset(0f, 2f), blurRadius = 14f)
+    }
+    val datePillBg = if (useDarkClockInk) Color(0xBDFFFFFF) else palette.iconLabelScrim
+    val datePillBorder = if (useDarkClockInk) Color(0x3311161F) else Color.White.copy(alpha = 0.24f)
+    val datePillTextColor = if (useDarkClockInk) Color(0xFF11161F) else palette.iconLabelText
+    val showDepthRidge = depthEffectEnabled &&
+        !potatoMode &&
+        wallpaperStyle != WallpaperStyle.SYSTEM_WALLPAPER
+    val headerShape = RoundedCornerShape(AuroraRadii.card)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .defaultMinSize(minHeight = if (compact) 104.dp else 124.dp),
+    ) {
+        if (showDepthRidge) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(if (compact) 24.dp else 32.dp)
+                    .clip(RoundedCornerShape(AuroraRadii.card))
+                    .alpha(0.55f),
+            ) {
+                ProceduralWallpaperForegroundDepthLayer(
+                    style = wallpaperStyle,
+                    potatoMode = potatoMode,
+                    parallaxFraction = parallaxFraction,
+                    tiltX = depthTiltX,
+                    tiltY = depthTiltY,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+            modifier = Modifier
+                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                .clip(headerShape)
+                .then(
+                    if (isPhotoOrSystem) {
+                        Modifier.background(Color(0x660B1018))
+                    } else {
+                        Modifier
+                    },
+                )
+                .auroraFocusRing(headerShape)
+                .clickable(role = Role.Button, onClick = openClockApp)
+                .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
+        ) {
+            Text(
+                text = timeText.ifEmpty { "00:00" },
+                style = TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = adaptiveClockSp,
+                    lineHeight = adaptiveLineHeightSp,
+                    letterSpacing = (-1.2).sp,
+                    fontFeatureSettings = "tnum",
+                    shadow = clockShadow,
+                ),
+                color = clockColor,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+            )
+
+            if (dateText.isNotEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(datePillBg)
+                        .border(0.75.dp, datePillBorder, CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = dateText,
+                        style = AuroraTypography.labelMedium,
+                        color = datePillTextColor,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FocusListPageContent(
+    items: List<WorkspaceItem>,
+    catalogByKey: Map<ComponentKey, AppEntry>,
+    settings: LauncherSettings,
+    badgeCounts: Map<String, Int>,
+    iconVisualStyle: IconVisualStyle,
+    iconLoader: IconCacheAndLoader,
+    iconOverrides: Map<ComponentKey, IconOverrideSpec>,
+    isLightWallpaperBackdrop: Boolean,
+    parallaxFraction: Float,
+    depthTiltX: Float,
+    depthTiltY: Float,
+    compactHeader: Boolean,
+    onLaunchApp: (WorkspaceItem.App, Rect) -> Unit,
+    onLaunchShortcut: (WorkspaceItem.PinnedShortcut, Rect) -> Unit,
+    onOpenFolder: (ItemId) -> Unit,
+    onOpenQuickActions: (WorkspaceItem, Rect) -> Unit,
+    onOpenAllApps: () -> Unit,
+    onEnterEditMode: () -> Unit,
+    folderTileSlot: @Composable (
+        folder: WorkspaceItem.Folder,
+        iconSize: Dp,
+        showLabel: Boolean,
+        isEditMode: Boolean,
+        useWallpaperScrim: Boolean,
+        a11yActions: List<CustomAccessibilityAction>,
+        onClick: () -> Unit,
+        onLongClick: () -> Unit,
+        onRemoveClick: (() -> Unit)?,
+    ) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = AuroraTheme.palette
+    val rowShape = RoundedCornerShape(AuroraRadii.card)
+    val rowBg = palette.surface.copy(alpha = if (palette.isDark) 0.84f else 0.88f)
+    val rowBorder = palette.glassHairline.copy(alpha = if (palette.isDark) 0.28f else 0.52f)
+    val workSuffix = stringResource(R.string.a11y_badge_work)
+    val cloneSuffix = stringResource(R.string.a11y_badge_clone)
+    val privateSuffix = stringResource(R.string.private_space_section_title)
+    val lockedSuffix = stringResource(R.string.a11y_badge_locked)
+    val suspendedSuffix = stringResource(R.string.a11y_badge_suspended)
+    val defaultFolderName = stringResource(R.string.folder_default_name)
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+        modifier = modifier,
+    ) {
+        EditorialDepthClockHeader(
+            wallpaperStyle = settings.wallpaperStyle,
+            isLightWallpaperBackdrop = isLightWallpaperBackdrop,
+            depthEffectEnabled = settings.depthEffectEnabled,
+            potatoMode = settings.potatoModeEnabled,
+            parallaxFraction = parallaxFraction,
+            depthTiltX = depthTiltX,
+            depthTiltY = depthTiltY,
+            compact = compactHeader,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = AuroraSpacing.xs),
+        )
+
+        LazyColumn(
+            contentPadding = PaddingValues(vertical = AuroraSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            if (items.isEmpty()) {
+                item(key = "focus_empty_hint") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(rowShape)
+                            .background(rowBg)
+                            .border(1.dp, rowBorder, rowShape)
+                            .padding(AuroraSpacing.md),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.home_focus_list_empty_hint),
+                            style = AuroraTypography.bodyMedium,
+                            color = palette.onSurfaceSecondary,
+                        )
+                    }
+                }
+            } else {
+                items(
+                    items = items,
+                    key = { it.id.value },
+                ) { item ->
+                    var rowBoundsInWindow by remember { mutableStateOf(Rect.Zero) }
+                    when (item) {
+                        is WorkspaceItem.App -> {
+                            val entry = catalogByKey[item.component]
+                            val fallbackLabel = entry?.label ?: item.component.packageName.substringAfterLast('.')
+                            val label = settings.effectiveAppLabel(item.component, fallbackLabel)
+                            val bmp = rememberAppIcon(
+                                iconLoader = iconLoader,
+                                key = item.component,
+                                iconPackPackage = settings.selectedIconPackPackage,
+                                overrideSpec = iconOverrides[item.component],
+                            )
+                            val isSuspendedOrPaused = entry == null || entry.isSuspended || entry.isQuietModePaused
+                            val isLocked = entry?.isLocked == true
+                            val profileBadge = entry?.profileBadge ?: ProfileBadge.PERSONAL
+                            val unreadCount = if (settings.notificationBadgesEnabled) {
+                                badgeCounts[item.component.packageName] ?: 0
+                            } else {
+                                0
+                            }
+                            val unreadSuffix = if (unreadCount > 0) {
+                                stringResource(R.string.a11y_badge_unread, unreadCount)
+                            } else {
+                                null
+                            }
+                            val rowDescription = remember(
+                                label,
+                                profileBadge,
+                                isLocked,
+                                isSuspendedOrPaused,
+                                unreadSuffix,
+                                workSuffix,
+                                cloneSuffix,
+                                privateSuffix,
+                                lockedSuffix,
+                                suspendedSuffix,
+                            ) {
+                                buildString {
+                                    append(label)
+                                    when (profileBadge) {
+                                        ProfileBadge.WORK -> append(", ").append(workSuffix)
+                                        ProfileBadge.CLONE -> append(", ").append(cloneSuffix)
+                                        ProfileBadge.PRIVATE -> append(", ").append(privateSuffix)
+                                        ProfileBadge.PERSONAL -> Unit
+                                    }
+                                    if (isLocked) append(", ").append(lockedSuffix)
+                                    if (isSuspendedOrPaused) append(", ").append(suspendedSuffix)
+                                    if (unreadSuffix != null) append(", ").append(unreadSuffix)
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 58.dp)
+                                    .onGloballyPositioned { coords ->
+                                        rowBoundsInWindow = coords.boundsInWindow()
+                                    }
+                                    .clip(rowShape)
+                                    .background(rowBg)
+                                    .border(1.dp, rowBorder, rowShape)
+                                    .auroraFocusRing(rowShape)
+                                    .semantics { contentDescription = rowDescription }
+                                    .combinedClickable(
+                                        onClick = { onLaunchApp(item, rowBoundsInWindow) },
+                                        onLongClick = { onOpenQuickActions(item, rowBoundsInWindow) },
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                            ) {
+                                AppIconTile(
+                                    label = label,
+                                    iconBitmap = bmp,
+                                    iconSize = 44.dp,
+                                    showLabel = false,
+                                    iconShape = settings.iconShape,
+                                    monochromeEnabled = settings.monochromeIcons,
+                                    iconVisualStyle = iconVisualStyle,
+                                    isSuspendedOrPaused = isSuspendedOrPaused,
+                                    isLocked = isLocked,
+                                    profileBadge = profileBadge,
+                                    useWallpaperScrimForLabel = false,
+                                    enabled = false,
+                                    onClick = {},
+                                )
+                                Text(
+                                    text = label,
+                                    style = AuroraTypography.titleMedium,
+                                    color = palette.onSurface,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (unreadCount > 0) {
+                                    FocusListUnreadBadge(count = unreadCount)
+                                }
+                            }
+                        }
+
+                        is WorkspaceItem.PinnedShortcut -> {
+                            val shortcutBmp = rememberShortcutIcon(
+                                iconLoader = iconLoader,
+                                packageName = item.packageName,
+                                shortcutId = item.shortcutId,
+                                userSerial = item.userSerial,
+                                iconPackPackage = settings.selectedIconPackPackage,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 58.dp)
+                                    .onGloballyPositioned { coords ->
+                                        rowBoundsInWindow = coords.boundsInWindow()
+                                    }
+                                    .clip(rowShape)
+                                    .background(rowBg)
+                                    .border(1.dp, rowBorder, rowShape)
+                                    .auroraFocusRing(rowShape)
+                                    .semantics { contentDescription = item.label }
+                                    .combinedClickable(
+                                        onClick = { onLaunchShortcut(item, rowBoundsInWindow) },
+                                        onLongClick = { onOpenQuickActions(item, rowBoundsInWindow) },
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                            ) {
+                                AppIconTile(
+                                    label = item.label,
+                                    iconBitmap = shortcutBmp,
+                                    iconSize = 44.dp,
+                                    showLabel = false,
+                                    iconShape = settings.iconShape,
+                                    monochromeEnabled = settings.monochromeIcons,
+                                    iconVisualStyle = iconVisualStyle,
+                                    useWallpaperScrimForLabel = false,
+                                    enabled = false,
+                                    onClick = {},
+                                )
+                                Text(
+                                    text = item.label,
+                                    style = AuroraTypography.titleMedium,
+                                    color = palette.onSurface,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+
+                        is WorkspaceItem.Folder -> {
+                            val title = item.title.ifBlank { defaultFolderName }
+                            val visibleChildren = item.children.filter {
+                                catalogByKey[it.component]?.isHidden != true
+                            }
+                            val folderUnread = if (settings.notificationBadgesEnabled) {
+                                visibleChildren
+                                    .map { it.component.packageName }
+                                    .distinct()
+                                    .sumOf { badgeCounts[it] ?: 0 }
+                            } else {
+                                0
+                            }
+                            val folderCd = stringResource(R.string.a11y_folder_summary, title, visibleChildren.size)
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 58.dp)
+                                    .clip(rowShape)
+                                    .background(rowBg)
+                                    .border(1.dp, rowBorder, rowShape)
+                                    .auroraFocusRing(rowShape)
+                                    .semantics { contentDescription = folderCd }
+                                    .combinedClickable(
+                                        onClick = { onOpenFolder(item.id) },
+                                        onLongClick = onEnterEditMode,
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                            ) {
+                                folderTileSlot(
+                                    item,
+                                    44.dp,
+                                    false,
+                                    false,
+                                    false,
+                                    emptyList(),
+                                    { onOpenFolder(item.id) },
+                                    onEnterEditMode,
+                                    null,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        style = AuroraTypography.titleMedium,
+                                        color = palette.onSurface,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.folder_item_count, visibleChildren.size),
+                                        style = AuroraTypography.labelMedium,
+                                        color = palette.onSurfaceSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (folderUnread > 0) {
+                                    FocusListUnreadBadge(count = folderUnread)
+                                }
+                            }
+                        }
+
+                        else -> Unit
+                    }
+                }
+            }
+
+            item(key = "focus_list_footer_actions") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = AuroraSpacing.xs, bottom = AuroraSpacing.sm),
+                ) {
+                    val allAppsLabel = stringResource(R.string.home_focus_list_all_apps)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                            .clip(rowShape)
+                            .background(palette.surface.copy(alpha = if (palette.isDark) 0.88f else 0.92f))
+                            .border(1.dp, palette.accent.copy(alpha = 0.45f), rowShape)
+                            .auroraFocusRing(rowShape)
+                            .semantics { contentDescription = allAppsLabel }
+                            .clickable(role = Role.Button, onClick = onOpenAllApps)
+                            .padding(horizontal = AuroraSpacing.md, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Apps,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = allAppsLabel,
+                            style = AuroraTypography.labelLarge,
+                            color = palette.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    val editCd = stringResource(R.string.a11y_enter_edit_mode)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(AuroraSpacing.minTouchTarget)
+                            .clip(rowShape)
+                            .background(palette.surface.copy(alpha = if (palette.isDark) 0.88f else 0.92f))
+                            .border(1.dp, rowBorder, rowShape)
+                            .auroraFocusRing(rowShape)
+                            .semantics { contentDescription = editCd }
+                            .clickable(role = Role.Button, onClick = onEnterEditMode),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            tint = palette.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FocusListUnreadBadge(count: Int) {
+    val badgeText = if (count > 99) "99+" else count.toString()
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
+            .clip(CircleShape)
+            .background(Color(0xFFC62828))
+            .border(1.dp, Color.White.copy(alpha = 0.9f), CircleShape)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = badgeText,
+            style = AuroraTypography.labelSmall,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Frosted bottom search capsule obeying R-10 glass dose cap (solid translucent surface + 1dp hairline,
+ * zero extra RenderEffect backdrop blur pass on Home).
+ */
+@Composable
+private fun HomeBottomSearchPill(
+    onOpenSpotlight: () -> Unit,
+    onVoiceSearch: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = AuroraTheme.palette
+    val pillShape = CircleShape
+    val placeholder = stringResource(R.string.home_bottom_search_placeholder)
+    val voiceCd = stringResource(R.string.spotlight_voice_cd)
+    val capsuleFill = palette.surface.copy(alpha = if (palette.isDark) 0.84f else 0.90f)
+    val hairlineBrush = Brush.verticalGradient(
+        colors = listOf(
+            palette.glassHairline.copy(alpha = if (palette.isDark) 0.38f else 0.72f),
+            palette.outline.copy(alpha = 0.28f),
+        ),
+    )
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .widthIn(max = HomeLayoutMetricsCalculator.BOTTOM_SEARCH_PILL_MAX_WIDTH_DP.dp)
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = HomeLayoutMetricsCalculator.BOTTOM_SEARCH_PILL_HEIGHT_DP.dp)
+            .clip(pillShape)
+            .background(capsuleFill)
+            .border(width = 1.dp, brush = hairlineBrush, shape = pillShape)
+            .auroraFocusRing(pillShape)
+            .semantics { contentDescription = placeholder }
+            .clickable(role = Role.Button, onClick = onOpenSpotlight)
+            .padding(start = 16.dp, end = 4.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Search,
+            contentDescription = null,
+            tint = palette.accent,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = placeholder,
+            style = AuroraTypography.bodyMedium,
+            color = palette.onSurfaceSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(
+            onClick = onVoiceSearch,
+            modifier = Modifier
+                .size(44.dp)
+                .auroraFocusRing(CircleShape),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Mic,
+                contentDescription = voiceCd,
+                tint = palette.accent,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
 private fun resolveSmartFolderTitle(
     draggedId: ItemId,
     hoverTargetId: ItemId,
     workspace: app.aurora.launcher.core.model.WorkspaceSnapshot,
     catalogByKey: Map<ComponentKey, AppEntry>,
     fallbackTitle: String,
-    context: Context,
+    resources: Resources,
 ): String {
     val allItems = workspace.pages.flatMap { it.items } + workspace.dockItems
     val draggedApp = allItems.firstOrNull { it.id == draggedId } as? WorkspaceItem.App ?: return fallbackTitle
@@ -4121,14 +5177,14 @@ private fun resolveSmartFolderTitle(
         secondCategory = catalogByKey[hoverApp.component]?.systemCategory,
     ) ?: return fallbackTitle
     return when (group) {
-        LibraryGroup.SOCIAL -> context.getString(R.string.library_group_social)
-        LibraryGroup.PRODUCTIVITY_FINANCE -> context.getString(R.string.library_group_productivity)
-        LibraryGroup.ENTERTAINMENT -> context.getString(R.string.library_group_entertainment)
-        LibraryGroup.PHOTO_VIDEO -> context.getString(R.string.library_group_photo_video)
-        LibraryGroup.UTILITIES -> context.getString(R.string.library_group_utilities)
-        LibraryGroup.GAMES -> context.getString(R.string.library_group_games)
-        LibraryGroup.SHOPPING -> context.getString(R.string.library_group_shopping)
-        LibraryGroup.TRAVEL -> context.getString(R.string.library_group_travel)
+        LibraryGroup.SOCIAL -> resources.getString(R.string.library_group_social)
+        LibraryGroup.PRODUCTIVITY_FINANCE -> resources.getString(R.string.library_group_productivity)
+        LibraryGroup.ENTERTAINMENT -> resources.getString(R.string.library_group_entertainment)
+        LibraryGroup.PHOTO_VIDEO -> resources.getString(R.string.library_group_photo_video)
+        LibraryGroup.UTILITIES -> resources.getString(R.string.library_group_utilities)
+        LibraryGroup.GAMES -> resources.getString(R.string.library_group_games)
+        LibraryGroup.SHOPPING -> resources.getString(R.string.library_group_shopping)
+        LibraryGroup.TRAVEL -> resources.getString(R.string.library_group_travel)
         else -> fallbackTitle
     }
 }

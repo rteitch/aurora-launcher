@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -50,11 +52,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,12 +73,21 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.aurora.launcher.core.designsystem.AuroraRadii
@@ -83,6 +98,7 @@ import app.aurora.launcher.core.designsystem.GlassSurface
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.auroraFocusRing
 import app.aurora.launcher.core.model.GlassTier
+import app.aurora.launcher.core.model.ViewportClassifier
 import app.aurora.launcher.core.platform.ControlPanelGateway
 import app.aurora.launcher.core.platform.ControlPanelSnapshot
 import app.aurora.launcher.core.platform.IconCacheAndLoader
@@ -91,8 +107,54 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlin.math.roundToInt
+
+internal data class ControlPanelLayoutMetrics(
+    val isCompactLandscape: Boolean,
+    val maxWidthDp: Int,
+    val tileColumns: Int,
+    val outerPaddingDp: Int,
+    val contentPaddingDp: Int,
+    val sectionSpacingDp: Int,
+    val tileMinHeightDp: Int,
+)
+
+internal fun computeControlPanelLayoutMetrics(
+    screenWidthDp: Int,
+    screenHeightDp: Int,
+): ControlPanelLayoutMetrics {
+    val isCompactLandscape = ViewportClassifier.isLandscapeCompactHeight(screenWidthDp, screenHeightDp)
+    val useThreeColumns = isCompactLandscape || screenWidthDp >= 720
+    return ControlPanelLayoutMetrics(
+        isCompactLandscape = isCompactLandscape,
+        maxWidthDp = 520,
+        tileColumns = if (useThreeColumns) 3 else 2,
+        outerPaddingDp = if (isCompactLandscape) 8 else 16,
+        contentPaddingDp = if (isCompactLandscape) 16 else 24,
+        sectionSpacingDp = if (isCompactLandscape) 10 else 16,
+        tileMinHeightDp = if (isCompactLandscape) 52 else 64,
+    )
+}
+
+internal fun computeVolumePercent(volume: Int, maxVolume: Int): Int {
+    val safeMax = maxVolume.coerceAtLeast(1)
+    return ((volume.coerceIn(0, safeMax).toFloat() / safeMax) * 100f).roundToInt().coerceIn(0, 100)
+}
+
+internal fun computeBrightnessPercent(brightness: Int): Int {
+    return (((brightness.coerceIn(10, 255) - 10).toFloat() / 245f) * 100f).roundToInt().coerceIn(0, 100)
+}
+
+private data class ControlTileSpec(
+    val icon: ImageVector,
+    val label: String,
+    val active: Boolean = false,
+    val enabled: Boolean = true,
+    val isToggle: Boolean = false,
+    val onClick: () -> Unit,
+)
 
 @HiltViewModel
 class ControlPanelViewModel @Inject constructor(
@@ -100,6 +162,7 @@ class ControlPanelViewModel @Inject constructor(
     val iconLoader: IconCacheAndLoader = IconCacheAndLoader(),
 ) : ViewModel() {
     val state: StateFlow<ControlPanelSnapshot> = gateway.state
+    private val isTrimmingCache = AtomicBoolean(false)
 
     fun boostRam(): Long {
         val runtime = Runtime.getRuntime()
@@ -111,18 +174,26 @@ class ControlPanelViewModel @Inject constructor(
     }
 
     fun trimIconCacheAsync(onComplete: () -> Unit) {
+        if (!isTrimmingCache.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.Default) {
-            iconLoader.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
-            withContext(Dispatchers.Main) {
-                onComplete()
+            try {
+                iconLoader.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+                withContext(Dispatchers.Main) {
+                    onComplete()
+                }
+            } finally {
+                isTrimmingCache.set(false)
             }
         }
     }
 
     fun refresh() = gateway.refreshSnapshot()
     fun toggleTorch() = gateway.toggleTorch()
-    fun setVolume(volume: Int) = gateway.setMediaVolume(volume)
-    fun setBrightness(value: Int) = gateway.setScreenBrightness(value)
+    fun setVolume(volume: Int) {
+        val maxVol = state.value.maxMediaVolume.coerceAtLeast(1)
+        gateway.setMediaVolume(volume.coerceIn(0, maxVol))
+    }
+    fun setBrightness(value: Int) = gateway.setScreenBrightness(value.coerceIn(10, 255))
     fun requestBrightnessPermission() = gateway.openWriteSettingsPermission()
     fun openInternet() = gateway.openInternetPanel()
     fun openBluetooth() = gateway.openBluetoothSettings()
@@ -145,11 +216,36 @@ fun ControlPanelOverlay(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
+    val configuration = LocalConfiguration.current
+    val layoutMetrics = remember(configuration.screenWidthDp, configuration.screenHeightDp) {
+        computeControlPanelLayoutMetrics(
+            screenWidthDp = configuration.screenWidthDp,
+            screenHeightDp = configuration.screenHeightDp,
+        )
+    }
     val ramBoostCleanMsg = stringResource(R.string.control_ram_boost_clean)
     val focusRequester = remember { FocusRequester() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var dragVolume by remember { mutableStateOf<Float?>(null) }
+    var dragBrightness by remember { mutableStateOf<Float?>(null) }
 
     LaunchedEffect(visible) {
-        if (visible) viewModel.refresh()
+        if (visible) {
+            viewModel.refresh()
+        } else {
+            dragVolume = null
+            dragBrightness = null
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, visible) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (visible && event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refresh()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     if (visible) {
@@ -165,8 +261,64 @@ fun ControlPanelOverlay(
             runCatching { focusRequester.requestFocus() }
         }
 
+        val tiles = listOf(
+            ControlTileSpec(
+                icon = Icons.Outlined.Wifi,
+                label = stringResource(R.string.control_internet),
+                onClick = {
+                    viewModel.openInternet()
+                    onDismiss()
+                },
+            ),
+            ControlTileSpec(
+                icon = Icons.Outlined.Bluetooth,
+                label = stringResource(R.string.control_bluetooth),
+                onClick = {
+                    viewModel.openBluetooth()
+                    onDismiss()
+                },
+            ),
+            ControlTileSpec(
+                icon = if (state.isTorchOn) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
+                label = if (state.isTorchAvailable) {
+                    stringResource(R.string.control_torch)
+                } else {
+                    stringResource(R.string.control_torch_unavailable)
+                },
+                active = state.isTorchOn,
+                enabled = state.isTorchAvailable,
+                isToggle = state.isTorchAvailable,
+                onClick = { viewModel.toggleTorch() },
+            ),
+            ControlTileSpec(
+                icon = Icons.Outlined.AutoAwesome,
+                label = stringResource(R.string.control_ram_boost),
+                onClick = {
+                    viewModel.trimIconCacheAsync {
+                        onShowMessage(ramBoostCleanMsg)
+                    }
+                },
+            ),
+            ControlTileSpec(
+                icon = Icons.Outlined.DoNotDisturbOn,
+                label = stringResource(R.string.control_dnd),
+                onClick = {
+                    viewModel.openSoundDnd()
+                    onDismiss()
+                },
+            ),
+            ControlTileSpec(
+                icon = Icons.Outlined.Settings,
+                label = stringResource(R.string.control_launcher_settings),
+                onClick = {
+                    onDismiss()
+                    onOpenLauncherSettings()
+                },
+            ),
+        )
+
         Box(
-            contentAlignment = Alignment.TopEnd,
+            contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.48f))
@@ -175,7 +327,7 @@ fun ControlPanelOverlay(
                 .focusable()
                 .onPreviewKeyEvent { ev ->
                     if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
-                        if (ev.type == KeyEventType.KeyDown) {
+                        if (ev.type == KeyEventType.KeyUp) {
                             onDismiss()
                         }
                         true
@@ -188,13 +340,13 @@ fun ControlPanelOverlay(
                     indication = null,
                     onClick = onDismiss,
                 )
-                .padding(AuroraSpacing.md),
+                .padding(layoutMetrics.outerPaddingDp.dp),
         ) {
             GlassSurface(
                 tier = glassTier,
                 cornerRadius = AuroraRadii.folder,
                 modifier = Modifier
-                    .widthIn(max = 420.dp)
+                    .widthIn(max = layoutMetrics.maxWidthDp.dp)
                     .fillMaxWidth()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -205,10 +357,18 @@ fun ControlPanelOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(
+                            palette.surface.copy(
+                                alpha = when {
+                                    glassTier == GlassTier.TIER_C_SOLID -> 0.98f
+                                    palette.isDark -> 0.88f
+                                    else -> 0.96f
+                                },
+                            ),
+                        )
                         .verticalScroll(rememberScrollState())
-                        .background(palette.surface.copy(alpha = if (glassTier == GlassTier.TIER_C_SOLID) 0.98f else 0.88f))
-                        .padding(AuroraSpacing.lg),
-                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+                        .padding(layoutMetrics.contentPaddingDp.dp),
+                    verticalArrangement = Arrangement.spacedBy(layoutMetrics.sectionSpacingDp.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -240,85 +400,29 @@ fun ControlPanelOverlay(
                         }
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        ControlTileButton(
-                            icon = Icons.Outlined.Wifi,
-                            label = stringResource(R.string.control_internet),
-                            active = false,
-                            onClick = {
-                                viewModel.openInternet()
-                                onDismiss()
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        ControlTileButton(
-                            icon = Icons.Outlined.Bluetooth,
-                            label = stringResource(R.string.control_bluetooth),
-                            active = false,
-                            onClick = {
-                                viewModel.openBluetooth()
-                                onDismiss()
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        ControlTileButton(
-                            icon = if (state.isTorchOn) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
-                            label = if (state.isTorchAvailable) {
-                                stringResource(R.string.control_torch)
-                            } else {
-                                stringResource(R.string.control_torch_unavailable)
-                            },
-                            active = state.isTorchOn,
-                            enabled = state.isTorchAvailable,
-                            onClick = { viewModel.toggleTorch() },
-                            modifier = Modifier.weight(1f),
-                        )
-                        ControlTileButton(
-                            icon = Icons.Outlined.AutoAwesome,
-                            label = stringResource(R.string.control_ram_boost),
-                            active = false,
-                            onClick = {
-                                viewModel.trimIconCacheAsync {
-                                    onShowMessage(ramBoostCleanMsg)
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        ControlTileButton(
-                            icon = Icons.Outlined.DoNotDisturbOn,
-                            label = stringResource(R.string.control_dnd),
-                            active = false,
-                            onClick = {
-                                viewModel.openSoundDnd()
-                                onDismiss()
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        ControlTileButton(
-                            icon = Icons.Outlined.Settings,
-                            label = stringResource(R.string.control_launcher_settings),
-                            active = false,
-                            onClick = {
-                                onDismiss()
-                                onOpenLauncherSettings()
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
+                    val tileRows = tiles.chunked(layoutMetrics.tileColumns)
+                    tileRows.forEach { rowTiles ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            rowTiles.forEach { tile ->
+                                ControlTileButton(
+                                    icon = tile.icon,
+                                    label = tile.label,
+                                    active = tile.active,
+                                    enabled = tile.enabled,
+                                    isToggle = tile.isToggle,
+                                    minHeight = layoutMetrics.tileMinHeightDp.dp,
+                                    compactPadding = layoutMetrics.tileColumns >= 3,
+                                    onClick = tile.onClick,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            repeat((layoutMetrics.tileColumns - rowTiles.size).coerceAtLeast(0)) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
 
                     // Media playback transport card
@@ -329,6 +433,7 @@ fun ControlPanelOverlay(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(AuroraRadii.card))
                             .background(palette.surfaceVariant)
+                            .border(0.75.dp, palette.outline.copy(alpha = 0.25f), RoundedCornerShape(AuroraRadii.card))
                             .padding(vertical = AuroraSpacing.xs),
                     ) {
                         IconButton(
@@ -378,11 +483,23 @@ fun ControlPanelOverlay(
                         }
                     }
 
+                    val sliderColors = SliderDefaults.colors(
+                        thumbColor = palette.accent,
+                        activeTrackColor = palette.accent,
+                        inactiveTrackColor = palette.outline.copy(alpha = if (palette.isDark) 0.42f else 0.48f),
+                    )
+
                     // Media volume slider
                     Column {
+                        val maxVolInt = state.maxMediaVolume.coerceAtLeast(1)
+                        val maxVol = maxVolInt.toFloat()
+                        val displayedVolume = (dragVolume ?: state.mediaVolume.toFloat()).coerceIn(0f, maxVol)
+                        val volumePercent = computeVolumePercent(displayedVolume.roundToInt(), maxVolInt)
+                        val volumeLabel = stringResource(R.string.control_volume_label)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.VolumeUp,
@@ -390,26 +507,54 @@ fun ControlPanelOverlay(
                                 tint = palette.onSurfaceSecondary,
                             )
                             Text(
-                                text = stringResource(R.string.control_volume_label),
+                                text = volumeLabel,
                                 style = AuroraTypography.bodyMedium,
                                 color = palette.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "$volumePercent%",
+                                style = AuroraTypography.labelMedium,
+                                color = palette.onSurfaceSecondary,
+                                fontWeight = FontWeight.Medium,
                             )
                         }
                         Slider(
-                            value = state.mediaVolume.toFloat(),
-                            onValueChange = { viewModel.setVolume(it.roundToInt()) },
-                            valueRange = 0f..state.maxMediaVolume.coerceAtLeast(1).toFloat(),
+                            value = displayedVolume,
+                            onValueChange = { next ->
+                                dragVolume = next
+                                val rounded = next.roundToInt().coerceIn(0, maxVolInt)
+                                if (rounded != state.mediaVolume) {
+                                    viewModel.setVolume(rounded)
+                                }
+                            },
+                            onValueChangeFinished = {
+                                dragVolume = null
+                                viewModel.refresh()
+                            },
+                            valueRange = 0f..maxVol,
+                            colors = sliderColors,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .semantics {
+                                    contentDescription = volumeLabel
+                                    stateDescription = "$volumePercent%"
+                                }
                                 .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         )
                     }
 
                     // Brightness slider or opt-in permission prompt
                     Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs)) {
+                        val displayedBrightness = (dragBrightness ?: state.brightness.toFloat()).coerceIn(10f, 255f)
+                        val brightnessPercent = computeBrightnessPercent(displayedBrightness.roundToInt())
+                        val brightnessLabel = stringResource(R.string.control_brightness_label)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.BrightnessMedium,
@@ -417,18 +562,44 @@ fun ControlPanelOverlay(
                                 tint = palette.onSurfaceSecondary,
                             )
                             Text(
-                                text = stringResource(R.string.control_brightness_label),
+                                text = brightnessLabel,
                                 style = AuroraTypography.bodyMedium,
                                 color = palette.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (state.canWriteSettings) {
+                                Text(
+                                    text = "$brightnessPercent%",
+                                    style = AuroraTypography.labelMedium,
+                                    color = palette.onSurfaceSecondary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                         }
                         if (state.canWriteSettings) {
                             Slider(
-                                value = state.brightness.toFloat(),
-                                onValueChange = { viewModel.setBrightness(it.roundToInt()) },
+                                value = displayedBrightness,
+                                onValueChange = { next ->
+                                    dragBrightness = next
+                                    val rounded = next.roundToInt().coerceIn(10, 255)
+                                    if (rounded != state.brightness) {
+                                        viewModel.setBrightness(rounded)
+                                    }
+                                },
+                                onValueChangeFinished = {
+                                    dragBrightness = null
+                                    viewModel.refresh()
+                                },
                                 valueRange = 10f..255f,
+                                colors = sliderColors,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .semantics {
+                                        contentDescription = brightnessLabel
+                                        stateDescription = "$brightnessPercent%"
+                                    }
                                     .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                             )
                         } else {
@@ -451,6 +622,8 @@ fun ControlPanelOverlay(
                                 Text(
                                     text = stringResource(R.string.control_brightness_grant),
                                     color = palette.accent,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -469,6 +642,9 @@ private fun ControlTileButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    isToggle: Boolean = false,
+    minHeight: Dp = 64.dp,
+    compactPadding: Boolean = false,
 ) {
     val palette = AuroraTheme.palette
     val shape = RoundedCornerShape(AuroraRadii.card)
@@ -482,17 +658,35 @@ private fun ControlTileButton(
         active -> palette.onAccent
         else -> palette.onSurface
     }
+    val borderColor = when {
+        !enabled -> palette.outline.copy(alpha = 0.22f)
+        active -> palette.accent
+        else -> palette.outline.copy(alpha = 0.34f)
+    }
+    val interactionModifier = if (isToggle) {
+        Modifier.toggleable(
+            value = active,
+            enabled = enabled,
+            role = Role.Switch,
+            onValueChange = { onClick() },
+        )
+    } else {
+        Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    }
     Column(
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
         modifier = modifier
-            .defaultMinSize(minHeight = 64.dp)
+            .defaultMinSize(minHeight = minHeight.coerceAtLeast(AuroraSpacing.minTouchTarget))
             .clip(shape)
             .background(bgColor)
-            .border(1.dp, palette.outline.copy(alpha = if (enabled) 0.28f else 0.20f), shape)
+            .border(1.dp, borderColor, shape)
             .auroraFocusRing(shape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
+            .then(interactionModifier)
+            .padding(
+                horizontal = if (compactPadding) AuroraSpacing.sm else AuroraSpacing.md,
+                vertical = AuroraSpacing.sm,
+            ),
     ) {
         Icon(imageVector = icon, contentDescription = null, tint = fgColor)
         Text(
@@ -500,7 +694,7 @@ private fun ControlTileButton(
             style = AuroraTypography.labelMedium,
             color = fgColor,
             fontWeight = FontWeight.Medium,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }

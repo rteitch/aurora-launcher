@@ -1,5 +1,12 @@
 package app.aurora.launcher.feature.home
 
+import app.aurora.launcher.core.model.AppEntry
+import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.ContainerPlacement
+import app.aurora.launcher.core.model.HomeLayoutStyle
+import app.aurora.launcher.core.model.ItemId
+import app.aurora.launcher.core.model.LeafPlacement
+import app.aurora.launcher.core.model.WorkspaceItem
 import kotlin.math.min
 
 enum class DockPlacement {
@@ -30,7 +37,25 @@ data class HomeGridCellMetrics(
     val hoverHaloSizeDp: Float,
 )
 
+data class ThumbReachLayoutMetrics(
+    val headerHeightDp: Float,
+    val lowerZoneHeightDp: Float,
+    val gridRowsUsed: Int,
+    val topBreathingOffsetDp: Float,
+    val cellMetrics: HomeGridCellMetrics,
+)
+
 object HomeLayoutMetricsCalculator {
+    const val WIDE_TABLET_MIN_WIDTH_DP = 960f
+    const val TABLET_GRID_MAX_WIDTH_DP = 960f
+    const val TABLET_SMART_GLANCE_MAX_WIDTH_DP = 860f
+    const val TABLET_DOCK_MAX_WIDTH_DP = 620f
+    const val BOTTOM_SEARCH_PILL_HEIGHT_DP = 48f
+    const val BOTTOM_SEARCH_PILL_RESERVE_DP = 58f
+    const val BOTTOM_SEARCH_PILL_MAX_WIDTH_DP = 520f
+    const val FOCUS_LIST_MAX_WIDTH_DP = 560f
+    const val THUMB_REACH_HEADER_RATIO = 0.26f
+
     private const val TILE_HORIZONTAL_PAD_DP = 4f
     private const val TILE_VERTICAL_PAD_DP = 4f
     private const val COMPACT_ROW_VERTICAL_BREATHING_DP = 8f
@@ -38,6 +63,22 @@ object HomeLayoutMetricsCalculator {
     private const val LABEL_SCRIM_VERTICAL_PAD_DP = 2f
     private const val MIN_ICON_WITH_LABEL_DP = 36f
     private const val MIN_ICON_DP = 24f
+
+    fun computeWorkspaceGridMaxWidthDp(availableWidthDp: Float): Float =
+        if (availableWidthDp >= WIDE_TABLET_MIN_WIDTH_DP) {
+            TABLET_GRID_MAX_WIDTH_DP
+        } else {
+            availableWidthDp.coerceAtLeast(1f)
+        }
+
+    fun resolveSmartGlanceDateSkeleton(
+        availableWidthDp: Float,
+        isCompactRow: Boolean,
+    ): String = if (availableWidthDp < 440f || (isCompactRow && availableWidthDp < 600f)) {
+        "EEEMMMd"
+    } else {
+        "EEEEdMMMM"
+    }
 
     fun computeDockMetrics(
         safeWidthDp: Float,
@@ -74,19 +115,27 @@ object HomeLayoutMetricsCalculator {
             )
         }
 
-        val containerPadH = 8f
+        val isSpaciousTablet = isTabletViewport &&
+            safeWidthDp >= WIDE_TABLET_MIN_WIDTH_DP &&
+            safeHeightDp >= 640f
+        val containerPadH = if (isSpaciousTablet) 12f else 8f
         val containerPadV = 10f
         val rawDockWidth = (safeWidthDp - 32f).coerceAtLeast(200f)
-        val availableDockWidth = if (isTabletViewport) min(rawDockWidth, 520f) else rawDockWidth
+        val availableDockWidth = if (isTabletViewport) min(rawDockWidth, TABLET_DOCK_MAX_WIDTH_DP) else rawDockWidth
         val maxHorizontalIcon = (
             availableDockWidth -
                 containerPadH * 2f -
                 TILE_HORIZONTAL_PAD_DP * slots
             ) / slots
+        val targetPreferredIcon = if (isSpaciousTablet) {
+            (preferredIconSizeDp + 4).coerceIn(56, 68).toFloat()
+        } else {
+            preferredIconSizeDp.coerceIn(52, 64).toFloat()
+        }
         val iconSize = min(
-            preferredIconSizeDp.coerceIn(52, 64).toFloat(),
+            targetPreferredIcon,
             maxHorizontalIcon,
-        ).coerceIn(36f, 64f)
+        ).coerceIn(36f, 68f)
         val dockHeight = iconSize + TILE_VERTICAL_PAD_DP + containerPadV * 2f
         val indicatorAndGaps = 38f
         return HomeDockMetrics(
@@ -107,13 +156,18 @@ object HomeLayoutMetricsCalculator {
         preferredIconSizeDp: Int,
         showLabelsRequested: Boolean,
         fontScale: Float = 1f,
+        isTabletViewport: Boolean = false,
     ): HomeGridCellMetrics {
         val safeCols = columns.coerceAtLeast(1)
         val safeRows = rows.coerceAtLeast(1)
         val cellWidth = (gridWidthDp / safeCols).coerceAtLeast(1f)
         val cellHeight = (gridHeightDp / safeRows).coerceAtLeast(1f)
         val clampedFontScale = fontScale.coerceIn(0.85f, 2.5f)
-        val prefIcon = preferredIconSizeDp.coerceIn(52, 68).toFloat()
+        val prefIcon = if (isTabletViewport && cellWidth >= 120f && cellHeight >= 100f) {
+            (preferredIconSizeDp + 4).coerceIn(56, 68).toFloat()
+        } else {
+            preferredIconSizeDp.coerceIn(52, 68).toFloat()
+        }
 
         val labelSpacer = if (cellHeight < 72f) 2f else 4f
         val labelReserve = LABEL_BASE_LINE_HEIGHT_DP * clampedFontScale +
@@ -147,5 +201,165 @@ object HomeLayoutMetricsCalculator {
             smartGlanceMode = smartGlanceMode,
             hoverHaloSizeDp = hoverHalo,
         )
+    }
+
+    fun resolveEffectivePageLayoutStyle(
+        requestedStyle: HomeLayoutStyle,
+        pageIndex: Int,
+        isEditMode: Boolean,
+        isLandscapeCompactHeight: Boolean,
+    ): HomeLayoutStyle {
+        if (pageIndex != 0 || isEditMode || isLandscapeCompactHeight) {
+            return HomeLayoutStyle.CLASSIC_GRID
+        }
+        return requestedStyle
+    }
+
+    fun shouldShowBottomSearchPill(
+        layoutStyle: HomeLayoutStyle,
+        showBottomSearchPillSetting: Boolean,
+        isEditMode: Boolean,
+        isLandscapeCompactHeight: Boolean,
+    ): Boolean {
+        if (isEditMode || isLandscapeCompactHeight) return false
+        return when (layoutStyle) {
+            HomeLayoutStyle.CLASSIC_GRID -> showBottomSearchPillSetting
+            HomeLayoutStyle.THUMB_REACH,
+            HomeLayoutStyle.FOCUS_LIST,
+            -> true
+        }
+    }
+
+    fun computeWorkspaceBottomReserveDp(
+        dockMetrics: HomeDockMetrics,
+        showDock: Boolean,
+        showDockLabels: Boolean,
+        showBottomSearchPill: Boolean,
+        hasPageIndicator: Boolean,
+        isLandscapeCompactHeight: Boolean,
+    ): Float {
+        if (dockMetrics.placement == DockPlacement.END) {
+            return when {
+                showDock -> dockMetrics.workspaceReserveBottomDp
+                hasPageIndicator -> 48f
+                else -> 4f
+            }
+        }
+        val pillReserve = if (showBottomSearchPill) BOTTOM_SEARCH_PILL_RESERVE_DP else 0f
+        return if (showDock) {
+            dockMetrics.workspaceReserveBottomDp +
+                (if (showDockLabels) 18f else 0f) +
+                pillReserve
+        } else if (showBottomSearchPill) {
+            val indicatorReserve = if (hasPageIndicator) 44f else 0f
+            indicatorReserve + BOTTOM_SEARCH_PILL_HEIGHT_DP + 20f
+        } else {
+            when {
+                hasPageIndicator -> if (isLandscapeCompactHeight) 48f else 52f
+                isLandscapeCompactHeight -> 4f
+                else -> 16f
+            }
+        }
+    }
+
+    fun computeThumbReachMetrics(
+        workspaceWidthDp: Float,
+        workspaceHeightDp: Float,
+        columns: Int,
+        rows: Int,
+        minOccupiedRow: Int,
+        maxOccupiedRowExclusive: Int,
+        preferredIconSizeDp: Int,
+        showLabelsRequested: Boolean,
+        fontScale: Float = 1f,
+        isTabletViewport: Boolean = false,
+    ): ThumbReachLayoutMetrics {
+        val safeHeight = workspaceHeightDp.coerceAtLeast(1f)
+        val rawHeader = (safeHeight * THUMB_REACH_HEADER_RATIO).coerceIn(112f, 208f)
+        val headerHeight = min(rawHeader, safeHeight * 0.28f).coerceAtLeast(88f)
+        val lowerZoneHeight = (safeHeight - headerHeight).coerceAtLeast(1f)
+        val occupiedSpan = (maxOccupiedRowExclusive - minOccupiedRow).coerceIn(1, rows.coerceAtLeast(1))
+        val effectiveGridRows = maxOf(occupiedSpan, (rows - 1).coerceAtLeast(4))
+        val cellMetrics = computeGridCellMetrics(
+            gridWidthDp = workspaceWidthDp,
+            gridHeightDp = lowerZoneHeight,
+            columns = columns,
+            rows = effectiveGridRows,
+            preferredIconSizeDp = preferredIconSizeDp,
+            showLabelsRequested = showLabelsRequested,
+            fontScale = fontScale,
+            isTabletViewport = isTabletViewport,
+        )
+        val occupiedBlockHeight = cellMetrics.cellHeightDp * occupiedSpan
+        val topBreathingOffset = (lowerZoneHeight - occupiedBlockHeight).coerceAtLeast(0f)
+        return ThumbReachLayoutMetrics(
+            headerHeightDp = headerHeight,
+            lowerZoneHeightDp = lowerZoneHeight,
+            gridRowsUsed = effectiveGridRows,
+            topBreathingOffsetDp = topBreathingOffset,
+            cellMetrics = cellMetrics,
+        )
+    }
+
+    fun collectFocusListItems(
+        dockItems: List<WorkspaceItem>,
+        page1Items: List<WorkspaceItem>,
+        catalogByKey: Map<ComponentKey, AppEntry>,
+    ): List<WorkspaceItem> {
+        val seenIds = HashSet<ItemId>()
+        val seenComponents = HashSet<ComponentKey>()
+        val ordered = mutableListOf<WorkspaceItem>()
+
+        fun accept(item: WorkspaceItem) {
+            if (!seenIds.add(item.id)) return
+            when (item) {
+                is WorkspaceItem.App -> {
+                    if (catalogByKey[item.component]?.isHidden == true) return
+                    if (!seenComponents.add(item.component)) return
+                    ordered.add(item)
+                }
+                is WorkspaceItem.PinnedShortcut -> ordered.add(item)
+                is WorkspaceItem.Folder -> ordered.add(item)
+                is WorkspaceItem.Widget,
+                is WorkspaceItem.WidgetStack,
+                -> Unit
+            }
+        }
+
+        dockItems
+            .sortedBy { item ->
+                when (item) {
+                    is WorkspaceItem.App -> (item.placement as? LeafPlacement.Dock)?.rank ?: Int.MAX_VALUE
+                    is WorkspaceItem.PinnedShortcut -> (item.placement as? LeafPlacement.Dock)?.rank ?: Int.MAX_VALUE
+                    is WorkspaceItem.Folder -> (item.placement as? ContainerPlacement.Dock)?.rank ?: Int.MAX_VALUE
+                    else -> Int.MAX_VALUE
+                }
+            }
+            .forEach(::accept)
+
+        page1Items
+            .sortedWith(
+                compareBy<WorkspaceItem>(
+                    { item ->
+                        when (item) {
+                            is WorkspaceItem.App -> (item.placement as? LeafPlacement.Desktop)?.cellY ?: Int.MAX_VALUE
+                            is WorkspaceItem.PinnedShortcut -> (item.placement as? LeafPlacement.Desktop)?.cellY ?: Int.MAX_VALUE
+                            is WorkspaceItem.Folder -> (item.placement as? ContainerPlacement.Desktop)?.cellY ?: Int.MAX_VALUE
+                            else -> Int.MAX_VALUE
+                        }
+                    },
+                    { item ->
+                        when (item) {
+                            is WorkspaceItem.App -> (item.placement as? LeafPlacement.Desktop)?.cellX ?: Int.MAX_VALUE
+                            is WorkspaceItem.PinnedShortcut -> (item.placement as? LeafPlacement.Desktop)?.cellX ?: Int.MAX_VALUE
+                            is WorkspaceItem.Folder -> (item.placement as? ContainerPlacement.Desktop)?.cellX ?: Int.MAX_VALUE
+                            else -> Int.MAX_VALUE
+                        }
+                    },
+                ),
+            )
+            .forEach(::accept)
+
+        return ordered
     }
 }

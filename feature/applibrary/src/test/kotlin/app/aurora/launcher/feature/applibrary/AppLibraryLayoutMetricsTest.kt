@@ -42,6 +42,7 @@ class AppLibraryLayoutMetricsTest {
         assertEquals(6, metrics.clusterInnerSpacingDp)
         assertEquals(7, metrics.expandedClusterColumns)
         assertEquals(6, metrics.privateSpaceColumns)
+        assertEquals(1040, metrics.maxContentWidthDp)
     }
 
     @Test
@@ -96,6 +97,7 @@ class AppLibraryLayoutMetricsTest {
         assertEquals(8, metrics.clusterInnerSpacingDp)
         assertEquals(7, metrics.expandedClusterColumns)
         assertEquals(6, metrics.privateSpaceColumns)
+        assertEquals(1040, metrics.maxContentWidthDp)
     }
 
     @Test

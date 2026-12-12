@@ -3,9 +3,9 @@
   <h1>Aurora Launcher</h1>
   <p>A fast, zero-telemetry native Android home launcher built with Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.1.0/aurora-launcher-v2.1.0.apk"><strong>Download APK v2.1.0 (GitHub Release)</strong></a>
+    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.2.0/aurora-launcher-v2.2.0.apk"><strong>Download APK v2.2.0 (GitHub Release)</strong></a>
     &nbsp;&middot;&nbsp;
-    <a href="releases/aurora-launcher-v2.1.0.apk"><strong>Repository APK Mirror</strong></a>
+    <a href="releases/aurora-launcher-v2.2.0.apk"><strong>Repository APK Mirror</strong></a>
     &nbsp;&middot;&nbsp;
     <a href="DESIGN.md"><strong>Design System</strong></a>
     &nbsp;&middot;&nbsp;
@@ -21,18 +21,62 @@ Aurora Launcher organizes installed Android apps into a calm spatial grid with c
 
 ## Release Package
 
-Download and install the signed `v2.1.0` (`versionCode = 15`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
+Download and install the signed `v2.2.0` (`versionCode = 16`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
 
 | Edition | Download Asset | Size and SHA-256 (measured) | Play Protect Sideload Compatibility |
 | :--- | :--- | :--- | :--- |
-| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.1.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.1.0/aurora-launcher-v2.1.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.1.0.apk) | `2.85 MB` (`2,992,020` bytes)<br />`d5aa16dcf51b90505d69be76c991ae1d5b779d3f814194fcfea92fe369b7e342` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
-| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.1.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.1.0/aurora-launcher-v2.1.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.1.0-full.apk) | `2.85 MB` (`2,992,184` bytes)<br />`cdb8f62e9eceb8e21c54bdd662fc05048936d4f6ebc6861a74247c67c184a59f` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.1.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
+| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.2.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.2.0/aurora-launcher-v2.2.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.2.0.apk) | `2.93 MB` (`3,071,676` bytes)<br />`34428fbe984f20f7e3a540d3a83b7671883c2d5cbeca59382d9224540568841f` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
+| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.2.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.2.0/aurora-launcher-v2.2.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.2.0-full.apk) | `2.93 MB` (`3,071,836` bytes)<br />`936e7393e038742ddb864283d5f354e681565b6fc60111cedd76ff7d479c426c` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.2.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
 
 On first installation from GitHub, Android Play Protect may show a standard unrecognized-developer prompt because the open-source signing key is distributed outside Google Play. Tap **More details** and choose **Install anyway** to finish installing. Devices upgrading from debug-signed `v1.1.0` must uninstall `v1.1.0` once before installing release-signed versions.
 
 ## Application Screenshots
 
 All screenshots below were captured from the running application on an Android 17 (`ps16k`, `16,384` byte page size) device image (measured).
+
+### v2.2.0 Highlights: Luminous Mesh Wallpapers, Depth Layering, 2026 Trending Layouts, Liquid Glass Icons & Crisp Tablet UI
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/39_v22_borealis_mesh_home.png" width="195" alt="Home Page 1 with upgraded Borealis Twilight luminous mesh wallpaper and Strategy A blurred Dock" /><br />
+      <sub><strong>Borealis Twilight Mesh</strong><br />Luminous multi-bloom aurora gradients, depth ridge, and blurred Dock.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/40_v22_solar_thumb_reach_glass.png" width="195" alt="Solar Flare wallpaper with Thumb-Reach layout, Editorial Depth Clock, Liquid Glass icons, and Bottom Search Pill" /><br />
+      <sub><strong>Thumb-Reach & Liquid Glass</strong><br />Editorial Depth Clock, Solar Flare mesh, Liquid Glass icons, and thumb Search Pill.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/41_v22_focus_list_aura_flow.png" width="195" alt="Focus List minimalist favorites layout over Aura Flow mesh wallpaper with adaptive lavender accent" /><br />
+      <sub><strong>Focus List (Aura Flow)</strong><br />Calm one-handed favorites list with wallpaper-adaptive accent.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/42_v22_pastel_silk_light.png" width="195" alt="Daylight Pastel Silk mesh wallpaper in Light mode with dark status bar icons and rose-berry adaptive accent" /><br />
+      <sub><strong>Pastel Silk Daylight</strong><br />Luminous daylight silk mesh, adaptive accent, and dark status bar icons.</sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/43_v22_wallpaper_gallery_12.png" width="190" alt="Settings 9:16 wallpaper gallery showing 12 luminous mesh presets and Wallpaper-Adaptive Accent toggle" /><br />
+      <sub><strong>12-Preset Mesh Gallery</strong><br />9:16 luminous previews plus Wallpaper-Adaptive Accent.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/44_v22_settings_layouts_glass.png" width="190" alt="Settings showing Icon Visual Style and Folder Preview Style selectors tinted by Solar Flare accent" /><br />
+      <sub><strong>Liquid Glass & Cover Folders</strong><br />Original, Monochrome, or Liquid Glass icons plus 3 folder cover styles.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/45_v22_tablet_vistatab_home.png" width="250" alt="1280x800 160dpi tablet Home screen with razor-sharp 192px lossless icons and centered 960dp grid" /><br />
+      <sub><strong>Crisp 160dpi Tablet Home</strong><br />Sharp 192px lossless icons on 1280x800 mdpi tablets (itel VistaTab 10).</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/46_v22_tablet_vistatab_applibrary.png" width="250" alt="1280x800 160dpi tablet App Library displaying 5 centered compact columns and sharp mini-quadrant icons" /><br />
+      <sub><strong>Crisp Tablet App Library</strong><br />5 centered columns (1040dp max) with sharp quadrant previews.</sub>
+    </td>
+  </tr>
+</table>
 
 ### v2.1.0 Highlights: Landscape App Library, A-Z Scrubber, Rename App, Page Reorder & Immersion
 
@@ -234,6 +278,10 @@ All screenshots below were captured from the running application on an Android 1
 
 ## Core Capabilities
 
+- **12 Luminous Multi-Stop Mesh Wallpapers & Wallpaper-Adaptive Accent (v2.2).** Upgrades all 9 existing presets and adds `Solar Flare`, `Midnight Aurora`, and `Pastel Silk` using off-axis radial blooms, sweeping silk folds, and specular highlight crests, paired with WCAG-AA-verified (`>= 5.47:1`) adaptive accent colors and glass tinting (measured).
+- **Depth Effect, Tilt Layering & Spatial Modal Recession (v2.2).** Layers `ProceduralWallpaperForegroundDepthLayer` along the Smart Glance card rim, adds lifecycle-safe `DepthTiltSensor` (`TYPE_ROTATION_VECTOR` / `TYPE_GRAVITY`) 2D plane motion with automatic `ON_PAUSE` unregister, and recesses Home smoothly (`0.955f`) behind blurred modal overlays (measured).
+- **2026 Trending Layouts, Liquid Glass Icons, Bottom Search Pill & Cover Folders (v2.2).** Adds selectable `Classic Grid`, `Thumb-Reach` (Editorial Depth Clock + bottom thumb-zone apps and search), and `Focus List` (calm minimalist favorites list) home layouts, `Liquid Glass` frosted icon styling, R-10-compliant `HomeBottomSearchPill`, `2x2 Bento` and `Minimal Cover` folder previews, and an upgraded Onboarding with live mesh previews (measured).
+- **Crisp Tablet Icons (`160dpi` mdpi Fix) & Synchronous Search Inputs (v2.2).** Requests `480/640dpi` icons with lossless WebP/PNG disk cache (`v2|` auto-invalidation), `PaintFlagsDrawFilter`, and Compose `FilterQuality.High` to eliminate pixelated icons on `1280x800` `mdpi` tablets like itel VistaTab 10; switches all search/rename fields to synchronous `TextFieldValue` state to eliminate backwards cursor jumps while typing (measured across 3 emulator profiles).
 - **Adaptive Landscape App Library, A-Z Fast Scrubber & 3-Way Sort (v2.1).** Reflows App Library into 4 to 5 compact columns with capped `56dp` quadrant icons and a single-row header in landscape, adds a touch-draggable `A-Z #` fast alphabet scrubber with haptics and floating indicator, and supports `A-Z`, `Newest`, and `Most Used` list sorting (measured).
 - **Per-App Custom Rename, Swipe Down Notification Shade & Page Reordering (v2.1).** Lets users rename any app across Home, Dock, Folder, App Library, and Spotlight (searchable by custom alias or original name), expands the native Android Notification Shade via mid-screen swipe down (`EXPAND_STATUS_BAR`, Play-Protect safe), and adds Edit Pages reordering plus selectable Main Home page (measured).
 - **Dock Visibility/Labels, Immersive Status Bar, Auto-Add New Apps & Locked Apps Manager (v2.1).** Adds toggles to hide the Dock, show portrait Dock labels, hide the system status bar on Home, auto-place newly installed apps onto Home, and manage all locked apps from a biometric-gated `Manage Locked Apps` settings screen (measured).
@@ -254,7 +302,7 @@ All screenshots below were captured from the running application on an Android 1
 - **Edge Gesture Isolation During Drag.** Workspace edge drag zones apply dynamic 200dp `Modifier.systemGestureExclusion()` bounds. Prevents accidental Android back navigation gestures during icon reordering (verified).
 - **Folder Child Extraction & Auto-Dissolution.** Moving an item out of a folder safely relocates it to the nearest available desktop slot. When a folder reaches a single remaining item, it automatically dissolves back into a clean desktop item without orphan entries (verified).
 - **Resilient Notification Badge Auto-Rebind.** Automatically invokes `requestRebind` when the listener disconnects or the launcher resumes from background, keeping unread notification count badges synchronized (verified).
-- **Comprehensive Automated Test Coverage.** Full unit test coverage across 13 modules with 223 unique unit tests (240 test executions across `fullDebug` and `sideloadDebug` variants) validating engines, Room v1 to v2 migration, layout metrics, repositories, viewmodels, and platform gateways (measured).
+- **Comprehensive Automated Test Coverage.** Full unit test coverage across 14 module suites with 276 unique unit tests (297 test executions across `fullDebug` and `sideloadDebug` variants) validating engines, WCAG contrast, Room v1 to v2 migration, depth tilt/icon crispness, layout metrics, repositories, viewmodels, and platform gateways (measured).
 - **Cross-Page Drag & Drop with Edge Dwell Paging.** Holding a dragged icon within 48dp of the screen edge for 400ms automatically flips to the adjacent page with haptic feedback. Dwelling at the right edge of the last page for 550ms dynamically creates and flips to a brand-new page.
 - **Smart Glance Header Deletion & Restoration.** The primary Page 1 Smart Glance Header includes a circular red minus button during Edit Mode to delete it cleanly. The header can be restored at any time as a first-party widget from the widget gallery.
 - **Workspace Undo & Redo History.** Edit Mode features dedicated Undo and Redo toolbar buttons. Every drag-drop move, tidy reflow, widget resize, and page mutation can be stepped backward or forward with atomic workspace snapshots.
@@ -321,7 +369,7 @@ All figures below were measured on an Android 17 (`ps16k`, `16,384` byte page si
 
 | Metric | Target Budget | Measured Value | Status |
 | :--- | :--- | :--- | :--- |
-| Minified Release APK Size | `<= 15.0 MB` | `2.85 MB` (`2,992,020` bytes `sideload`, `2,992,184` bytes `full`) | Pass |
+| Minified Release APK Size | `<= 15.0 MB` | `2.93 MB` (`3,071,676` bytes `sideload`, `3,071,836` bytes `full`) | Pass |
 | Cold Start (`am start -W`, median of 5) | `< 700 ms` | `672 ms` | Pass |
 | Warm Resume (`KEYCODE_HOME`, median of 5) | `< 150 ms` | `98.5 ms` | Pass |
 | Idle Resident Memory (`dumpsys meminfo` Total PSS) | `< 110 MB` | `52.13 MB` | Pass |

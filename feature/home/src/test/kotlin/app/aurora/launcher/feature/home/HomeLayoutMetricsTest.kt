@@ -1,5 +1,15 @@
 package app.aurora.launcher.feature.home
 
+import app.aurora.launcher.core.model.AppEntry
+import app.aurora.launcher.core.model.AppWidgetId
+import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.ContainerPlacement
+import app.aurora.launcher.core.model.HomeLayoutStyle
+import app.aurora.launcher.core.model.ItemId
+import app.aurora.launcher.core.model.LeafPlacement
+import app.aurora.launcher.core.model.LibraryGroup
+import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.WorkspaceItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -155,5 +165,313 @@ class HomeLayoutMetricsTest {
         assertTrue(cells.showLabels)
         assertTrue(cells.iconSizeDp in 44f..60f)
         assertTrue(cells.iconSizeDp + 22f <= cells.cellHeightDp + 0.1f)
+    }
+
+    @Test
+    fun `wide 1280x800 tablet caps grid width to 960dp and keeps generous 62 to 68dp icons`() {
+        assertEquals(
+            HomeLayoutMetricsCalculator.TABLET_GRID_MAX_WIDTH_DP,
+            HomeLayoutMetricsCalculator.computeWorkspaceGridMaxWidthDp(1280f),
+            0.01f,
+        )
+        assertEquals(
+            800f,
+            HomeLayoutMetricsCalculator.computeWorkspaceGridMaxWidthDp(800f),
+            0.01f,
+        )
+
+        val dock = HomeLayoutMetricsCalculator.computeDockMetrics(
+            safeWidthDp = 1280f,
+            safeHeightDp = 728f,
+            preferredIconSizeDp = 60,
+            dockSlotCount = 5,
+            isTabletViewport = true,
+            isLandscapeCompactHeight = false,
+        )
+        assertEquals(DockPlacement.BOTTOM, dock.placement)
+        assertTrue("1280x800 tablet dock icon stays generous (62..68dp)", dock.iconSizeDp in 62f..68f)
+
+        val gridWidth = HomeLayoutMetricsCalculator.computeWorkspaceGridMaxWidthDp(1280f - 40f)
+        val gridHeight = 728f - 8f - dock.workspaceReserveBottomDp
+        val cells = HomeLayoutMetricsCalculator.computeGridCellMetrics(
+            gridWidthDp = gridWidth,
+            gridHeightDp = gridHeight,
+            columns = 6,
+            rows = 5,
+            preferredIconSizeDp = 60,
+            showLabelsRequested = true,
+            fontScale = 1f,
+            isTabletViewport = true,
+        )
+        assertEquals(160f, cells.cellWidthDp, 0.01f)
+        assertTrue("1280x800 tablet grid icon stays generous (62..68dp)", cells.iconSizeDp in 62f..68f)
+        assertTrue(cells.showLabels)
+        assertEquals(SmartGlanceLayoutMode.STACKED, cells.smartGlanceMode)
+        assertTrue(cells.iconSizeDp + 22f <= cells.cellHeightDp + 0.1f)
+    }
+
+    @Test
+    fun `smart glance date skeleton uses compact format on narrow phones and full format on wide viewports`() {
+        assertEquals(
+            "EEEMMMd",
+            HomeLayoutMetricsCalculator.resolveSmartGlanceDateSkeleton(availableWidthDp = 360f, isCompactRow = false),
+        )
+        assertEquals(
+            "EEEMMMd",
+            HomeLayoutMetricsCalculator.resolveSmartGlanceDateSkeleton(availableWidthDp = 412f, isCompactRow = false),
+        )
+        assertEquals(
+            "EEEMMMd",
+            HomeLayoutMetricsCalculator.resolveSmartGlanceDateSkeleton(availableWidthDp = 540f, isCompactRow = true),
+        )
+        assertEquals(
+            "EEEEdMMMM",
+            HomeLayoutMetricsCalculator.resolveSmartGlanceDateSkeleton(availableWidthDp = 440f, isCompactRow = false),
+        )
+        assertEquals(
+            "EEEEdMMMM",
+            HomeLayoutMetricsCalculator.resolveSmartGlanceDateSkeleton(availableWidthDp = 860f, isCompactRow = false),
+        )
+    }
+
+    @Test
+    fun `resolveEffectivePageLayoutStyle restricts new layouts to page 1 outside edit mode and compact landscape`() {
+        assertEquals(
+            HomeLayoutStyle.THUMB_REACH,
+            HomeLayoutMetricsCalculator.resolveEffectivePageLayoutStyle(
+                requestedStyle = HomeLayoutStyle.THUMB_REACH,
+                pageIndex = 0,
+                isEditMode = false,
+                isLandscapeCompactHeight = false,
+            ),
+        )
+        assertEquals(
+            HomeLayoutStyle.FOCUS_LIST,
+            HomeLayoutMetricsCalculator.resolveEffectivePageLayoutStyle(
+                requestedStyle = HomeLayoutStyle.FOCUS_LIST,
+                pageIndex = 0,
+                isEditMode = false,
+                isLandscapeCompactHeight = false,
+            ),
+        )
+        assertEquals(
+            HomeLayoutStyle.CLASSIC_GRID,
+            HomeLayoutMetricsCalculator.resolveEffectivePageLayoutStyle(
+                requestedStyle = HomeLayoutStyle.THUMB_REACH,
+                pageIndex = 1,
+                isEditMode = false,
+                isLandscapeCompactHeight = false,
+            ),
+        )
+        assertEquals(
+            HomeLayoutStyle.CLASSIC_GRID,
+            HomeLayoutMetricsCalculator.resolveEffectivePageLayoutStyle(
+                requestedStyle = HomeLayoutStyle.FOCUS_LIST,
+                pageIndex = 0,
+                isEditMode = true,
+                isLandscapeCompactHeight = false,
+            ),
+        )
+        assertEquals(
+            HomeLayoutStyle.CLASSIC_GRID,
+            HomeLayoutMetricsCalculator.resolveEffectivePageLayoutStyle(
+                requestedStyle = HomeLayoutStyle.THUMB_REACH,
+                pageIndex = 0,
+                isEditMode = false,
+                isLandscapeCompactHeight = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `shouldShowBottomSearchPill obeys classic setting and defaults on for thumb reach and focus list`() {
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldShowBottomSearchPill(
+                layoutStyle = HomeLayoutStyle.CLASSIC_GRID,
+                showBottomSearchPillSetting = false,
+                isEditMode = false,
+                isLandscapeCompactHeight = false,
+            ),
+        )
+        assertTrue(
+            HomeLayoutMetricsCalculator.shouldShowBottomSearchPill(
+                layoutStyle = HomeLayoutStyle.CLASSIC_GRID,
+                showBottomSearchPillSetting = true,
+                isEditMode = false,
+                isLandscapeCompactHeight = false,
+            ),
+        )
+        assertTrue(
+            HomeLayoutMetricsCalculator.shouldShowBottomSearchPill(
+                layoutStyle = HomeLayoutStyle.THUMB_REACH,
+                showBottomSearchPillSetting = false,
+                isEditMode = false,
+                isLandscapeCompactHeight = false,
+            ),
+        )
+        assertTrue(
+            HomeLayoutMetricsCalculator.shouldShowBottomSearchPill(
+                layoutStyle = HomeLayoutStyle.FOCUS_LIST,
+                showBottomSearchPillSetting = false,
+                isEditMode = false,
+                isLandscapeCompactHeight = false,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldShowBottomSearchPill(
+                layoutStyle = HomeLayoutStyle.THUMB_REACH,
+                showBottomSearchPillSetting = true,
+                isEditMode = true,
+                isLandscapeCompactHeight = false,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldShowBottomSearchPill(
+                layoutStyle = HomeLayoutStyle.FOCUS_LIST,
+                showBottomSearchPillSetting = true,
+                isEditMode = false,
+                isLandscapeCompactHeight = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `computeWorkspaceBottomReserveDp accounts for bottom search pill with and without dock`() {
+        val dock = HomeLayoutMetricsCalculator.computeDockMetrics(
+            safeWidthDp = 360f,
+            safeHeightDp = 748f,
+            preferredIconSizeDp = 60,
+            dockSlotCount = 4,
+            isTabletViewport = false,
+            isLandscapeCompactHeight = false,
+        )
+        val withoutPill = HomeLayoutMetricsCalculator.computeWorkspaceBottomReserveDp(
+            dockMetrics = dock,
+            showDock = true,
+            showDockLabels = false,
+            showBottomSearchPill = false,
+            hasPageIndicator = true,
+            isLandscapeCompactHeight = false,
+        )
+        val withPill = HomeLayoutMetricsCalculator.computeWorkspaceBottomReserveDp(
+            dockMetrics = dock,
+            showDock = true,
+            showDockLabels = false,
+            showBottomSearchPill = true,
+            hasPageIndicator = true,
+            isLandscapeCompactHeight = false,
+        )
+        assertEquals(
+            withoutPill + HomeLayoutMetricsCalculator.BOTTOM_SEARCH_PILL_RESERVE_DP,
+            withPill,
+            0.01f,
+        )
+
+        val focusListNoDockReserve = HomeLayoutMetricsCalculator.computeWorkspaceBottomReserveDp(
+            dockMetrics = dock,
+            showDock = false,
+            showDockLabels = false,
+            showBottomSearchPill = true,
+            hasPageIndicator = true,
+            isLandscapeCompactHeight = false,
+        )
+        assertTrue(
+            "Focus list without dock must still clear search pill and page dots",
+            focusListNoDockReserve >= 100f,
+        )
+    }
+
+    @Test
+    fun `computeThumbReachMetrics reserves editorial top header and anchors sparse icons to thumb zone`() {
+        val sparse = HomeLayoutMetricsCalculator.computeThumbReachMetrics(
+            workspaceWidthDp = 360f - 40f,
+            workspaceHeightDp = 560f,
+            columns = 4,
+            rows = 6,
+            minOccupiedRow = 1,
+            maxOccupiedRowExclusive = 3,
+            preferredIconSizeDp = 60,
+            showLabelsRequested = true,
+            fontScale = 1f,
+            isTabletViewport = false,
+        )
+        val headerRatio = sparse.headerHeightDp / 560f
+        assertTrue("Header ratio should sit in 24..28% breathing range", headerRatio in 0.24f..0.28f)
+        assertTrue("Sparse rows should push downward with top breathing space", sparse.topBreathingOffsetDp > 150f)
+        assertTrue(sparse.cellMetrics.showLabels)
+        assertTrue(sparse.cellMetrics.iconSizeDp >= 52f)
+        assertTrue(
+            "Occupied rows plus breathing space must stay inside lower zone",
+            sparse.topBreathingOffsetDp + sparse.cellMetrics.cellHeightDp * 2f <= sparse.lowerZoneHeightDp + 0.1f,
+        )
+
+        val packed = HomeLayoutMetricsCalculator.computeThumbReachMetrics(
+            workspaceWidthDp = 360f - 40f,
+            workspaceHeightDp = 560f,
+            columns = 4,
+            rows = 6,
+            minOccupiedRow = 0,
+            maxOccupiedRowExclusive = 6,
+            preferredIconSizeDp = 60,
+            showLabelsRequested = true,
+            fontScale = 1f,
+            isTabletViewport = false,
+        )
+        assertEquals(0f, packed.topBreathingOffsetDp, 0.01f)
+        assertEquals(6, packed.gridRowsUsed)
+        assertTrue(packed.cellMetrics.cellHeightDp * 6f <= packed.lowerZoneHeightDp + 0.1f)
+    }
+
+    @Test
+    fun `collectFocusListItems orders dock first then page 1 reading order while filtering widgets and hidden apps`() {
+        val pageId = PageId(1L)
+        val dockKey0 = ComponentKey("app.dock.phone", "Main", 0L)
+        val dockKey1 = ComponentKey("app.dock.msg", "Main", 0L)
+        val pageKeyTop = ComponentKey("app.page.notes", "Main", 0L)
+        val pageKeyBottom = ComponentKey("app.page.music", "Main", 0L)
+        val hiddenKey = ComponentKey("app.hidden.vault", "Main", 0L)
+
+        val dockItem1 = WorkspaceItem.App(ItemId(2L), LeafPlacement.Dock(1), dockKey1)
+        val dockItem0 = WorkspaceItem.App(ItemId(1L), LeafPlacement.Dock(0), dockKey0)
+        val pageBottom = WorkspaceItem.App(ItemId(3L), LeafPlacement.Desktop(pageId, 0, 2), pageKeyBottom)
+        val pageTop = WorkspaceItem.App(ItemId(4L), LeafPlacement.Desktop(pageId, 2, 1), pageKeyTop)
+        val pageDuplicateDock = WorkspaceItem.App(ItemId(5L), LeafPlacement.Desktop(pageId, 0, 1), dockKey0)
+        val pageHidden = WorkspaceItem.App(ItemId(6L), LeafPlacement.Desktop(pageId, 1, 1), hiddenKey)
+        val pageFolder = WorkspaceItem.Folder(
+            id = ItemId(7L),
+            placement = ContainerPlacement.Desktop(pageId, 1, 2),
+            title = "Tools",
+            children = emptyList(),
+        )
+        val pageWidget = WorkspaceItem.Widget(
+            id = ItemId(8L),
+            pageId = pageId,
+            cellX = 0,
+            cellY = 3,
+            spanX = 4,
+            spanY = 2,
+            appWidgetId = AppWidgetId(77),
+            provider = ComponentKey("app.clock", "Widget", 0L),
+            label = "Clock",
+        )
+
+        val catalog = mapOf(
+            dockKey0 to AppEntry(key = dockKey0, label = "Phone", sortKey = "phone", libraryGroup = LibraryGroup.SOCIAL),
+            dockKey1 to AppEntry(key = dockKey1, label = "Messages", sortKey = "messages", libraryGroup = LibraryGroup.SOCIAL),
+            pageKeyTop to AppEntry(key = pageKeyTop, label = "Notes", sortKey = "notes", libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE),
+            pageKeyBottom to AppEntry(key = pageKeyBottom, label = "Music", sortKey = "music", libraryGroup = LibraryGroup.ENTERTAINMENT),
+            hiddenKey to AppEntry(key = hiddenKey, label = "Vault", sortKey = "vault", libraryGroup = LibraryGroup.UTILITIES, isHidden = true),
+        )
+
+        val ordered = HomeLayoutMetricsCalculator.collectFocusListItems(
+            dockItems = listOf(dockItem1, dockItem0),
+            page1Items = listOf(pageBottom, pageTop, pageDuplicateDock, pageHidden, pageFolder, pageWidget),
+            catalogByKey = catalog,
+        )
+
+        assertEquals(
+            listOf(dockItem0.id, dockItem1.id, pageTop.id, pageBottom.id, pageFolder.id),
+            ordered.map { it.id },
+        )
     }
 }

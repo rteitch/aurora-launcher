@@ -471,4 +471,37 @@
     <string name="settings_locked_apps_title">Locked Apps</string>
     <string name="settings_locked_apps_empty">No locked apps. Long-press any app on Home or App Library to require unlock.</string>
     <string name="settings_unlock_action">Unlock</string>
+
+    <!-- v2.2 Depth Effect & Layering -->
+    <string name="settings_depth_effect_title">Depth Effect &amp; Layering</string>
+    <string name="settings_depth_effect_subtitle">Layer atmospheric wallpaper ridges and spatial depth across Home and overlays</string>
+    <string name="settings_depth_tilt_title">Motion Tilt Depth</string>
+    <string name="settings_depth_tilt_subtitle">Subtly shift wallpaper layers as you tilt your device</string>
+
+    <!-- v2.3 Luminous Wallpapers, Adaptive Accent, Home Layouts, Liquid Glass Icons & Folder Covers -->
+    <string name="wallpaper_style_solar_flare">Solar Flare</string>
+    <string name="wallpaper_style_midnight_aurora">Midnight Aurora</string>
+    <string name="wallpaper_style_pastel_silk">Pastel Silk</string>
+    <string name="settings_adaptive_accent_title">Wallpaper-Adaptive Accent</string>
+    <string name="settings_adaptive_accent_subtitle">Match accent colors and glass tint harmoniously to your active wallpaper</string>
+    <string name="settings_home_layout_title">Home Layout Style</string>
+    <string name="settings_home_layout_classic">Classic Grid</string>
+    <string name="settings_home_layout_thumb_reach">Thumb-Reach</string>
+    <string name="settings_home_layout_focus_list">Focus List</string>
+    <string name="settings_home_layout_classic_desc">Balanced full-screen app grid with spatial pages and widgets</string>
+    <string name="settings_home_layout_thumb_reach_desc">Editorial depth clock above with icons and search anchored in easy thumb reach</string>
+    <string name="settings_home_layout_focus_list_desc">Calm vertical list of pinned apps with a spacious clock and quick search</string>
+    <string name="settings_bottom_search_pill_title">Bottom Search Pill</string>
+    <string name="settings_bottom_search_pill_subtitle">Show a quick Spotlight and voice search pill right above the bottom dock</string>
+    <string name="home_bottom_search_placeholder">Search apps or shortcuts...</string>
+    <string name="home_focus_list_all_apps">All Apps</string>
+    <string name="home_focus_list_empty_hint">Pin apps to Page 1 or open All Apps to launch anything quickly.</string>
+    <string name="settings_icon_style_title">Icon Visual Style</string>
+    <string name="settings_icon_style_original">Original</string>
+    <string name="settings_icon_style_monochrome">Monochrome</string>
+    <string name="settings_icon_style_liquid_glass">Liquid Glass</string>
+    <string name="settings_folder_style_title">Folder Preview Style</string>
+    <string name="settings_folder_style_grid_3x3">3x3 Grid</string>
+    <string name="settings_folder_style_large_2x2">2x2 Bento</string>
+    <string name="settings_folder_style_cover">Minimal Cover</string>
 </resources>

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.graphics.drawable.Drawable
+import android.util.DisplayMetrics
 import androidx.core.content.res.ResourcesCompat
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.safeSystemCall
@@ -129,7 +130,13 @@ open class IconPackGateway(
             val resId = packRes.getIdentifier(drawableName, "drawable", packPackage)
                 .takeIf { it != 0 }
                 ?: packRes.getIdentifier(drawableName, "mipmap", packPackage)
-            if (resId == 0) null else ResourcesCompat.getDrawable(packRes, resId, null)
+            if (resId == 0) {
+                null
+            } else {
+                val requestDpi = maxOf(ctx.resources.displayMetrics.densityDpi, DisplayMetrics.DENSITY_XXHIGH)
+                ResourcesCompat.getDrawableForDensity(packRes, resId, requestDpi, null)
+                    ?: ResourcesCompat.getDrawable(packRes, resId, null)
+            }
         }.getOrNull()
     }
 

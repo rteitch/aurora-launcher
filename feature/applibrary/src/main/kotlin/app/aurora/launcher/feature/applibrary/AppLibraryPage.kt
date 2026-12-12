@@ -16,6 +16,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -44,6 +46,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -51,6 +54,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -61,6 +65,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,9 +88,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -93,6 +101,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -107,7 +118,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -134,6 +147,7 @@ import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppLibraryClassifier
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.IconOverrideSpec
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
@@ -147,6 +161,7 @@ import app.aurora.launcher.core.platform.LauncherAppsGateway
 import app.aurora.launcher.core.platform.rememberAppIcon
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -157,6 +172,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import kotlin.math.abs
 
 enum class AppLibrarySortOrder {
     ALPHABETICAL,
@@ -309,12 +325,13 @@ class AppLibraryViewModel @Inject constructor(
         }
 
         val workApp = allApps.firstOrNull { it.profileBadge == ProfileBadge.WORK }
+        val anyWorkAppPaused = allApps.any { it.profileBadge == ProfileBadge.WORK && it.isQuietModePaused }
         val hasWork = profileEnv.hasWorkProfile || workApp != null
         val workSerial = profileEnv.workProfileUserSerial ?: workApp?.key?.userSerial
         val isWorkPaused = if (profileEnv.hasWorkProfile) {
-            profileEnv.isWorkProfilePaused || (workApp?.isQuietModePaused == true)
+            profileEnv.isWorkProfilePaused || anyWorkAppPaused
         } else {
-            workApp?.isQuietModePaused == true
+            anyWorkAppPaused
         }
 
         val effectivePrivateLocked = isPrivateLockedFlag || profileEnv.isPrivateSpaceLocked
@@ -541,6 +558,10 @@ fun AppLibraryPage(
         viewModel.setTabletViewport(isTabletViewport)
     }
 
+    // Synchronous UI-owned filter state prevents async ViewModel combine emissions from overwriting IME composition or jumping the cursor backwards.
+    var localFilterQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
     var showAlphabetical by rememberSaveable { mutableStateOf(false) }
     var expandedClusterKey by remember { mutableStateOf<ClusterKey?>(null) }
     var actionTargetApp by remember { mutableStateOf<AppEntry?>(null) }
@@ -558,6 +579,67 @@ fun AppLibraryPage(
     val iconResetMsg = stringResource(R.string.icon_override_reset_notice)
     val renameUpdatedMsg = stringResource(R.string.rename_app_updated_notice)
     val renameResetMsg = stringResource(R.string.rename_app_reset_notice)
+
+    val clearFilter: () -> Unit = {
+        localFilterQuery = TextFieldValue("")
+        viewModel.updateFilter("")
+    }
+    val onFilterFieldValueChange: (TextFieldValue) -> Unit = { next ->
+        val textChanged = next.text != localFilterQuery.text
+        localFilterQuery = next
+        if (textChanged) {
+            viewModel.updateFilter(next.text)
+        }
+    }
+    val dismissImeOnSearch: () -> Unit = {
+        keyboardController?.hide()
+        focusManager.clearFocus()
+    }
+    val dismissModalCleanly: (() -> Unit)? = onDismissModal?.let { dismiss ->
+        {
+            clearFilter()
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
+            dismiss()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.updateFilter(localFilterQuery.text)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            keyboardController?.hide()
+        }
+    }
+
+    val consumeHorizontalSearchScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = Offset(x = available.x, y = 0f)
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity = Velocity(x = available.x, y = 0f)
+        }
+    }
+
+    val dismissImeOnUserScroll = remember(keyboardController, focusManager) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f) {
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -587,12 +669,8 @@ fun AppLibraryPage(
     }
 
     // Outer modal BackHandler registered first so inner dialogs/search/clusters intercept Back with priority.
-    if (onDismissModal != null) {
-        BackHandler {
-            keyboardController?.hide()
-            focusManager.clearFocus(force = true)
-            onDismissModal()
-        }
+    if (dismissModalCleanly != null) {
+        BackHandler(onBack = dismissModalCleanly)
     }
 
     when {
@@ -603,8 +681,8 @@ fun AppLibraryPage(
         actionTargetApp != null -> BackHandler { actionTargetApp = null }
         categoryPickerTarget != null -> BackHandler { categoryPickerTarget = null }
         expandedClusterKey != null -> BackHandler { expandedClusterKey = null }
-        state.filterQuery.isNotEmpty() -> BackHandler {
-            viewModel.updateFilter("")
+        localFilterQuery.text.isNotEmpty() -> BackHandler {
+            clearFilter()
             keyboardController?.hide()
             focusManager.clearFocus(force = true)
         }
@@ -629,6 +707,17 @@ fun AppLibraryPage(
         }
     }
 
+    LaunchedEffect(state.isPrivateSpaceLocked) {
+        if (state.isPrivateSpaceLocked) {
+            if (actionTargetApp?.profileBadge == ProfileBadge.PRIVATE) actionTargetApp = null
+            if (renameTargetApp?.profileBadge == ProfileBadge.PRIVATE) renameTargetApp = null
+            if (iconOverrideTargetApp?.profileBadge == ProfileBadge.PRIVATE) iconOverrideTargetApp = null
+            if (pageSelectTargetApp?.profileBadge == ProfileBadge.PRIVATE) pageSelectTargetApp = null
+            if (categoryPickerTarget?.profileBadge == ProfileBadge.PRIVATE) categoryPickerTarget = null
+            if (uninstallConfirmTarget?.profileBadge == ProfileBadge.PRIVATE) uninstallConfirmTarget = null
+        }
+    }
+
     val profileFilter: (AppEntry) -> Boolean = { app ->
         if (state.hasWorkProfile) {
             if (selectedProfileTab == 1) {
@@ -642,226 +731,183 @@ fun AppLibraryPage(
     }
 
     // Solid high-contrast surfaces per DESIGN.md and antislop R-10 (glass reserved for Dock and active modal overlays).
-    Column(
+    Box(
+        contentAlignment = Alignment.TopCenter,
         modifier = modifier
             .fillMaxSize()
             .background(palette.background)
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+            .imePadding()
             .focusRequester(pageFocusRequester)
             .focusable()
             .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp && ev.key == Key.Escape) {
-                    when {
-                        uninstallConfirmTarget != null -> {
-                            uninstallConfirmTarget = null
-                            true
+                if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                    val hasEscapeTarget = uninstallConfirmTarget != null ||
+                        renameTargetApp != null ||
+                        iconOverrideTargetApp != null ||
+                        pageSelectTargetApp != null ||
+                        actionTargetApp != null ||
+                        categoryPickerTarget != null ||
+                        expandedClusterKey != null ||
+                        localFilterQuery.text.isNotEmpty() ||
+                        showAlphabetical ||
+                        dismissModalCleanly != null
+                    if (!hasEscapeTarget) return@onPreviewKeyEvent false
+                    if (ev.type == KeyEventType.KeyUp) {
+                        when {
+                            uninstallConfirmTarget != null -> uninstallConfirmTarget = null
+                            renameTargetApp != null -> renameTargetApp = null
+                            iconOverrideTargetApp != null -> iconOverrideTargetApp = null
+                            pageSelectTargetApp != null -> pageSelectTargetApp = null
+                            actionTargetApp != null -> actionTargetApp = null
+                            categoryPickerTarget != null -> categoryPickerTarget = null
+                            expandedClusterKey != null -> expandedClusterKey = null
+                            localFilterQuery.text.isNotEmpty() -> {
+                                clearFilter()
+                                keyboardController?.hide()
+                                focusManager.clearFocus(force = true)
+                            }
+                            showAlphabetical -> {
+                                showAlphabetical = false
+                                keyboardController?.hide()
+                                focusManager.clearFocus(force = true)
+                            }
+                            dismissModalCleanly != null -> dismissModalCleanly()
                         }
-                        renameTargetApp != null -> {
-                            renameTargetApp = null
-                            true
-                        }
-                        iconOverrideTargetApp != null -> {
-                            iconOverrideTargetApp = null
-                            true
-                        }
-                        pageSelectTargetApp != null -> {
-                            pageSelectTargetApp = null
-                            true
-                        }
-                        actionTargetApp != null -> {
-                            actionTargetApp = null
-                            true
-                        }
-                        categoryPickerTarget != null -> {
-                            categoryPickerTarget = null
-                            true
-                        }
-                        expandedClusterKey != null -> {
-                            expandedClusterKey = null
-                            true
-                        }
-                        state.filterQuery.isNotEmpty() -> {
-                            viewModel.updateFilter("")
-                            keyboardController?.hide()
-                            focusManager.clearFocus(force = true)
-                            true
-                        }
-                        showAlphabetical -> {
-                            showAlphabetical = false
-                            keyboardController?.hide()
-                            focusManager.clearFocus(force = true)
-                            true
-                        }
-                        onDismissModal != null -> {
-                            keyboardController?.hide()
-                            focusManager.clearFocus(force = true)
-                            onDismissModal()
-                            true
-                        }
-                        else -> false
                     }
+                    true
                 } else {
                     false
                 }
-            }
-            .padding(
-                horizontal = AuroraSpacing.md,
-                vertical = if (metrics.isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm,
-            ),
-        verticalArrangement = Arrangement.spacedBy(
-            if (metrics.isLandscapeCompactHeight) AuroraSpacing.sm else AuroraSpacing.md,
-        ),
+            },
     ) {
-        if (metrics.useCompactSingleRowHeader) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = stringResource(R.string.library_title),
-                    style = AuroraTypography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.onBackground,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                CompactLibrarySearchField(
-                    query = state.filterQuery,
-                    onQueryChange = viewModel::updateFilter,
-                    onClear = {
-                        viewModel.updateFilter("")
-                        keyboardController?.hide()
-                        focusManager.clearFocus(force = true)
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-
+        Column(
+            modifier = Modifier
+                .widthIn(max = metrics.maxContentWidthDp.dp)
+                .fillMaxSize()
+                .padding(
+                    horizontal = AuroraSpacing.md,
+                    vertical = if (metrics.isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm,
+                ),
+            verticalArrangement = Arrangement.spacedBy(
+                if (metrics.isLandscapeCompactHeight) AuroraSpacing.sm else AuroraSpacing.md,
+            ),
+        ) {
+            if (metrics.useCompactSingleRowHeader) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(AuroraRadii.input))
-                        .background(palette.surfaceVariant)
-                        .padding(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    LibraryModeTab(
-                        label = stringResource(R.string.library_view_categories),
-                        selected = !showAlphabetical,
-                        compact = true,
-                        onClick = { showAlphabetical = false },
-                    )
-                    LibraryModeTab(
-                        label = stringResource(R.string.library_view_alphabetical),
-                        selected = showAlphabetical,
-                        compact = true,
-                        onClick = { showAlphabetical = true },
-                    )
-                }
-
-                if (onDismissModal != null) {
-                    IconButton(
-                        onClick = {
-                            keyboardController?.hide()
-                            focusManager.clearFocus(force = true)
-                            onDismissModal()
-                        },
-                        modifier = Modifier
-                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                            .auroraFocusRing(CircleShape),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = stringResource(R.string.applibrary_close_cd),
-                            tint = palette.onBackground,
-                        )
-                    }
-                }
-            }
-        } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = stringResource(R.string.library_title),
-                    style = AuroraTypography.headlineMedium,
-                    color = palette.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(AuroraRadii.input))
-                        .background(palette.surfaceVariant)
-                        .padding(2.dp),
-                ) {
-                    LibraryModeTab(
-                        label = stringResource(R.string.library_view_categories),
-                        selected = !showAlphabetical,
-                        onClick = { showAlphabetical = false },
-                    )
-                    LibraryModeTab(
-                        label = stringResource(R.string.library_view_alphabetical),
-                        selected = showAlphabetical,
-                        onClick = { showAlphabetical = true },
-                    )
-                }
-
-                if (onDismissModal != null) {
-                    IconButton(
-                        onClick = {
-                            keyboardController?.hide()
-                            focusManager.clearFocus(force = true)
-                            onDismissModal()
-                        },
-                        modifier = Modifier
-                            .defaultMinSize(
-                                minWidth = AuroraSpacing.minTouchTarget,
-                                minHeight = AuroraSpacing.minTouchTarget,
-                            )
-                            .auroraFocusRing(CircleShape),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = stringResource(R.string.applibrary_close_cd),
-                            tint = palette.onBackground,
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = state.filterQuery,
-                onValueChange = viewModel::updateFilter,
-                singleLine = true,
-                placeholder = {
                     Text(
-                        text = stringResource(R.string.library_search_placeholder),
+                        text = stringResource(R.string.library_title),
+                        style = AuroraTypography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.onBackground,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = null,
-                        tint = palette.accent,
+
+                    CompactLibrarySearchField(
+                        query = localFilterQuery,
+                        onQueryChange = onFilterFieldValueChange,
+                        onSearch = dismissImeOnSearch,
+                        onClear = {
+                            clearFilter()
+                            keyboardController?.hide()
+                            focusManager.clearFocus(force = true)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .nestedScroll(consumeHorizontalSearchScroll),
                     )
-                },
-                trailingIcon = {
-                    if (state.filterQuery.isNotEmpty()) {
-                        IconButton(
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(AuroraRadii.input))
+                            .background(palette.surfaceVariant)
+                            .padding(2.dp),
+                    ) {
+                        LibraryModeTab(
+                            label = stringResource(R.string.library_view_categories),
+                            selected = !showAlphabetical,
+                            compact = true,
                             onClick = {
-                                viewModel.updateFilter("")
-                                keyboardController?.hide()
-                                focusManager.clearFocus(force = true)
+                                showAlphabetical = false
+                                dismissImeOnSearch()
                             },
+                        )
+                        LibraryModeTab(
+                            label = stringResource(R.string.library_view_alphabetical),
+                            selected = showAlphabetical,
+                            compact = true,
+                            onClick = {
+                                showAlphabetical = true
+                                dismissImeOnSearch()
+                            },
+                        )
+                    }
+
+                    if (dismissModalCleanly != null) {
+                        IconButton(
+                            onClick = dismissModalCleanly,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                .auroraFocusRing(CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.applibrary_close_cd),
+                                tint = palette.onBackground,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(R.string.library_title),
+                        style = AuroraTypography.headlineMedium,
+                        color = palette.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(AuroraRadii.input))
+                            .background(palette.surfaceVariant)
+                            .padding(2.dp),
+                    ) {
+                        LibraryModeTab(
+                            label = stringResource(R.string.library_view_categories),
+                            selected = !showAlphabetical,
+                            onClick = {
+                                showAlphabetical = false
+                                dismissImeOnSearch()
+                            },
+                        )
+                        LibraryModeTab(
+                            label = stringResource(R.string.library_view_alphabetical),
+                            selected = showAlphabetical,
+                            onClick = {
+                                showAlphabetical = true
+                                dismissImeOnSearch()
+                            },
+                        )
+                    }
+
+                    if (dismissModalCleanly != null) {
+                        IconButton(
+                            onClick = dismissModalCleanly,
                             modifier = Modifier
                                 .defaultMinSize(
                                     minWidth = AuroraSpacing.minTouchTarget,
@@ -870,16 +916,63 @@ fun AppLibraryPage(
                                 .auroraFocusRing(CircleShape),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Clear,
-                                contentDescription = stringResource(R.string.action_clear),
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.applibrary_close_cd),
+                                tint = palette.onBackground,
                             )
                         }
                     }
-                },
-                shape = RoundedCornerShape(AuroraRadii.input),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+                }
+
+                OutlinedTextField(
+                    value = localFilterQuery,
+                    onValueChange = onFilterFieldValueChange,
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = stringResource(R.string.library_search_placeholder),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = palette.accent,
+                        )
+                    },
+                    trailingIcon = {
+                        if (localFilterQuery.text.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    clearFilter()
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus(force = true)
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(
+                                        minWidth = AuroraSpacing.minTouchTarget,
+                                        minHeight = AuroraSpacing.minTouchTarget,
+                                    )
+                                    .auroraFocusRing(CircleShape),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Clear,
+                                    contentDescription = stringResource(R.string.action_clear),
+                                    tint = palette.onSurface,
+                                )
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { dismissImeOnSearch() }),
+                    shape = RoundedCornerShape(AuroraRadii.input),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nestedScroll(consumeHorizontalSearchScroll),
+                )
+            }
 
         if (state.hasWorkProfile) {
             Row(
@@ -898,13 +991,19 @@ fun AppLibraryPage(
                         label = stringResource(R.string.library_tab_personal),
                         selected = selectedProfileTab == 0,
                         compact = metrics.useCompactSingleRowHeader,
-                        onClick = { selectedProfileTab = 0 },
+                        onClick = {
+                            selectedProfileTab = 0
+                            dismissImeOnSearch()
+                        },
                     )
                     LibraryModeTab(
                         label = stringResource(R.string.library_tab_work),
                         selected = selectedProfileTab == 1,
                         compact = metrics.useCompactSingleRowHeader,
-                        onClick = { selectedProfileTab = 1 },
+                        onClick = {
+                            selectedProfileTab = 1
+                            dismissImeOnSearch()
+                        },
                     )
                 }
 
@@ -939,11 +1038,21 @@ fun AppLibraryPage(
         val displayedApps = remember(state.visibleApps, state.hasWorkProfile, selectedProfileTab) {
             state.visibleApps.filter(profileFilter)
         }
+        val showWorkPausedBanner = shouldShowWorkProfilePausedBanner(
+            selectedProfileTab = selectedProfileTab,
+            isWorkProfilePaused = state.isWorkProfilePaused,
+        )
         val showUnlockedPrivateSpace = selectedProfileTab == 0 &&
             !state.isPrivateSpaceLocked &&
             state.hasPrivateSpace &&
-            (state.privateSpaceApps.isNotEmpty() || state.filterQuery.isBlank())
+            (state.privateSpaceApps.isNotEmpty() || localFilterQuery.text.isBlank())
         val showLockedPrivateSpace = selectedProfileTab == 0 && state.isPrivateSpaceLocked
+
+        if (showWorkPausedBanner && !state.isLoading) {
+            WorkProfilePausedBanner(
+                onTurnOnWorkApps = { viewModel.setWorkProfileQuietMode(false) },
+            )
+        }
 
         if (state.isLoading) {
             Box(
@@ -966,37 +1075,7 @@ fun AppLibraryPage(
                 }
             }
         } else if (displayedApps.isEmpty() && !showUnlockedPrivateSpace) {
-            if (selectedProfileTab == 1 && state.isWorkProfilePaused) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(AuroraRadii.card))
-                        .background(palette.surface)
-                        .border(1.dp, palette.outline.copy(alpha = 0.25f), RoundedCornerShape(AuroraRadii.card))
-                        .padding(AuroraSpacing.lg),
-                ) {
-                    Text(
-                        text = stringResource(R.string.library_work_paused_title),
-                        style = AuroraTypography.titleMedium,
-                        color = palette.onSurface,
-                    )
-                    Button(
-                        onClick = { viewModel.setWorkProfileQuietMode(false) },
-                        shape = RoundedCornerShape(AuroraRadii.input),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.library_work_turn_on),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            } else {
+            if (!showWorkPausedBanner || localFilterQuery.text.isNotBlank()) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
                     modifier = Modifier.fillMaxWidth(),
@@ -1032,7 +1111,7 @@ fun AppLibraryPage(
                     }
                 }
             }
-        } else if (!showAlphabetical && state.filterQuery.isBlank()) {
+        } else if (!showAlphabetical && localFilterQuery.text.isBlank()) {
             val cards = buildList<Triple<ClusterKey, String, List<AppEntry>>> {
                 val recentFiltered = state.recentlyAdded.filter(profileFilter)
                 if (recentFiltered.isNotEmpty()) {
@@ -1056,12 +1135,22 @@ fun AppLibraryPage(
             }
 
             val clusterSpacing = if (metrics.isLandscapeCompactHeight) AuroraSpacing.sm else AuroraSpacing.md
+            val gridState = rememberLazyGridState()
+            LaunchedEffect(gridState.isScrollInProgress) {
+                if (gridState.isScrollInProgress) {
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                }
+            }
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(metrics.clusterColumns),
                 contentPadding = PaddingValues(bottom = AuroraSpacing.xl),
                 verticalArrangement = Arrangement.spacedBy(clusterSpacing),
                 horizontalArrangement = Arrangement.spacedBy(clusterSpacing),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(dismissImeOnUserScroll),
             ) {
                 items(cards, key = { it.first.toString() }) { (clusterKey, title, apps) ->
                     Box(
@@ -1123,11 +1212,11 @@ fun AppLibraryPage(
             val effectiveSortedApps = remember(state.sortedApps, state.hasWorkProfile, selectedProfileTab) {
                 state.sortedApps.filter(profileFilter)
             }
-            val showSortChips = showAlphabetical && state.filterQuery.isBlank()
-            val useAlphaSections = state.filterQuery.isNotBlank() || state.sortOrder == AppLibrarySortOrder.ALPHABETICAL
+            val showSortChips = showAlphabetical && localFilterQuery.text.isBlank()
+            val useAlphaSections = localFilterQuery.text.isNotBlank() || state.sortOrder == AppLibrarySortOrder.ALPHABETICAL
             val showScrubber = showSortChips &&
                 state.sortOrder == AppLibrarySortOrder.ALPHABETICAL &&
-                effectiveAlphaSections.isNotEmpty()
+                effectiveAlphaSections.size > 1
             val sectionIndexMap = remember(effectiveAlphaSections) {
                 buildMap {
                     var idx = 0
@@ -1139,10 +1228,14 @@ fun AppLibraryPage(
             }
             val listState = rememberLazyListState()
             var activeScrubLetter by remember { mutableStateOf<String?>(null) }
+            var scrubScrollJob by remember { mutableStateOf<Job?>(null) }
 
-            LaunchedEffect(state.sortOrder, selectedProfileTab) {
+            LaunchedEffect(state.sortOrder, selectedProfileTab, state.filterQuery, localFilterQuery.text) {
                 activeScrubLetter = null
-                listState.scrollToItem(0)
+                scrubScrollJob?.cancel()
+                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                    listState.scrollToItem(0)
+                }
             }
 
             Box(
@@ -1191,11 +1284,13 @@ fun AppLibraryPage(
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(
-                                end = if (showScrubber) 34.dp else 0.dp,
+                                end = if (showScrubber) 44.dp else 0.dp,
                                 bottom = AuroraSpacing.xl,
                             ),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .nestedScroll(dismissImeOnUserScroll),
                         ) {
                             if (useAlphaSections) {
                                 for ((section, apps) in effectiveAlphaSections) {
@@ -1274,11 +1369,14 @@ fun AppLibraryPage(
                                 sectionIndexMap = sectionIndexMap,
                                 activeLetter = activeScrubLetter,
                                 onSelectLetter = { letter ->
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
                                     activeScrubLetter = letter
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val targetIndex = resolveScrubberScrollIndex(letter, sectionIndexMap)
                                     if (targetIndex != null) {
-                                        scope.launch {
+                                        scrubScrollJob?.cancel()
+                                        scrubScrollJob = scope.launch {
                                             listState.scrollToItem(targetIndex)
                                         }
                                     }
@@ -1314,6 +1412,7 @@ fun AppLibraryPage(
                     }
                 }
             }
+        }
         }
     }
 
@@ -1377,7 +1476,7 @@ fun AppLibraryPage(
                 }
             },
             text = {
-                val maxExpandedHeight = (configuration.screenHeightDp * 0.54f).coerceIn(140f, 340f).dp
+                val maxExpandedHeight = (configuration.screenHeightDp * 0.54f).coerceIn(140f, 440f).dp
                 val expandedIconSize = if (metrics.isLandscapeCompactHeight) 44.dp else 54.dp
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(metrics.expandedClusterColumns),
@@ -1404,6 +1503,7 @@ fun AppLibraryPage(
                             showLabel = true,
                             iconShape = state.settings.iconShape,
                             monochromeEnabled = state.settings.monochromeIcons,
+                            iconVisualStyle = state.settings.effectiveIconVisualStyle(),
                             isSuspendedOrPaused = app.isSuspended || app.isQuietModePaused,
                             isLocked = app.isLocked,
                             badgeCount = badgeCounts[app.key.packageName] ?: 0,
@@ -1514,7 +1614,10 @@ fun AppLibraryPage(
                         actionTargetApp = null
                     }
                     if (!currentActionApp.isSystemApp) {
-                        ActionSheetRow(stringResource(R.string.quick_action_uninstall)) {
+                        ActionSheetRow(
+                            label = stringResource(R.string.quick_action_uninstall),
+                            textColor = palette.error,
+                        ) {
                             val target = currentActionApp
                             actionTargetApp = null
                             uninstallConfirmTarget = target
@@ -1658,7 +1761,10 @@ fun AppLibraryPage(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
                     visiblePages.forEachIndexed { idx, page ->
                         ActionSheetRow(
                             label = stringResource(R.string.library_select_page_item, idx + 1),
@@ -1870,6 +1976,7 @@ private fun UnlockedPrivateSpaceSection(
                         showLabel = true,
                         iconShape = settings.iconShape,
                         monochromeEnabled = settings.monochromeIcons,
+                        iconVisualStyle = settings.effectiveIconVisualStyle(),
                         isSuspendedOrPaused = app.isSuspended || app.isQuietModePaused,
                         isLocked = app.isLocked,
                         badgeCount = badgeCounts[app.key.packageName] ?: 0,
@@ -1929,13 +2036,16 @@ private fun LibraryModeTab(
 
 @Composable
 private fun CompactLibrarySearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
+    query: TextFieldValue,
+    onQueryChange: (TextFieldValue) -> Unit,
+    onSearch: () -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = AuroraTheme.palette
     val shape = RoundedCornerShape(AuroraRadii.input)
+    val searchFieldFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
@@ -1945,7 +2055,14 @@ private fun CompactLibrarySearchField(
             .background(palette.surfaceVariant)
             .border(1.dp, palette.outline.copy(alpha = 0.4f), shape)
             .auroraFocusRing(shape)
-            .padding(start = AuroraSpacing.sm, end = if (query.isNotEmpty()) 0.dp else AuroraSpacing.sm),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
+                runCatching { searchFieldFocusRequester.requestFocus() }
+                keyboardController?.show()
+            }
+            .padding(start = AuroraSpacing.sm, end = if (query.text.isNotEmpty()) 0.dp else AuroraSpacing.sm),
     ) {
         Icon(
             imageVector = Icons.Outlined.Search,
@@ -1959,7 +2076,7 @@ private fun CompactLibrarySearchField(
                 .weight(1f)
                 .padding(vertical = 8.dp),
         ) {
-            if (query.isEmpty()) {
+            if (query.text.isEmpty()) {
                 Text(
                     text = stringResource(R.string.library_search_placeholder),
                     style = AuroraTypography.bodyMedium,
@@ -1975,10 +2092,13 @@ private fun CompactLibrarySearchField(
                 textStyle = AuroraTypography.bodyMedium.copy(color = palette.onSurface),
                 cursorBrush = SolidColor(palette.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                modifier = Modifier.fillMaxWidth(),
+                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(searchFieldFocusRequester),
             )
         }
-        if (query.isNotEmpty()) {
+        if (query.text.isNotEmpty()) {
             IconButton(
                 onClick = onClear,
                 modifier = Modifier
@@ -2064,6 +2184,10 @@ private fun AlphabetFastScrubberRail(
         val latestOnSelect by rememberUpdatedState(onSelectLetter)
         val latestOnEnd by rememberUpdatedState(onScrubEnd)
 
+        DisposableEffect(Unit) {
+            onDispose { latestOnEnd() }
+        }
+
         Box(
             contentAlignment = Alignment.CenterEnd,
             modifier = Modifier
@@ -2073,11 +2197,12 @@ private fun AlphabetFastScrubberRail(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
-                        val railHeight = size.height.coerceAtLeast(1)
+                        val insetPx = 4.dp.toPx()
+                        val effectiveHeight = (size.height - insetPx * 2f).coerceAtLeast(1f)
                         var lastLetter: String? = null
                         fun dispatchY(y: Float) {
                             if (displayedLetters.isEmpty()) return
-                            val fraction = (y / railHeight).coerceIn(0f, 0.9999f)
+                            val fraction = ((y - insetPx) / effectiveHeight).coerceIn(0f, 0.9999f)
                             val idx = (fraction * displayedLetters.size).toInt()
                                 .coerceIn(0, displayedLetters.lastIndex)
                             val letter = displayedLetters[idx]
@@ -2174,8 +2299,11 @@ private fun CategoryClusterCard(
     val overflowCd = stringResource(R.string.a11y_folder_overflow_cd, title)
     val innerSpacing = innerSpacingDp.dp
     val maxIconSlotDp = if (compactTitle) 56.dp else 64.dp
-    val monochromeFilter = remember(settings.monochromeIcons) {
-        if (settings.monochromeIcons) {
+    val effectiveVisualStyle = settings.effectiveIconVisualStyle()
+    val isMonochrome = effectiveVisualStyle == IconVisualStyle.MONOCHROME
+    val isLiquidGlass = effectiveVisualStyle == IconVisualStyle.LIQUID_GLASS
+    val monochromeFilter = remember(isMonochrome) {
+        if (isMonochrome) {
             ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
         } else {
             null
@@ -2183,6 +2311,46 @@ private fun CategoryClusterCard(
     }
     val suspendedFilter = remember {
         ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.12f) })
+    }
+    val glassSlotBrush = remember(palette.isDark, palette.glassFill, palette.glassHairline, palette.accent) {
+        Brush.verticalGradient(
+            colors = listOf(
+                palette.glassHairline.copy(alpha = if (palette.isDark) 0.22f else 0.70f),
+                palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.12f),
+                palette.glassFill.copy(alpha = if (palette.isDark) 0.54f else 0.50f),
+            ),
+        )
+    }
+    val glassSlotBorderBrush = remember(palette.isDark, palette.glassHairline, palette.accent, palette.outline) {
+        Brush.verticalGradient(
+            colors = listOf(
+                palette.glassHairline.copy(alpha = if (palette.isDark) 0.74f else 0.88f),
+                palette.accent.copy(alpha = 0.30f),
+                palette.outline.copy(alpha = if (palette.isDark) 0.30f else 0.42f),
+            ),
+        )
+    }
+    val glassSheenBrush = remember(palette.isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.24f),
+                Color.Transparent,
+                Color.Transparent,
+            ),
+        )
+    }
+    val slotSurfaceModifier = if (isLiquidGlass) {
+        Modifier
+            .background(glassSlotBrush)
+            .border(1.dp, glassSlotBorderBrush, iconShape)
+    } else {
+        Modifier
+            .background(palette.surfaceVariant)
+            .border(
+                width = 0.75.dp,
+                color = if (palette.isDark) palette.glassHairline.copy(alpha = 0.22f) else palette.outline.copy(alpha = 0.22f),
+                shape = iconShape,
+            )
     }
 
     Column(
@@ -2221,7 +2389,7 @@ private fun CategoryClusterCard(
                                         .fillMaxWidth()
                                         .aspectRatio(1f)
                                         .clip(iconShape)
-                                        .background(palette.surfaceVariant)
+                                        .then(slotSurfaceModifier)
                                         .auroraFocusRing(iconShape)
                                         .semantics { contentDescription = overflowCd }
                                         .clickable(
@@ -2268,6 +2436,7 @@ private fun CategoryClusterCard(
                                                                     contentDescription = null,
                                                                     contentScale = ContentScale.Crop,
                                                                     colorFilter = filter,
+                                                                    filterQuality = FilterQuality.High,
                                                                     modifier = Modifier
                                                                         .fillMaxSize()
                                                                         .alpha(if (isPaused) 0.58f else 1f),
@@ -2341,23 +2510,38 @@ private fun CategoryClusterCard(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .clip(iconShape)
-                                                .background(palette.surfaceVariant)
+                                                .then(slotSurfaceModifier)
                                                 .auroraFocusRing(iconShape)
                                                 .semantics { contentDescription = tileCd }
                                                 .alpha(if (isPaused) 0.58f else 1f)
                                                 .combinedClickable(
                                                     onClick = { onLaunchApp(app.key) },
                                                     onLongClick = { onAppLongPress(app) },
-                                                ),
+                                                )
+                                                .padding(if (isLiquidGlass) 3.dp else 0.dp),
                                         ) {
                                             if (bmp != null) {
-                                                Image(
-                                                    bitmap = bmp,
-                                                    contentDescription = null,
-                                                    contentScale = ContentScale.Crop,
-                                                    colorFilter = iconFilter,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clip(iconShape),
+                                                ) {
+                                                    Image(
+                                                        bitmap = bmp,
+                                                        contentDescription = null,
+                                                        contentScale = ContentScale.Crop,
+                                                        colorFilter = iconFilter,
+                                                        filterQuality = FilterQuality.High,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                    if (isLiquidGlass) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxSize()
+                                                                .background(glassSheenBrush),
+                                                        )
+                                                    }
+                                                }
                                             } else {
                                                 Text(
                                                     text = displayLabel.take(1).uppercase(),
@@ -2504,6 +2688,7 @@ private fun AlphabeticalAppRow(
             showLabel = false,
             iconShape = settings.iconShape,
             monochromeEnabled = settings.monochromeIcons,
+            iconVisualStyle = settings.effectiveIconVisualStyle(),
             isSuspendedOrPaused = app.isSuspended || app.isQuietModePaused,
             isLocked = app.isLocked,
             badgeCount = badgeCount,
@@ -2530,12 +2715,68 @@ private fun AlphabeticalAppRow(
     }
 }
 
+internal fun shouldShowWorkProfilePausedBanner(
+    selectedProfileTab: Int,
+    isWorkProfilePaused: Boolean,
+): Boolean = selectedProfileTab == 1 && isWorkProfilePaused
+
+@Composable
+private fun WorkProfilePausedBanner(
+    onTurnOnWorkApps: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = AuroraTheme.palette
+    val cardShape = RoundedCornerShape(AuroraRadii.card)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(palette.surface)
+            .border(1.dp, palette.outline.copy(alpha = 0.30f), cardShape)
+            .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.WorkOutline,
+            contentDescription = null,
+            tint = palette.accent,
+        )
+        Text(
+            text = stringResource(R.string.library_work_paused_title),
+            style = AuroraTypography.titleSmall,
+            color = palette.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Button(
+            onClick = onTurnOnWorkApps,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = palette.accent,
+                contentColor = palette.onAccent,
+            ),
+            shape = RoundedCornerShape(AuroraRadii.input),
+            modifier = Modifier
+                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+        ) {
+            Text(
+                text = stringResource(R.string.library_work_turn_on),
+                style = AuroraTypography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ActionSheetRow(
     label: String,
+    textColor: Color = AuroraTheme.palette.onSurface,
     onClick: () -> Unit,
 ) {
-    val palette = AuroraTheme.palette
     val rowShape = RoundedCornerShape(AuroraRadii.input)
     Box(
         contentAlignment = Alignment.CenterStart,
@@ -2550,7 +2791,7 @@ private fun ActionSheetRow(
         Text(
             text = label,
             style = AuroraTypography.bodyLarge,
-            color = palette.onSurface,
+            color = textColor,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )

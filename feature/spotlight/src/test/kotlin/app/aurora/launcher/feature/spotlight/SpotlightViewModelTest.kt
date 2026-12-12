@@ -3,8 +3,10 @@ package app.aurora.launcher.feature.spotlight
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppShortcutItem
+import app.aurora.launcher.core.model.CalculationResult
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.IconOverrideSpec
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.platform.BiometricAuthGateway
@@ -509,6 +511,123 @@ class SpotlightViewModelTest {
         assertEquals(640, landscape.maxSheetWidthDp)
         assertEquals(6, landscape.suggestedColumns)
         assertEquals(44, landscape.maxSuggestedIconDp)
+
+        val tablet = computeSpotlightLayoutMetrics(screenWidthDp = 1280, screenHeightDp = 800)
+        assertFalse(tablet.isCompactLandscape)
+        assertEquals(580, tablet.maxSheetWidthDp)
+        assertEquals(4, tablet.suggestedColumns)
+        assertEquals(64, tablet.maxSuggestedIconDp)
+    }
+
+    @Test
+    fun `rapid sequential query updates settle on latest query without reverting`() = runTest(testDispatcher) {
+        val shopApp = AppEntry(
+            key = ComponentKey("com.shopee.id", "MainActivity", 0L),
+            label = "Shopee",
+            sortKey = "shopee",
+            libraryGroup = LibraryGroup.SHOPPING,
+            isHidden = false,
+        )
+        val viewModel = SpotlightViewModel(
+            appCatalogRepository = FakeAppCatalogRepository(listOf(app1, app2, shopApp)),
+            settingsRepository = FakeSettingsRepository(),
+            searchHistoryRepository = FakeSearchHistoryRepository(),
+            contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(),
+            iconLoader = IconCacheAndLoader(),
+            dispatchers = auroraDispatchers,
+            workspaceRepository = FakeWorkspaceRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.updateQuery("s")
+        viewModel.updateQuery("sh")
+        viewModel.updateQuery("sho")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals("sho", state.rawQuery)
+        assertEquals("sho", state.results.query)
+        assertEquals(listOf(shopApp.key), state.results.matchingApps.map { it.key })
+    }
+
+    @Test
+    fun `formatCalculationCardSubtitle cleanly strips redundant result suffix for unit conversions and arithmetic`() {
+        val unitCalc = CalculationResult(
+            query = "100 km to mi",
+            result = "62.1371 mi",
+            formattedDisplay = "100 km = 62.1371 mi",
+        )
+        assertEquals("100 km =", formatCalculationCardSubtitle(unitCalc))
+
+        val mathCalc = CalculationResult(
+            query = "24 * 7",
+            result = "168",
+            formattedDisplay = "24 * 7 = 168",
+        )
+        assertEquals("24 * 7 =", formatCalculationCardSubtitle(mathCalc))
+
+        val fallbackCalc = CalculationResult(
+            query = "  50%  ",
+            result = "0.5",
+            formattedDisplay = "50%",
+        )
+        assertEquals("50%", formatCalculationCardSubtitle(fallbackCalc))
+    }
+
+    @Test
+    fun `clearing query immediately restores suggestions and refreshShortcuts deduplicates safely`() = runTest(testDispatcher) {
+        val dupShortcut = AppShortcutItem(
+            id = "compose",
+            packageName = app1.key.packageName,
+            userSerial = 0L,
+            shortLabel = "New Playlist",
+            longLabel = "Create New Playlist",
+            isDynamic = true,
+        )
+        val launcherGateway = FakeLauncherAppsGateway(
+            stubShortcutsByPackage = mapOf(app1.key.packageName to listOf(dupShortcut, dupShortcut)),
+        )
+        val viewModel = SpotlightViewModel(
+            appCatalogRepository = FakeAppCatalogRepository(listOf(app1, app2)),
+            settingsRepository = FakeSettingsRepository(
+                LauncherSettings(iconVisualStyle = IconVisualStyle.LIQUID_GLASS),
+            ),
+            searchHistoryRepository = FakeSearchHistoryRepository(),
+            contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(),
+            iconLoader = IconCacheAndLoader(),
+            dispatchers = auroraDispatchers,
+            workspaceRepository = FakeWorkspaceRepository(),
+            launcherAppsGateway = launcherGateway,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertEquals(IconVisualStyle.LIQUID_GLASS, viewModel.uiState.value.settings.effectiveIconVisualStyle())
+
+        viewModel.refreshShortcuts()
+        viewModel.updateQuery("playlist")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.results.matchingShortcuts.size)
+
+        // Clearing query to blank should emit immediately without waiting for 90ms debounce
+        viewModel.updateQuery("")
+        advanceTimeBy(1L)
+        assertEquals("", viewModel.uiState.value.results.query)
+        assertEquals(2, viewModel.uiState.value.results.suggestedApps.size)
     }
 }
 

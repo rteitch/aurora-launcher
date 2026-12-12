@@ -471,4 +471,37 @@
     <string name="settings_locked_apps_title">Aplikasi Terkunci</string>
     <string name="settings_locked_apps_empty">Belum ada aplikasi terkunci. Tekan lama ikon di layar utama atau App Library untuk menguncinya.</string>
     <string name="settings_unlock_action">Buka Kunci</string>
+
+    <!-- v2.2 Depth Effect & Layering -->
+    <string name="settings_depth_effect_title">Efek Kedalaman &amp; Lapisan</string>
+    <string name="settings_depth_effect_subtitle">Lapiskan efek kedalaman wallpaper dan transisi spasial di Beranda serta overlay</string>
+    <string name="settings_depth_tilt_title">Kedalaman Gerak Miring</string>
+    <string name="settings_depth_tilt_subtitle">Geser lapisan wallpaper secara halus saat perangkat dimiringkan</string>
+
+    <!-- v2.3 Wallpaper Gradasi, Aksen Adaptif, Tata Letak Beranda, Ikon Liquid Glass & Sampul Folder -->
+    <string name="wallpaper_style_solar_flare">Kilau Surya</string>
+    <string name="wallpaper_style_midnight_aurora">Aurora Tengah Malam</string>
+    <string name="wallpaper_style_pastel_silk">Sutra Pastel</string>
+    <string name="settings_adaptive_accent_title">Aksen Adaptif Wallpaper</string>
+    <string name="settings_adaptive_accent_subtitle">Selaraskan warna aksen dan nuansa kaca secara harmonis dengan wallpaper aktif</string>
+    <string name="settings_home_layout_title">Gaya Tata Letak Beranda</string>
+    <string name="settings_home_layout_classic">Grid Klasik</string>
+    <string name="settings_home_layout_thumb_reach">Jangkauan Jempol</string>
+    <string name="settings_home_layout_focus_list">Daftar Fokus</string>
+    <string name="settings_home_layout_classic_desc">Kisi aplikasi seimbang layar penuh dengan halaman spasial dan widget</string>
+    <string name="settings_home_layout_thumb_reach_desc">Jam kedalaman luas di atas dengan ikon dan pencarian mudah dijangkau jempol</string>
+    <string name="settings_home_layout_focus_list_desc">Daftar vertikal tenang untuk aplikasi utama dengan jam luas dan pencarian cepat</string>
+    <string name="settings_bottom_search_pill_title">Bilah Pencarian Bawah</string>
+    <string name="settings_bottom_search_pill_subtitle">Tampilkan pil pencarian cepat Spotlight dan suara tepat di atas dock bawah</string>
+    <string name="home_bottom_search_placeholder">Cari aplikasi atau pintasan...</string>
+    <string name="home_focus_list_all_apps">Semua Aplikasi</string>
+    <string name="home_focus_list_empty_hint">Sematkan aplikasi ke Halaman 1 atau buka Semua Aplikasi untuk membuka cepat.</string>
+    <string name="settings_icon_style_title">Gaya Visual Ikon</string>
+    <string name="settings_icon_style_original">Asli</string>
+    <string name="settings_icon_style_monochrome">Monokrom</string>
+    <string name="settings_icon_style_liquid_glass">Liquid Glass</string>
+    <string name="settings_folder_style_title">Gaya Pratinjau Folder</string>
+    <string name="settings_folder_style_grid_3x3">Grid 3x3</string>
+    <string name="settings_folder_style_large_2x2">Bento 2x2</string>
+    <string name="settings_folder_style_cover">Sampul Minimal</string>
 </resources>

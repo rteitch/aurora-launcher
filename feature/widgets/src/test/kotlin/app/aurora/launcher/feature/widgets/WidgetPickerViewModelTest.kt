@@ -283,5 +283,91 @@ class WidgetPickerViewModelTest {
         assertEquals(3, resolveWidgetPickerColumns(screenWidthDp = 800, screenHeightDp = 360))
         assertEquals(3, resolveWidgetPickerColumns(screenWidthDp = 915, screenHeightDp = 411))
         assertEquals(3, resolveWidgetPickerColumns(screenWidthDp = 1280, screenHeightDp = 800))
+        assertEquals(3, resolveWidgetPickerColumns(screenWidthDp = 840, screenHeightDp = 1280))
+    }
+
+    @Test
+    fun `resolveWidgetPickerMaxWidthDp centers wide tablet sheets at 820dp`() {
+        assertEquals(640, resolveWidgetPickerMaxWidthDp(screenWidthDp = 411, screenHeightDp = 915))
+        assertEquals(760, resolveWidgetPickerMaxWidthDp(screenWidthDp = 800, screenHeightDp = 360))
+        assertEquals(820, resolveWidgetPickerMaxWidthDp(screenWidthDp = 1280, screenHeightDp = 800))
+        assertEquals(820, resolveWidgetPickerMaxWidthDp(screenWidthDp = 840, screenHeightDp = 1280))
+    }
+
+    @Test
+    fun `rapid query updates remain intact while providers load`() = runTest(testDispatcher) {
+        val hostManager = TestAppWidgetHostManager(listOf(candidate1))
+        val viewModel = WidgetPickerViewModel(
+            hostManager = hostManager,
+            workspaceRepository = FakeWorkspaceRepository(),
+            settingsRepository = FakeSettingsRepository(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+
+        viewModel.loadProviders(GridSpec(4, 6, 4))
+        viewModel.updateQuery("c")
+        viewModel.updateQuery("cl")
+        viewModel.updateQuery("clo")
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isLoading)
+        assertEquals("clo", state.query)
+        assertEquals(1, state.candidates.size)
+    }
+
+    @Test
+    fun `loadProviders recovers cleanly with empty list when host manager throws`() = runTest(testDispatcher) {
+        val failingHostManager = object : AppWidgetHostManager() {
+            override suspend fun listInstalledProviders(gridSpec: GridSpec): List<WidgetProviderCandidate> {
+                throw IllegalStateException("AppWidgetService unavailable")
+            }
+        }
+        val viewModel = WidgetPickerViewModel(
+            hostManager = failingHostManager,
+            workspaceRepository = FakeWorkspaceRepository(),
+            settingsRepository = FakeSettingsRepository(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        viewModel.loadProviders(GridSpec(4, 6, 4))
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isLoading)
+        assertTrue(state.candidates.isEmpty())
+    }
+
+    @Test
+    fun `groupAndFilterWidgetCandidates deduplicates providers and falls back to package name on blank app label`() {
+        val blankLabelCandidate = candidate1.copy(
+            provider = ComponentKey("com.oem.notes", "NotesWidget", 0L),
+            appLabel = "   ",
+            widgetLabel = "Quick Note",
+            description = "Sticky note",
+        )
+        val duplicateClock = candidate1.copy(widgetLabel = "Analog Clock Duplicate")
+
+        val grouped = groupAndFilterWidgetCandidates(
+            candidates = listOf(candidate1, duplicateClock, blankLabelCandidate),
+            query = "",
+            category = WidgetCategoryFilter.ALL,
+        )
+
+        assertEquals(2, grouped.size)
+        assertEquals(1, grouped["Clock"]?.size)
+        assertEquals(1, grouped["com.oem.notes"]?.size)
+
+        val searchedByPkg = groupAndFilterWidgetCandidates(
+            candidates = listOf(candidate1, blankLabelCandidate),
+            query = "oem.notes",
+            category = WidgetCategoryFilter.ALL,
+        )
+        assertEquals(listOf("com.oem.notes"), searchedByPkg.keys.toList())
     }
 }

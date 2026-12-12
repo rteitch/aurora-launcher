@@ -34,13 +34,88 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 private const val MAX_CUSTOM_APP_LABEL_LENGTH = 40
+
+internal fun sanitizeRenameTextFieldValue(
+    previous: TextFieldValue,
+    incoming: TextFieldValue,
+    maxLength: Int = MAX_CUSTOM_APP_LABEL_LENGTH,
+): TextFieldValue {
+    val hasLineBreak = incoming.text.indexOf('\n') >= 0 || incoming.text.indexOf('\r') >= 0
+    if (!hasLineBreak && incoming.text.length <= maxLength) {
+        return incoming
+    }
+
+    val sanitized = if (hasLineBreak) {
+        buildString(incoming.text.length) {
+            for (ch in incoming.text) {
+                if (ch != '\n' && ch != '\r') append(ch)
+            }
+        }
+    } else {
+        incoming.text
+    }
+
+    val rawStart = incoming.selection.start.coerceIn(0, incoming.text.length)
+    val rawEnd = incoming.selection.end.coerceIn(0, incoming.text.length)
+    var adjustedStart = if (hasLineBreak) {
+        var removed = 0
+        for (i in 0 until rawStart) {
+            val ch = incoming.text[i]
+            if (ch == '\n' || ch == '\r') removed++
+        }
+        (rawStart - removed).coerceIn(0, sanitized.length)
+    } else {
+        rawStart
+    }
+    var adjustedEnd = if (hasLineBreak) {
+        var removed = 0
+        for (i in 0 until rawEnd) {
+            val ch = incoming.text[i]
+            if (ch == '\n' || ch == '\r') removed++
+        }
+        (rawEnd - removed).coerceIn(0, sanitized.length)
+    } else {
+        rawEnd
+    }
+
+    if (sanitized.length <= maxLength) {
+        return TextFieldValue(
+            text = sanitized,
+            selection = TextRange(adjustedStart, adjustedEnd),
+            composition = null,
+        )
+    }
+
+    val overflow = sanitized.length - maxLength
+    val finalText: String
+    if (adjustedStart == adjustedEnd && adjustedStart >= overflow) {
+        val cutStart = adjustedStart - overflow
+        finalText = sanitized.removeRange(cutStart, adjustedStart)
+        adjustedStart = cutStart
+        adjustedEnd = cutStart
+    } else if (previous.text.length <= maxLength && sanitized.length > previous.text.length && adjustedStart == adjustedEnd) {
+        return previous.copy(composition = null)
+    } else {
+        finalText = sanitized.take(maxLength)
+        adjustedStart = adjustedStart.coerceIn(0, finalText.length)
+        adjustedEnd = adjustedEnd.coerceIn(0, finalText.length)
+    }
+
+    return TextFieldValue(
+        text = finalText,
+        selection = TextRange(adjustedStart, adjustedEnd),
+        composition = null,
+    )
+}
 
 /**
  * Shared dialog for assigning or clearing a custom display label for an installed app.
@@ -57,12 +132,19 @@ fun RenameAppDialog(
     val cardShape = RoundedCornerShape(AuroraRadii.card)
     val inputShape = RoundedCornerShape(AuroraRadii.input)
     val hasCustomLabel = !currentCustomLabel.isNullOrBlank()
-    var draft by remember(originalLabel, currentCustomLabel) {
+    var draftField by remember(originalLabel, currentCustomLabel) {
+        val initial = (currentCustomLabel?.takeIf { it.isNotBlank() } ?: originalLabel)
+            .replace("\r", "")
+            .replace("\n", "")
+            .take(MAX_CUSTOM_APP_LABEL_LENGTH)
         mutableStateOf(
-            (currentCustomLabel?.takeIf { it.isNotBlank() } ?: originalLabel)
-                .take(MAX_CUSTOM_APP_LABEL_LENGTH),
+            TextFieldValue(
+                text = initial,
+                selection = TextRange(initial.length),
+            ),
         )
     }
+    val draft = draftField.text
     val trimmedDraft = draft.trim()
     val canSave = trimmedDraft.isNotEmpty()
     val unfocusedBorder = if (palette.isDark) palette.onSurfaceSecondary else palette.outline
@@ -91,9 +173,12 @@ fun RenameAppDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 OutlinedTextField(
-                    value = draft,
-                    onValueChange = { input ->
-                        draft = input.replace("\n", "").take(MAX_CUSTOM_APP_LABEL_LENGTH)
+                    value = draftField,
+                    onValueChange = { incoming ->
+                        draftField = sanitizeRenameTextFieldValue(
+                            previous = draftField,
+                            incoming = incoming,
+                        )
                     },
                     singleLine = true,
                     shape = inputShape,
@@ -113,7 +198,7 @@ fun RenameAppDialog(
                     trailingIcon = if (draft.isNotEmpty()) {
                         {
                             IconButton(
-                                onClick = { draft = "" },
+                                onClick = { draftField = TextFieldValue("") },
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                                     .auroraFocusRing(CircleShape),

@@ -5,8 +5,11 @@ import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.FolderCoverStyle
 import app.aurora.launcher.core.model.GridPreset
 import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.HomeLayoutStyle
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
@@ -465,6 +468,116 @@ class SettingsViewModelTest {
         }
         advanceUntilIdle()
         assertEquals(SwipeDownAction.NONE, viewModel.uiState.value.settings.effectiveSwipeDownAction())
+    }
+
+    @Test
+    fun `depthEffectEnabled and depthTiltParallaxEnabled default true and toggle cleanly`() = runTest(testDispatcher) {
+        val viewModel = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.settings.depthEffectEnabled)
+        assertTrue(viewModel.uiState.value.settings.depthTiltParallaxEnabled)
+
+        viewModel.updateSettings { it.copy(depthTiltParallaxEnabled = false) }
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.settings.depthEffectEnabled)
+        assertFalse(viewModel.uiState.value.settings.depthTiltParallaxEnabled)
+
+        viewModel.updateSettings { it.copy(depthEffectEnabled = false) }
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.settings.depthEffectEnabled)
+        assertFalse(viewModel.uiState.value.settings.depthTiltParallaxEnabled)
+
+        viewModel.updateSettings { it.copy(depthEffectEnabled = true, depthTiltParallaxEnabled = true) }
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.settings.depthEffectEnabled)
+        assertTrue(viewModel.uiState.value.settings.depthTiltParallaxEnabled)
+    }
+
+    @Test
+    fun `v2_3 adaptive accent, layout style, search pill, icon visual style, and folder cover settings persist cleanly`() = runTest(testDispatcher) {
+        val viewModel = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val initial = viewModel.uiState.value.settings
+        assertTrue(initial.wallpaperAdaptiveAccent)
+        assertEquals(HomeLayoutStyle.CLASSIC_GRID, initial.homeLayoutStyle)
+        assertFalse(initial.showBottomSearchPill)
+        assertEquals(IconVisualStyle.ORIGINAL, initial.effectiveIconVisualStyle())
+        assertEquals(FolderCoverStyle.GRID_3X3, initial.folderCoverStyle)
+
+        viewModel.updateSettings {
+            it.copy(
+                wallpaperStyle = WallpaperStyle.MIDNIGHT_AURORA,
+                wallpaperAdaptiveAccent = false,
+                homeLayoutStyle = HomeLayoutStyle.THUMB_REACH,
+                showBottomSearchPill = true,
+                iconVisualStyle = IconVisualStyle.LIQUID_GLASS,
+                monochromeIcons = false,
+                folderCoverStyle = FolderCoverStyle.LARGE_2X2,
+            )
+        }
+        advanceUntilIdle()
+
+        val firstUpdate = viewModel.uiState.value.settings
+        assertEquals(WallpaperStyle.MIDNIGHT_AURORA, firstUpdate.wallpaperStyle)
+        assertFalse(firstUpdate.wallpaperAdaptiveAccent)
+        assertEquals(HomeLayoutStyle.THUMB_REACH, firstUpdate.homeLayoutStyle)
+        assertTrue(firstUpdate.showBottomSearchPill)
+        assertEquals(IconVisualStyle.LIQUID_GLASS, firstUpdate.iconVisualStyle)
+        assertEquals(IconVisualStyle.LIQUID_GLASS, firstUpdate.effectiveIconVisualStyle())
+        assertFalse(firstUpdate.monochromeIcons)
+        assertEquals(FolderCoverStyle.LARGE_2X2, firstUpdate.folderCoverStyle)
+
+        viewModel.updateSettings {
+            it.copy(
+                wallpaperStyle = WallpaperStyle.PASTEL_SILK,
+                wallpaperAdaptiveAccent = true,
+                homeLayoutStyle = HomeLayoutStyle.FOCUS_LIST,
+                iconVisualStyle = IconVisualStyle.MONOCHROME,
+                monochromeIcons = true,
+                folderCoverStyle = FolderCoverStyle.COVER_FIRST_APP,
+            )
+        }
+        advanceUntilIdle()
+
+        val secondUpdate = viewModel.uiState.value.settings
+        assertEquals(WallpaperStyle.PASTEL_SILK, secondUpdate.wallpaperStyle)
+        assertTrue(secondUpdate.wallpaperAdaptiveAccent)
+        assertEquals(HomeLayoutStyle.FOCUS_LIST, secondUpdate.homeLayoutStyle)
+        assertEquals(IconVisualStyle.MONOCHROME, secondUpdate.effectiveIconVisualStyle())
+        assertTrue(secondUpdate.monochromeIcons)
+        assertEquals(FolderCoverStyle.COVER_FIRST_APP, secondUpdate.folderCoverStyle)
+
+        viewModel.updateSettings {
+            it.copy(
+                wallpaperStyle = WallpaperStyle.SOLAR_FLARE,
+                iconVisualStyle = IconVisualStyle.ORIGINAL,
+                monochromeIcons = false,
+            )
+        }
+        advanceUntilIdle()
+        val thirdUpdate = viewModel.uiState.value.settings
+        assertEquals(WallpaperStyle.SOLAR_FLARE, thirdUpdate.wallpaperStyle)
+        assertEquals(IconVisualStyle.ORIGINAL, thirdUpdate.effectiveIconVisualStyle())
+        assertFalse(thirdUpdate.monochromeIcons)
+    }
+
+    @Test
+    fun `wallpaperLabelRes maps all 12 curated presets and special wallpaper styles cleanly`() {
+        assertEquals(12, WallpaperStyle.curatedPresets.size)
+        val curatedResIds = WallpaperStyle.curatedPresets.map { wallpaperLabelRes(it) }
+        assertTrue(curatedResIds.all { it != 0 })
+        assertEquals(12, curatedResIds.toSet().size)
+        WallpaperStyle.entries.forEach { style ->
+            assertTrue("Expected valid label res for $style", wallpaperLabelRes(style) != 0)
+        }
     }
 }
 

@@ -9,6 +9,7 @@ data class AppLibraryLayoutMetrics(
     val expandedClusterColumns: Int,
     val privateSpaceColumns: Int,
     val useCompactSingleRowHeader: Boolean,
+    val maxContentWidthDp: Int = 1040,
 )
 
 /**
@@ -50,6 +51,7 @@ fun computeAppLibraryLayoutMetrics(
         expandedClusterColumns = expandedClusterColumns,
         privateSpaceColumns = privateSpaceColumns,
         useCompactSingleRowHeader = isLandscapeCompactHeight,
+        maxContentWidthDp = 1040,
     )
 }
 

@@ -46,6 +46,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 
 data class BiometricPromptRequest(
@@ -70,7 +72,17 @@ data class ShellUiState(
     val systemWallpaperIsLight: Boolean? = null,
     val isCustomWallpaperAvailable: Boolean = false,
     val iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
-)
+) {
+    fun folderUnreadCount(folder: WorkspaceItem.Folder): Int {
+        if (!settings.notificationBadgesEnabled) return 0
+        return folder.children
+            .asSequence()
+            .filter { catalogByKey[it.component]?.isHidden != true }
+            .map { it.component.packageName }
+            .distinct()
+            .sumOf { badgeCounts[it] ?: 0 }
+    }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -98,6 +110,7 @@ class LauncherShellViewModel @Inject constructor(
     private val isDefaultFlow = MutableStateFlow(roleGateway.isDefaultHomeLauncher())
     private val homeSignalFlow = MutableStateFlow(0)
     private val snackbarFlow = MutableStateFlow<String?>(null)
+    private val reflowMutex = Mutex()
     private val _biometricPromptFlow = MutableStateFlow<BiometricPromptRequest?>(null)
     val biometricPromptFlow: StateFlow<BiometricPromptRequest?> = _biometricPromptFlow.asStateFlow()
 
@@ -188,9 +201,57 @@ class LauncherShellViewModel @Inject constructor(
     init {
         syncCatalogAndWorkspace(uninstalledPackages = emptySet())
         viewModelScope.launch {
+            gridSpecFlow.collect { targetSpec ->
+                val settings = settingsRepository.settings.first()
+                reflowIfOutOfBounds(
+                    targetSpec = targetSpec,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                )
+            }
+        }
+        viewModelScope.launch {
             launcherAppsGateway.catalogInvalidations.collect { removedPackages ->
                 iconLoader.invalidateAll()
                 syncCatalogAndWorkspace(uninstalledPackages = removedPackages)
+            }
+        }
+    }
+
+    private fun computeRequiredBoundingSpec(
+        snapshot: WorkspaceSnapshot,
+        targetSpec: GridSpec,
+    ): GridSpec {
+        var maxColBound = targetSpec.columns
+        var maxRowBound = targetSpec.rows
+        for (page in snapshot.pages) {
+            for (item in page.items) {
+                val coords = GridOccupancyEngine.itemDesktopBounds(item) ?: continue
+                val (sx, sy) = GridOccupancyEngine.itemSpan(item)
+                maxColBound = maxOf(maxColBound, coords.first + sx)
+                maxRowBound = maxOf(maxRowBound, coords.second + sy)
+            }
+        }
+        val maxDockBound = maxOf(targetSpec.dockSlots, snapshot.dockItems.size)
+        return GridSpec(
+            columns = maxColBound,
+            rows = maxRowBound,
+            dockSlots = maxDockBound,
+        )
+    }
+
+    private suspend fun reflowIfOutOfBounds(
+        targetSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+    ) {
+        reflowMutex.withLock {
+            val existing = workspaceRepository.observeWorkspace(MutableStateFlow(targetSpec)).first()
+            val requiredSpec = computeRequiredBoundingSpec(existing, targetSpec)
+            if (requiredSpec != targetSpec) {
+                workspaceRepository.reflowToGrid(
+                    currentSpec = requiredSpec,
+                    targetSpec = targetSpec,
+                    reservePage0TopRow = reservePage0TopRow,
+                )
             }
         }
     }
@@ -226,23 +287,10 @@ class LauncherShellViewModel @Inject constructor(
                 reservePage0TopRow = settings.showSmartHeaderOnPage1,
             )
             if (reflowIfMismatch) {
-                val existing = uiState.value.workspace
-                val hasOutOfBounds = existing != null && (
-                    existing.pages.any { page ->
-                        page.items.any { item ->
-                            val coords = GridOccupancyEngine.itemDesktopBounds(item) ?: return@any false
-                            val (sx, sy) = GridOccupancyEngine.itemSpan(item)
-                            coords.first + sx > targetSpec.columns || coords.second + sy > targetSpec.rows
-                        }
-                    } || existing.dockItems.size > targetSpec.dockSlots
+                reflowIfOutOfBounds(
+                    targetSpec = targetSpec,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
                 )
-                if (existing != null && (existing.gridSpec != targetSpec || hasOutOfBounds)) {
-                    workspaceRepository.reflowToGrid(
-                        currentSpec = existing.gridSpec,
-                        targetSpec = targetSpec,
-                        reservePage0TopRow = settings.showSmartHeaderOnPage1,
-                    )
-                }
             }
             val removedWidgetIds = workspaceRepository.reconcileInstalledPackages(
                 presentKeys = catalog.apps.mapTo(HashSet()) { it.key },
@@ -275,8 +323,17 @@ class LauncherShellViewModel @Inject constructor(
         envSignalsFlow.value = wallpaperGateway.readEnvironmentSignals()
         systemWallpaperIsLightFlow.value = wallpaperGateway.readSystemWallpaperIsLight()
         isDefaultFlow.value = roleGateway.isDefaultHomeLauncher()
-        if (uiState.value.settings.notificationBadgesEnabled && badgeGateway.isNotificationAccessGranted()) {
-            badgeGateway.requestRebindService()
+        if (uiState.value.isReady) {
+            if (uiState.value.settings.notificationBadgesEnabled && badgeGateway.isNotificationAccessGranted()) {
+                badgeGateway.requestRebindService()
+            }
+        } else {
+            viewModelScope.launch {
+                val persisted = settingsRepository.settings.first()
+                if (persisted.notificationBadgesEnabled && badgeGateway.isNotificationAccessGranted()) {
+                    badgeGateway.requestRebindService()
+                }
+            }
         }
     }
 
@@ -286,8 +343,10 @@ class LauncherShellViewModel @Inject constructor(
 
     fun handleCustomWallpaperMissing(fallbackNotice: String) {
         viewModelScope.launch {
+            var resetPerformed = false
             settingsRepository.updateSettings { cur ->
                 if (cur.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE) {
+                    resetPerformed = true
                     cur.copy(
                         wallpaperStyle = WallpaperStyle.BOREALIS_TWILIGHT,
                         customWallpaperPath = null,
@@ -297,7 +356,9 @@ class LauncherShellViewModel @Inject constructor(
                     cur
                 }
             }
-            snackbarFlow.value = fallbackNotice
+            if (resetPerformed) {
+                snackbarFlow.value = fallbackNotice
+            }
         }
     }
 

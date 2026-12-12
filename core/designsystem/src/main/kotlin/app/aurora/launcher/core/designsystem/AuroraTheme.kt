@@ -16,6 +16,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -24,6 +25,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.aurora.launcher.core.model.ThemeMode
+import app.aurora.launcher.core.model.WallpaperStyle
 
 @Immutable
 data class AuroraPalette(
@@ -83,6 +85,196 @@ val AuroraDarkPalette = AuroraPalette(
     iconLabelText = Color(0xFFF8FAFC),
     iconLabelScrim = Color(0xB8141A24),
 )
+
+private data class AdaptiveAccentSpec(
+    val accent: Color,
+    val onAccent: Color,
+    val glassFill: Color,
+)
+
+private fun adaptiveAccentSpecFor(
+    style: WallpaperStyle,
+    isDark: Boolean,
+): AdaptiveAccentSpec? = when (style) {
+    WallpaperStyle.BOREALIS_TWILIGHT -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF5CC8FF),
+            onAccent = Color(0xFF06131F),
+            glassFill = Color(0x4708121C),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF0B5C8A),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CF0F8FF),
+        )
+    }
+    WallpaperStyle.SOLAR_FLARE -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFFFFB35C),
+            onAccent = Color(0xFF1E0B04),
+            glassFill = Color(0x4A18091E),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFFB53054),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CFFF5F2),
+        )
+    }
+    WallpaperStyle.MIDNIGHT_AURORA -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF4CE8D4),
+            onAccent = Color(0xFF041A18),
+            glassFill = Color(0x4A081020),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF0C6661),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CF0FBF9),
+        )
+    }
+    WallpaperStyle.AURA_FLOW -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFFD09BFF),
+            onAccent = Color(0xFF180828),
+            glassFill = Color(0x4A120A24),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF7432B8),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CF8F2FF),
+        )
+    }
+    WallpaperStyle.IRIDESCENT_STRATA -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF6EE4F5),
+            onAccent = Color(0xFF06171E),
+            glassFill = Color(0x4A0C1226),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF165E8A),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CF2F7FF),
+        )
+    }
+    WallpaperStyle.OBSIDIAN_EMBER -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFFFFA857),
+            onAccent = Color(0xFF210C04),
+            glassFill = Color(0x4A1A0C10),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFFA83B18),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CFFF6F0),
+        )
+    }
+    WallpaperStyle.NORDIC_PINE -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF5CE5B2),
+            onAccent = Color(0xFF041B13),
+            glassFill = Color(0x4A071613),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF0F6A4F),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CF0FAF6),
+        )
+    }
+    WallpaperStyle.SLATE_HORIZON -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF7BB4FF),
+            onAccent = Color(0xFF061329),
+            glassFill = Color(0x4A0A1326),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF1E4FA8),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CF2F6FF),
+        )
+    }
+    WallpaperStyle.IVORY_MIST -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFFF5C66B),
+            onAccent = Color(0xFF1D1304),
+            glassFill = Color(0x4A16130E),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF8C5314),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CFFFDF7),
+        )
+    }
+    WallpaperStyle.GLACIER_MORNING -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF6BD5FF),
+            onAccent = Color(0xFF051624),
+            glassFill = Color(0x4A081420),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFF0A5F8F),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CF2FAFF),
+        )
+    }
+    WallpaperStyle.NORDIC_DUNE -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFFFFAE73),
+            onAccent = Color(0xFF210E04),
+            glassFill = Color(0x4A1A120C),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFFA64617),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CFFF8F2),
+        )
+    }
+    WallpaperStyle.PASTEL_SILK -> if (isDark) {
+        AdaptiveAccentSpec(
+            accent = Color(0xFFF79AC8),
+            onAccent = Color(0xFF240615),
+            glassFill = Color(0x4A160E1C),
+        )
+    } else {
+        AdaptiveAccentSpec(
+            accent = Color(0xFFA62C6B),
+            onAccent = Color(0xFFFFFFFF),
+            glassFill = Color(0x3CFFF5FA),
+        )
+    }
+    WallpaperStyle.SYSTEM_WALLPAPER,
+    WallpaperStyle.CUSTOM_IMAGE,
+    -> null
+}
+
+/**
+ * Resolves a WCAG AA contrast-verified (>= 4.5:1 on background, surface, and onAccent)
+ * wallpaper-adaptive [AuroraPalette] with harmonious accent and subtle glass tinting.
+ * Returns [base] unchanged when [enabled] is false or [style] is user/system supplied.
+ */
+fun resolveWallpaperAdaptivePalette(
+    base: AuroraPalette,
+    style: WallpaperStyle,
+    enabled: Boolean,
+): AuroraPalette {
+    if (!enabled) return base
+    val spec = adaptiveAccentSpecFor(style = style, isDark = base.isDark) ?: return base
+    return base.copy(
+        accent = spec.accent,
+        onAccent = spec.onAccent,
+        glassFill = spec.glassFill,
+    )
+}
 
 object AuroraSpacing {
     val xs: Dp = 4.dp
@@ -201,6 +393,8 @@ object AuroraTheme {
 fun AuroraLauncherTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     reduceMotionOverride: Boolean? = null,
+    wallpaperStyle: WallpaperStyle = WallpaperStyle.BOREALIS_TWILIGHT,
+    wallpaperAdaptiveAccent: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -209,7 +403,21 @@ fun AuroraLauncherTheme(
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    val palette = if (useDark) AuroraDarkPalette else AuroraLightPalette
+    val basePalette = if (useDark) AuroraDarkPalette else AuroraLightPalette
+    val palette = remember(useDark, wallpaperStyle, wallpaperAdaptiveAccent) {
+        resolveWallpaperAdaptivePalette(
+            base = basePalette,
+            style = wallpaperStyle,
+            enabled = wallpaperAdaptiveAccent,
+        )
+    }
+    val inverseAccent = remember(useDark, wallpaperStyle, wallpaperAdaptiveAccent) {
+        resolveWallpaperAdaptivePalette(
+            base = if (useDark) AuroraLightPalette else AuroraDarkPalette,
+            style = wallpaperStyle,
+            enabled = wallpaperAdaptiveAccent,
+        ).accent
+    }
     val context = LocalContext.current
     val systemReduceMotion = remember(context) {
         runCatching {
@@ -223,20 +431,30 @@ fun AuroraLauncherTheme(
     val effectiveReduceMotion = reduceMotionOverride ?: systemReduceMotion
 
     val materialScheme: ColorScheme = if (useDark) {
+        val primaryContainerColor = if (wallpaperAdaptiveAccent) {
+            lerp(palette.surface, palette.accent, 0.22f)
+        } else {
+            Color(0xFF133A52)
+        }
+        val onPrimaryContainerColor = if (wallpaperAdaptiveAccent) {
+            palette.onSurface
+        } else {
+            Color(0xFFD4F0FF)
+        }
         darkColorScheme(
             primary = palette.accent,
             onPrimary = palette.onAccent,
-            primaryContainer = Color(0xFF133A52),
-            onPrimaryContainer = Color(0xFFD4F0FF),
-            inversePrimary = Color(0xFF0B5C8A),
+            primaryContainer = primaryContainerColor,
+            onPrimaryContainer = onPrimaryContainerColor,
+            inversePrimary = inverseAccent,
             secondary = palette.onSurfaceSecondary,
             onSecondary = palette.background,
             secondaryContainer = Color(0xFF263244),
             onSecondaryContainer = palette.onSurface,
             tertiary = palette.accent,
             onTertiary = palette.onAccent,
-            tertiaryContainer = Color(0xFF133A52),
-            onTertiaryContainer = Color(0xFFD4F0FF),
+            tertiaryContainer = primaryContainerColor,
+            onTertiaryContainer = onPrimaryContainerColor,
             background = palette.background,
             onBackground = palette.onBackground,
             surface = palette.surface,
@@ -259,20 +477,30 @@ fun AuroraLauncherTheme(
             onErrorContainer = Color(0xFFFFDAD6),
         )
     } else {
+        val primaryContainerColor = if (wallpaperAdaptiveAccent) {
+            lerp(palette.surface, palette.accent, 0.14f)
+        } else {
+            Color(0xFFD4EAF7)
+        }
+        val onPrimaryContainerColor = if (wallpaperAdaptiveAccent) {
+            palette.onSurface
+        } else {
+            Color(0xFF073A57)
+        }
         lightColorScheme(
             primary = palette.accent,
             onPrimary = palette.onAccent,
-            primaryContainer = Color(0xFFD4EAF7),
-            onPrimaryContainer = Color(0xFF073A57),
-            inversePrimary = Color(0xFF5CC8FF),
+            primaryContainer = primaryContainerColor,
+            onPrimaryContainer = onPrimaryContainerColor,
+            inversePrimary = inverseAccent,
             secondary = palette.onSurfaceSecondary,
             onSecondary = Color(0xFFFFFFFF),
             secondaryContainer = Color(0xFFE2E0D6),
             onSecondaryContainer = palette.onSurface,
             tertiary = palette.accent,
             onTertiary = palette.onAccent,
-            tertiaryContainer = Color(0xFFD4EAF7),
-            onTertiaryContainer = Color(0xFF073A57),
+            tertiaryContainer = primaryContainerColor,
+            onTertiaryContainer = onPrimaryContainerColor,
             background = palette.background,
             onBackground = palette.onBackground,
             surface = palette.surface,

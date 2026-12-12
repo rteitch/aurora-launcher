@@ -38,11 +38,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -55,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.aurora.launcher.core.model.IconShapeOption
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ProfileBadge
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -78,10 +82,15 @@ fun AppIconTile(
     onLongClick: (() -> Unit)? = null,
     onRemoveClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    iconVisualStyle: IconVisualStyle? = null,
 ) {
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
     val resolvedShape = remember(iconShape) { resolveIconShape(iconShape) }
+    val effectiveStyle = iconVisualStyle
+        ?: if (monochromeEnabled) IconVisualStyle.MONOCHROME else IconVisualStyle.ORIGINAL
+    val isLiquidGlass = effectiveStyle == IconVisualStyle.LIQUID_GLASS
+    val isMonochrome = effectiveStyle == IconVisualStyle.MONOCHROME
 
     // Jiggle runs only during user-activated EditMode and stops when Reduce Motion is enabled (E26, R-19)
     val rotationAnim = if (isEditMode && !reduceMotion) {
@@ -99,13 +108,13 @@ fun AppIconTile(
         null
     }
 
-    val colorFilter: ColorFilter? = remember(isSuspendedOrPaused, monochromeEnabled, palette.accent) {
+    val colorFilter: ColorFilter? = remember(isSuspendedOrPaused, isMonochrome) {
         when {
             isSuspendedOrPaused -> {
                 val matrix = ColorMatrix().apply { setToSaturation(0.12f) }
                 ColorFilter.colorMatrix(matrix)
             }
-            monochromeEnabled -> {
+            isMonochrome -> {
                 val matrix = ColorMatrix().apply { setToSaturation(0f) }
                 ColorFilter.colorMatrix(matrix)
             }
@@ -203,29 +212,67 @@ fun AppIconTile(
             contentAlignment = Alignment.Center,
             modifier = Modifier.graphicsLayer { rotationZ = rotationAnim?.value ?: 0f },
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .sizeIn(maxWidth = iconSize, maxHeight = iconSize)
-                    .aspectRatio(1f)
-                    .clip(resolvedShape)
+            val iconSurfaceModifier = if (isLiquidGlass) {
+                val topFrost = lerp(palette.glassFill, palette.accent, 0.16f).copy(
+                    alpha = if (palette.isDark) 0.44f else 0.56f,
+                )
+                val bottomFrost = lerp(palette.glassFill, palette.surface, 0.22f).copy(
+                    alpha = if (palette.isDark) 0.34f else 0.42f,
+                )
+                val topRim = Color.White.copy(alpha = if (palette.isDark) 0.62f else 0.88f)
+                val midRim = lerp(Color.White, palette.accent, 0.38f).copy(
+                    alpha = if (palette.isDark) 0.34f else 0.48f,
+                )
+                val bottomRim = palette.accent.copy(alpha = if (palette.isDark) 0.26f else 0.34f)
+                Modifier
                     .background(
-                        if (monochromeEnabled) palette.surfaceVariant else palette.surface,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(topFrost, bottomFrost),
+                        ),
+                    )
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(topRim, midRim, bottomRim),
+                        ),
+                        shape = resolvedShape,
+                    )
+            } else {
+                Modifier
+                    .background(
+                        if (isMonochrome) palette.surfaceVariant else palette.surface,
                     )
                     .border(
                         width = 0.75.dp,
                         color = palette.glassHairline.copy(alpha = 0.28f),
                         shape = resolvedShape,
                     )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .sizeIn(maxWidth = iconSize, maxHeight = iconSize)
+                    .aspectRatio(1f)
+                    .clip(resolvedShape)
+                    .then(iconSurfaceModifier)
                     .alpha(if (isSuspendedOrPaused) 0.58f else 1f),
             ) {
                 if (iconBitmap != null) {
+                    val imageModifier = if (isLiquidGlass) {
+                        Modifier
+                            .fillMaxSize(0.86f)
+                            .clip(resolvedShape)
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
                     Image(
                         bitmap = iconBitmap,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.High,
                         colorFilter = colorFilter,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = imageModifier,
                     )
                 } else {
                     Box(
@@ -239,6 +286,20 @@ fun AppIconTile(
                             fontWeight = FontWeight.Bold,
                         )
                     }
+                }
+                if (isLiquidGlass) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = if (palette.isDark) 0.24f else 0.34f),
+                                    0.42f to Color.White.copy(alpha = 0.04f),
+                                    0.60f to Color.Transparent,
+                                    1f to palette.accent.copy(alpha = if (palette.isDark) 0.10f else 0.08f),
+                                ),
+                            ),
+                    )
                 }
             }
 

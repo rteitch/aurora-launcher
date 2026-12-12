@@ -8,9 +8,16 @@ import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.ContainerPlacement
+import app.aurora.launcher.core.model.FolderCoverStyle
+import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.IconOverrideSpec
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ItemId
+import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.ShellOverlay
@@ -374,6 +381,26 @@ class LauncherShellViewModelTest {
         assertEquals(WallpaperStyle.BOREALIS_TWILIGHT, settingsRepository.currentSettings.wallpaperStyle)
         assertNull(settingsRepository.currentSettings.customWallpaperPath)
         assertEquals("Custom wallpaper missing", viewModel.uiState.value.snackbarMessage)
+
+        // Subsequent callbacks after fallback must not re-emit duplicate snackbar notices.
+        viewModel.clearMessage()
+        advanceUntilIdle()
+        viewModel.handleCustomWallpaperMissing("Custom wallpaper missing")
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.snackbarMessage)
+    }
+
+    @Test
+    fun `onActivityResumed requests badge rebind on cold start before uiState becomes ready`() = runTest {
+        settingsRepository.updateSettings { it.copy(notificationBadgesEnabled = true) }
+        rebindRequested = false
+
+        // Do not collect uiState yet so uiState.value.isReady stays false.
+        assertFalse(viewModel.uiState.value.isReady)
+        viewModel.onActivityResumed()
+        advanceUntilIdle()
+
+        assertTrue(rebindRequested)
     }
 
     @Test
@@ -675,5 +702,175 @@ class LauncherShellViewModelTest {
         invalidations.emit(emptySet())
         advanceUntilIdle()
         assertEquals(1, addedToHome.size)
+    }
+
+    @Test
+    fun `updateTabletViewport reflows out-of-bounds 6x5 items and 5th dock slot when switching to 4x6 phone`() = runTest {
+        val pageId = PageId(1L)
+        val inBoundsKey = ComponentKey("app.aurora.calc", "MainActivity", 0L)
+        val outOfBoundsKey = ComponentKey("app.aurora.voice", "MainActivity", 0L)
+        val dockKeys = (0 until 5).map { idx ->
+            ComponentKey("app.aurora.dock$idx", "MainActivity", 0L)
+        }
+        val tabletSnapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(
+                    id = pageId,
+                    position = 0,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(1L), LeafPlacement.Desktop(pageId, 0, 1), inBoundsKey),
+                        WorkspaceItem.App(ItemId(2L), LeafPlacement.Desktop(pageId, 4, 1), outOfBoundsKey),
+                    ),
+                ),
+            ),
+            dockItems = dockKeys.mapIndexed { idx, key ->
+                WorkspaceItem.App(ItemId(10L + idx), LeafPlacement.Dock(idx), key)
+            },
+            gridSpec = GridSpec(columns = 6, rows = 5, dockSlots = 5),
+        )
+
+        val localWorkspace = FakeWorkspaceRepository(tabletSnapshot)
+        val reflowCalls = mutableListOf<Pair<GridSpec, GridSpec>>()
+        val spyWorkspace = object : WorkspaceRepository by localWorkspace {
+            override suspend fun reflowToGrid(
+                currentSpec: GridSpec,
+                targetSpec: GridSpec,
+                reservePage0TopRow: Boolean,
+            ) {
+                reflowCalls.add(currentSpec to targetSpec)
+                if (currentSpec == targetSpec) return
+                localWorkspace.reflowToGrid(currentSpec, targetSpec, reservePage0TopRow)
+            }
+        }
+        val localSettings = FakeSettingsRepository()
+        val localCatalog = FakeAppCatalogRepository()
+        val allEntries = (listOf(inBoundsKey, outOfBoundsKey) + dockKeys).mapIndexed { i, key ->
+            AppEntry(key = key, label = "App $i", sortKey = "app $i", libraryGroup = LibraryGroup.UTILITIES)
+        }
+        val gateway = object : LauncherAppsGateway() {
+            override suspend fun queryInstalledCatalog(): InstalledCatalogSnapshot {
+                return InstalledCatalogSnapshot(apps = allEntries, isPrivateSpaceLocked = false)
+            }
+        }
+
+        val vm = LauncherShellViewModel(
+            settingsRepository = localSettings,
+            appCatalogRepository = localCatalog,
+            workspaceRepository = spyWorkspace,
+            launcherAppsGateway = gateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            launchAppUseCase = LaunchAppUseCase(localCatalog, localSettings, gateway),
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManager = widgetHostManager,
+            iconLoader = iconLoader,
+            iconPackGateway = iconPackGateway,
+            controlPanelGateway = controlPanelGateway,
+        )
+        // Start in 6x5 tablet viewport before collecting so initial layout stays tablet-sized.
+        vm.updateTabletViewport(true)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+        assertEquals(GridSpec(6, 5, 5), vm.uiState.value.workspace?.gridSpec)
+        assertTrue(reflowCalls.isEmpty())
+
+        // Transition from 6x5 tablet -> 4x6 phone viewport.
+        vm.updateTabletViewport(false)
+        advanceUntilIdle()
+
+        val phoneWorkspace = vm.uiState.value.workspace
+        assertEquals(GridSpec(4, 6, 4), phoneWorkspace?.gridSpec)
+        assertTrue("reflowToGrid must execute with currentSpec != targetSpec", reflowCalls.any { (cur, target) ->
+            cur != target && target == GridSpec(4, 6, 4)
+        })
+        assertTrue("Dock must be trimmed to <= 4 slots", (phoneWorkspace?.dockItems?.size ?: 0) <= 4)
+        val allDesktopItems = phoneWorkspace?.pages?.flatMap { it.items }.orEmpty()
+        assertTrue(
+            "Out-of-bounds col-4 app must be reflowed into 0..3 columns",
+            allDesktopItems.any { (it as? WorkspaceItem.App)?.component == outOfBoundsKey },
+        )
+        assertTrue(
+            "Every desktop item must fit within 4x6 bounds",
+            allDesktopItems.all { item ->
+                val coords = GridOccupancyEngine.itemDesktopBounds(item) ?: return@all true
+                val (sx, sy) = GridOccupancyEngine.itemSpan(item)
+                coords.first + sx <= 4 && coords.second + sy <= 6
+            },
+        )
+    }
+
+    @Test
+    fun `folderUnreadCount sums distinct visible child packages and respects notificationBadgesEnabled`() {
+        val pageId = PageId(1L)
+        val folderId = ItemId(99L)
+        val keyMailMain = ComponentKey("app.aurora.mail", "MainActivity", 0L)
+        val keyMailCompose = ComponentKey("app.aurora.mail", "ComposeActivity", 0L)
+        val keyChat = ComponentKey("app.aurora.chat", "MainActivity", 0L)
+        val keyHidden = ComponentKey("app.aurora.secret", "MainActivity", 0L)
+        val folder = WorkspaceItem.Folder(
+            id = folderId,
+            placement = ContainerPlacement.Desktop(pageId, 0, 1),
+            title = "Comms",
+            children = listOf(
+                WorkspaceItem.App(ItemId(1L), LeafPlacement.InFolder(folderId, 0), keyMailMain),
+                WorkspaceItem.App(ItemId(2L), LeafPlacement.InFolder(folderId, 1), keyMailCompose),
+                WorkspaceItem.App(ItemId(3L), LeafPlacement.InFolder(folderId, 2), keyChat),
+                WorkspaceItem.App(ItemId(4L), LeafPlacement.InFolder(folderId, 3), keyHidden),
+            ),
+        )
+        val catalog = mapOf(
+            keyMailMain to AppEntry(key = keyMailMain, label = "Mail", sortKey = "mail", libraryGroup = LibraryGroup.SOCIAL, isHidden = false),
+            keyMailCompose to AppEntry(key = keyMailCompose, label = "Compose", sortKey = "compose", libraryGroup = LibraryGroup.SOCIAL, isHidden = false),
+            keyChat to AppEntry(key = keyChat, label = "Chat", sortKey = "chat", libraryGroup = LibraryGroup.SOCIAL, isHidden = false),
+            keyHidden to AppEntry(key = keyHidden, label = "Secret", sortKey = "secret", libraryGroup = LibraryGroup.SOCIAL, isHidden = true),
+        )
+        val badges = mapOf(
+            "app.aurora.mail" to 3,
+            "app.aurora.chat" to 5,
+            "app.aurora.secret" to 12,
+        )
+
+        val disabledState = ShellUiState(
+            settings = LauncherSettings(notificationBadgesEnabled = false),
+            catalogByKey = catalog,
+            badgeCounts = badges,
+        )
+        assertEquals(0, disabledState.folderUnreadCount(folder))
+
+        val enabledState = disabledState.copy(
+            settings = LauncherSettings(notificationBadgesEnabled = true),
+        )
+        assertEquals(8, enabledState.folderUnreadCount(folder))
+    }
+
+    @Test
+    fun `uiState propagates v2_3 adaptive accent, home layout, liquid glass, and folder cover settings`() = runTest {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        settingsRepository.updateSettings {
+            it.copy(
+                wallpaperStyle = WallpaperStyle.SOLAR_FLARE,
+                wallpaperAdaptiveAccent = true,
+                homeLayoutStyle = HomeLayoutStyle.THUMB_REACH,
+                iconVisualStyle = IconVisualStyle.LIQUID_GLASS,
+                folderCoverStyle = FolderCoverStyle.COVER_FIRST_APP,
+                showBottomSearchPill = true,
+            )
+        }
+        advanceUntilIdle()
+
+        val settings = viewModel.uiState.value.settings
+        assertEquals(WallpaperStyle.SOLAR_FLARE, settings.wallpaperStyle)
+        assertTrue(settings.wallpaperAdaptiveAccent)
+        assertEquals(HomeLayoutStyle.THUMB_REACH, settings.homeLayoutStyle)
+        assertEquals(IconVisualStyle.LIQUID_GLASS, settings.effectiveIconVisualStyle())
+        assertEquals(FolderCoverStyle.COVER_FIRST_APP, settings.folderCoverStyle)
+        assertTrue(settings.showBottomSearchPill)
     }
 }

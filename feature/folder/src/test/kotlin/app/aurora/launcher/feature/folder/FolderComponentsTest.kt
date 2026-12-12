@@ -1,9 +1,13 @@
 package app.aurora.launcher.feature.folder
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
+import app.aurora.launcher.core.model.FolderCoverStyle
 import app.aurora.launcher.core.model.IconOverrideSpec
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.PageId
@@ -214,6 +218,26 @@ class FolderComponentsTest {
         assertFalse(foldablePortrait.isLandscape)
         assertEquals(3, foldablePortrait.columns)
         assertEquals(360, foldablePortrait.maxWidthDp)
+
+        val tabletPortrait = computeFolderModalLayoutMetrics(screenWidthDp = 800, screenHeightDp = 1280)
+        assertFalse(tabletPortrait.isLandscape)
+        assertFalse(tabletPortrait.isCompactHeight)
+        assertEquals(4, tabletPortrait.columns)
+        assertEquals(460, tabletPortrait.maxWidthDp)
+    }
+
+    @Test
+    fun clampFolderTitleDraftPreservesCursorAndSafelyBoundsLongInput() {
+        val normal = TextFieldValue(text = "Social", selection = TextRange(6), composition = TextRange(0, 6))
+        assertEquals(normal, clampFolderTitleDraft(normal))
+
+        val tooLongText = "A".repeat(42)
+        val clamped = clampFolderTitleDraft(
+            TextFieldValue(text = tooLongText, selection = TextRange(42), composition = TextRange(30, 42)),
+        )
+        assertEquals(36, clamped.text.length)
+        assertEquals(TextRange(36), clamped.selection)
+        assertEquals(TextRange(30, 36), clamped.composition)
     }
 
     @Test
@@ -231,5 +255,69 @@ class FolderComponentsTest {
         assertEquals("Work Chat", resolveFolderChildLabel(childApp1.component, entry, customLabels))
         assertEquals("Original App", resolveFolderChildLabel(childApp1.component, entry, emptyMap()))
         assertEquals("com.example.app2", resolveFolderChildLabel(childApp2.component, null, customLabels))
+    }
+
+    @Test
+    fun previewChildrenForCoverStyleSelectsExpectedSlicesAndHandlesEmptyAndSingleChild() {
+        val manyChildren = (1..12).map { idx ->
+            WorkspaceItem.App(
+                id = ItemId(idx.toLong()),
+                placement = LeafPlacement.InFolder(folderId, idx - 1),
+                component = ComponentKey("pkg.$idx", "Main", 0L),
+            )
+        }
+        assertEquals(9, previewChildrenForCoverStyle(manyChildren, FolderCoverStyle.GRID_3X3).size)
+        assertEquals(4, previewChildrenForCoverStyle(manyChildren, FolderCoverStyle.LARGE_2X2).size)
+        assertEquals(1, previewChildrenForCoverStyle(manyChildren, FolderCoverStyle.COVER_FIRST_APP).size)
+        assertEquals(ItemId(1L), previewChildrenForCoverStyle(manyChildren, FolderCoverStyle.COVER_FIRST_APP).first().id)
+
+        assertTrue(previewChildrenForCoverStyle(emptyList(), FolderCoverStyle.GRID_3X3).isEmpty())
+        assertTrue(previewChildrenForCoverStyle(emptyList(), FolderCoverStyle.LARGE_2X2).isEmpty())
+        assertTrue(previewChildrenForCoverStyle(emptyList(), FolderCoverStyle.COVER_FIRST_APP).isEmpty())
+
+        val single = listOf(childApp1)
+        assertEquals(single, previewChildrenForCoverStyle(single, FolderCoverStyle.LARGE_2X2))
+        assertEquals(single, previewChildrenForCoverStyle(single, FolderCoverStyle.COVER_FIRST_APP))
+    }
+
+    @Test
+    fun resolveEffectiveIconVisualStyleRespectsExplicitStyleAndLegacyMonochromeFallback() {
+        assertEquals(
+            IconVisualStyle.LIQUID_GLASS,
+            resolveEffectiveIconVisualStyle(IconVisualStyle.LIQUID_GLASS, monochromeIcons = true),
+        )
+        assertEquals(
+            IconVisualStyle.ORIGINAL,
+            resolveEffectiveIconVisualStyle(IconVisualStyle.ORIGINAL, monochromeIcons = true),
+        )
+        assertEquals(
+            IconVisualStyle.MONOCHROME,
+            resolveEffectiveIconVisualStyle(null, monochromeIcons = true),
+        )
+        assertEquals(
+            IconVisualStyle.ORIGINAL,
+            resolveEffectiveIconVisualStyle(null, monochromeIcons = false),
+        )
+    }
+
+    @Test
+    fun formatFolderCountBadgeHandlesZeroNormalAndOverflowCounts() {
+        assertNull(formatFolderCountBadge(0))
+        assertNull(formatFolderCountBadge(-1))
+        assertEquals("1", formatFolderCountBadge(1))
+        assertEquals("12", formatFolderCountBadge(12))
+        assertEquals("99", formatFolderCountBadge(99))
+        assertEquals("99+", formatFolderCountBadge(100))
+    }
+
+    @Test
+    fun clampFolderTitleDraftSanitizesPastedLineBreaks() {
+        val pasted = TextFieldValue(
+            text = "Work\nTools\rDesk",
+            selection = TextRange(15),
+        )
+        val clamped = clampFolderTitleDraft(pasted)
+        assertEquals("Work Tools Desk", clamped.text)
+        assertEquals(TextRange(15), clamped.selection)
     }
 }

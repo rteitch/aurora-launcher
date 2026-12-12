@@ -58,6 +58,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.SortByAlpha
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -80,9 +81,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -91,14 +94,18 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -119,9 +126,11 @@ import app.aurora.launcher.core.designsystem.resolveIconShape
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.FolderCoverStyle
 import app.aurora.launcher.core.model.GlassTier
 import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.IconShapeOption
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.platform.IconCacheAndLoader
@@ -141,13 +150,69 @@ internal fun computeFolderModalLayoutMetrics(
     screenHeightDp: Int,
 ): FolderModalLayoutMetrics {
     val isLandscape = screenWidthDp > screenHeightDp && screenWidthDp >= 600
+    val isPortraitTablet = !isLandscape && screenWidthDp >= 720
     val isCompactHeight = screenHeightDp < 500
     return FolderModalLayoutMetrics(
         isLandscape = isLandscape,
         isCompactHeight = isCompactHeight,
-        columns = if (isLandscape) 5 else 3,
-        maxWidthDp = if (isLandscape) 560 else 360,
+        columns = when {
+            isLandscape -> 5
+            isPortraitTablet -> 4
+            else -> 3
+        },
+        maxWidthDp = when {
+            isLandscape -> 560
+            isPortraitTablet -> 460
+            else -> 360
+        },
     )
+}
+
+internal fun clampFolderTitleDraft(
+    value: TextFieldValue,
+    maxLength: Int = 36,
+): TextFieldValue {
+    val hasLineBreaks = value.text.indexOf('\n') >= 0 || value.text.indexOf('\r') >= 0
+    if (!hasLineBreaks && value.text.length <= maxLength) return value
+    val sanitized = if (hasLineBreaks) {
+        value.text.replace('\r', ' ').replace('\n', ' ')
+    } else {
+        value.text
+    }
+    val clamped = sanitized.take(maxLength)
+    return value.copy(
+        text = clamped,
+        selection = TextRange(
+            value.selection.start.coerceIn(0, clamped.length),
+            value.selection.end.coerceIn(0, clamped.length),
+        ),
+        composition = value.composition?.let { comp ->
+            TextRange(
+                comp.start.coerceIn(0, clamped.length),
+                comp.end.coerceIn(0, clamped.length),
+            )
+        },
+    )
+}
+
+internal fun resolveEffectiveIconVisualStyle(
+    iconVisualStyle: IconVisualStyle?,
+    monochromeIcons: Boolean,
+): IconVisualStyle = iconVisualStyle ?: if (monochromeIcons) IconVisualStyle.MONOCHROME else IconVisualStyle.ORIGINAL
+
+internal fun previewChildrenForCoverStyle(
+    children: List<WorkspaceItem.App>,
+    style: FolderCoverStyle,
+): List<WorkspaceItem.App> = when (style) {
+    FolderCoverStyle.GRID_3X3 -> children.take(9)
+    FolderCoverStyle.LARGE_2X2 -> children.take(4)
+    FolderCoverStyle.COVER_FIRST_APP -> children.take(1)
+}
+
+internal fun formatFolderCountBadge(count: Int): String? = when {
+    count <= 0 -> null
+    count > 99 -> "99+"
+    else -> count.toString()
 }
 
 internal fun resolveFolderChildLabel(
@@ -188,22 +253,71 @@ fun FolderTilePreview(
     monochromeIcons: Boolean = false,
     badgeCount: Int = 0,
     iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
+    folderCoverStyle: FolderCoverStyle = FolderCoverStyle.GRID_3X3,
+    iconVisualStyle: IconVisualStyle? = null,
 ) {
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
     val shape = remember(iconShape) { resolveIconShape(iconShape) }
+    val miniSquircleShape = remember { resolveIconShape(IconShapeOption.SQUIRCLE) }
+    val effectiveVisualStyle = remember(iconVisualStyle, monochromeIcons) {
+        resolveEffectiveIconVisualStyle(iconVisualStyle, monochromeIcons)
+    }
+    val isMonochrome = effectiveVisualStyle == IconVisualStyle.MONOCHROME
+    val isLiquidGlass = effectiveVisualStyle == IconVisualStyle.LIQUID_GLASS
     val displayTitle = folder.title.ifBlank { stringResource(R.string.folder_default_name) }
     val folderSummary = stringResource(R.string.a11y_folder_summary, displayTitle, folder.children.size)
     val unreadSuffix = if (badgeCount > 0) stringResource(R.string.a11y_badge_unread, badgeCount) else null
     val fullContentDescription = remember(folderSummary, unreadSuffix) {
         if (unreadSuffix != null) "$folderSummary, $unreadSuffix" else folderSummary
     }
-    val monochromeFilter: ColorFilter? = remember(monochromeIcons) {
-        if (monochromeIcons) {
+    val monochromeFilter: ColorFilter? = remember(isMonochrome) {
+        if (isMonochrome) {
             ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
         } else {
             null
         }
+    }
+    val glassContainerBrush = remember(palette.isDark, palette.glassFill, palette.glassHairline, palette.accent) {
+        Brush.verticalGradient(
+            colors = listOf(
+                palette.glassHairline.copy(alpha = if (palette.isDark) 0.24f else 0.72f),
+                palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.14f),
+                palette.glassFill.copy(alpha = if (palette.isDark) 0.56f else 0.54f),
+            ),
+        )
+    }
+    val glassBorderBrush = remember(palette.isDark, palette.glassHairline, palette.accent, palette.outline) {
+        Brush.verticalGradient(
+            colors = listOf(
+                palette.glassHairline.copy(alpha = if (palette.isDark) 0.78f else 0.90f),
+                palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.32f),
+                palette.outline.copy(alpha = if (palette.isDark) 0.32f else 0.45f),
+            ),
+        )
+    }
+    val glassSheenBrush = remember(palette.isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.24f),
+                Color.Transparent,
+                Color.Transparent,
+            ),
+        )
+    }
+    val standardBorderColor = if (palette.isDark) {
+        palette.glassHairline.copy(alpha = 0.45f)
+    } else {
+        palette.outline.copy(alpha = 0.42f)
+    }
+    val containerSurfaceModifier = if (isLiquidGlass) {
+        Modifier
+            .background(glassContainerBrush)
+            .border(1.dp, glassBorderBrush, shape)
+    } else {
+        Modifier
+            .background(palette.surfaceVariant.copy(alpha = if (isMonochrome) 0.94f else 0.92f))
+            .border(1.dp, standardBorderColor, shape)
     }
 
     val rotationAnim = if (isEditMode && !reduceMotion) {
@@ -252,61 +366,292 @@ fun FolderTilePreview(
             contentAlignment = Alignment.Center,
             modifier = Modifier.graphicsLayer { rotationZ = rotationAnim?.value ?: 0f },
         ) {
-            val innerPadding = (iconSize * 0.1f).coerceIn(3.dp, 6.dp)
-            val cellGap = if (iconSize < 42.dp) 1.5.dp else 2.dp
-            val miniRadius = if (iconSize < 42.dp) 3.dp else 4.dp
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .sizeIn(maxWidth = iconSize, maxHeight = iconSize)
-                    .aspectRatio(1f)
-                    .clip(shape)
-                    .background(palette.surfaceVariant.copy(alpha = 0.92f))
-                    .border(1.dp, palette.glassHairline.copy(alpha = 0.45f), shape)
-                    .padding(innerPadding),
-            ) {
-                val previewChildren = remember(folder.children) { folder.children.take(9) }
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(cellGap),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    for (row in 0 until 3) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(cellGap),
+            val previewChildren = remember(folder.children, folderCoverStyle) {
+                previewChildrenForCoverStyle(folder.children, folderCoverStyle)
+            }
+            when (folderCoverStyle) {
+                FolderCoverStyle.COVER_FIRST_APP -> {
+                    val topCardOffset = (iconSize * 0.08f).coerceIn(3.dp, 5.dp)
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(maxWidth = iconSize, maxHeight = iconSize)
+                            .aspectRatio(1f),
+                    ) {
+                        // Subtle stacked-card top edge accent so users immediately recognize a cover folder
+                        Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth(0.76f)
+                                .height(14.dp)
+                                .clip(shape)
+                                .background(
+                                    when {
+                                        isLiquidGlass -> palette.glassHairline.copy(alpha = if (palette.isDark) 0.26f else 0.68f)
+                                        palette.isDark -> palette.surfaceVariant.copy(alpha = 0.62f)
+                                        else -> palette.surface.copy(alpha = 0.88f)
+                                    },
+                                )
+                                .border(0.75.dp, standardBorderColor, shape),
+                        )
+
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = topCardOffset)
+                                .clip(shape)
+                                .then(containerSurfaceModifier),
                         ) {
-                            for (col in 0 until 3) {
-                                val idx = row * 3 + col
-                                val child = previewChildren.getOrNull(idx)
+                            val firstChild = previewChildren.firstOrNull()
+                            if (firstChild != null) {
+                                val bmp = rememberAppIcon(
+                                    iconLoader = iconLoader,
+                                    key = firstChild.component,
+                                    iconPackPackage = iconPackPackage,
+                                    overrideSpec = iconOverrides[firstChild.component],
+                                )
+                                val coverInset = if (isLiquidGlass) (iconSize * 0.07f).coerceIn(3.dp, 5.dp) else 0.dp
                                 Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .aspectRatio(1f)
-                                        .clip(RoundedCornerShape(miniRadius)),
+                                        .fillMaxSize()
+                                        .padding(coverInset)
+                                        .clip(shape),
                                 ) {
-                                    if (child != null) {
-                                        val bmp = rememberAppIcon(
-                                            iconLoader = iconLoader,
-                                            key = child.component,
-                                            iconPackPackage = iconPackPackage,
-                                            overrideSpec = iconOverrides[child.component],
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            colorFilter = monochromeFilter,
+                                            filterQuality = FilterQuality.High,
+                                            modifier = Modifier.fillMaxSize(),
                                         )
-                                        if (bmp != null) {
-                                            Image(
-                                                bitmap = bmp,
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                colorFilter = monochromeFilter,
-                                                modifier = Modifier.fillMaxSize(),
-                                            )
-                                        } else {
+                                        if (isLiquidGlass) {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxSize()
-                                                    .background(palette.accent.copy(alpha = 0.35f)),
+                                                    .background(glassSheenBrush),
                                             )
+                                        }
+                                    } else {
+                                        val fallbackChar = remember(displayTitle) {
+                                            displayTitle.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "F"
+                                        }
+                                        Text(
+                                            text = fallbackChar,
+                                            style = AuroraTypography.titleMedium,
+                                            color = palette.accent,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.FolderOpen,
+                                    contentDescription = null,
+                                    tint = palette.onSurfaceSecondary,
+                                    modifier = Modifier.size((iconSize * 0.42f).coerceIn(18.dp, 28.dp)),
+                                )
+                            }
+                        }
+
+                        val countBadge = formatFolderCountBadge(folder.children.size)
+                        if (countBadge != null) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(1.dp)
+                                    .defaultMinSize(minWidth = 18.dp, minHeight = 16.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surface.copy(alpha = 0.94f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isLiquidGlass) palette.accent.copy(alpha = 0.72f) else palette.outline.copy(alpha = 0.65f),
+                                        shape = CircleShape,
+                                    )
+                                    .padding(horizontal = 4.dp),
+                            ) {
+                                Text(
+                                    text = countBadge,
+                                    style = AuroraTypography.labelSmall,
+                                    color = palette.onSurface,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                FolderCoverStyle.LARGE_2X2 -> {
+                    val bentoPadding = (iconSize * 0.09f).coerceIn(3.dp, 6.dp)
+                    val bentoGap = if (iconSize < 44.dp) 3.dp else 4.dp
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .sizeIn(maxWidth = iconSize, maxHeight = iconSize)
+                            .aspectRatio(1f)
+                            .clip(shape)
+                            .then(containerSurfaceModifier)
+                            .padding(bentoPadding),
+                    ) {
+                        if (previewChildren.isEmpty()) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = null,
+                                tint = palette.onSurfaceSecondary,
+                                modifier = Modifier.size((iconSize * 0.42f).coerceIn(18.dp, 28.dp)),
+                            )
+                        } else {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(bentoGap),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                for (row in 0 until 2) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(bentoGap),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth(),
+                                    ) {
+                                        for (col in 0 until 2) {
+                                            val idx = row * 2 + col
+                                            val child = previewChildren.getOrNull(idx)
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(1f)
+                                                    .clip(miniSquircleShape)
+                                                    .then(
+                                                        if (child != null && isLiquidGlass) {
+                                                            Modifier
+                                                                .background(palette.surface.copy(alpha = 0.24f))
+                                                                .border(0.5.dp, palette.glassHairline.copy(alpha = 0.5f), miniSquircleShape)
+                                                        } else {
+                                                            Modifier
+                                                        },
+                                                    ),
+                                            ) {
+                                                if (child != null) {
+                                                    val bmp = rememberAppIcon(
+                                                        iconLoader = iconLoader,
+                                                        key = child.component,
+                                                        iconPackPackage = iconPackPackage,
+                                                        overrideSpec = iconOverrides[child.component],
+                                                    )
+                                                    if (bmp != null) {
+                                                        Image(
+                                                            bitmap = bmp,
+                                                            contentDescription = null,
+                                                            contentScale = ContentScale.Crop,
+                                                            colorFilter = monochromeFilter,
+                                                            filterQuality = FilterQuality.High,
+                                                            modifier = Modifier.fillMaxSize(),
+                                                        )
+                                                        if (isLiquidGlass) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .fillMaxSize()
+                                                                    .background(glassSheenBrush),
+                                                            )
+                                                        }
+                                                    } else {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxSize()
+                                                                .background(palette.accent.copy(alpha = 0.35f)),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                FolderCoverStyle.GRID_3X3 -> {
+                    val innerPadding = (iconSize * 0.1f).coerceIn(3.dp, 6.dp)
+                    val cellGap = if (iconSize < 42.dp) 1.5.dp else 2.dp
+                    val miniRadius = if (iconSize < 42.dp) 3.dp else 4.dp
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .sizeIn(maxWidth = iconSize, maxHeight = iconSize)
+                            .aspectRatio(1f)
+                            .clip(shape)
+                            .then(containerSurfaceModifier)
+                            .padding(innerPadding),
+                    ) {
+                        if (previewChildren.isEmpty()) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = null,
+                                tint = palette.onSurfaceSecondary,
+                                modifier = Modifier.size((iconSize * 0.42f).coerceIn(18.dp, 28.dp)),
+                            )
+                        } else {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(cellGap),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                for (row in 0 until 3) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(cellGap),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxWidth(),
+                                    ) {
+                                        for (col in 0 until 3) {
+                                            val idx = row * 3 + col
+                                            val child = previewChildren.getOrNull(idx)
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(1f)
+                                                    .clip(RoundedCornerShape(miniRadius))
+                                                    .then(
+                                                        if (child != null && isLiquidGlass) {
+                                                            Modifier.border(
+                                                                width = 0.5.dp,
+                                                                color = palette.glassHairline.copy(alpha = 0.42f),
+                                                                shape = RoundedCornerShape(miniRadius),
+                                                            )
+                                                        } else {
+                                                            Modifier
+                                                        },
+                                                    ),
+                                            ) {
+                                                if (child != null) {
+                                                    val bmp = rememberAppIcon(
+                                                        iconLoader = iconLoader,
+                                                        key = child.component,
+                                                        iconPackPackage = iconPackPackage,
+                                                        overrideSpec = iconOverrides[child.component],
+                                                    )
+                                                    if (bmp != null) {
+                                                        Image(
+                                                            bitmap = bmp,
+                                                            contentDescription = null,
+                                                            contentScale = ContentScale.Crop,
+                                                            colorFilter = monochromeFilter,
+                                                            filterQuality = FilterQuality.High,
+                                                            modifier = Modifier.fillMaxSize(),
+                                                        )
+                                                    } else {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxSize()
+                                                                .background(palette.accent.copy(alpha = 0.35f)),
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -407,13 +752,22 @@ fun FolderOverlayModal(
     onAuthenticateBiometric: (suspend (String, String) -> Boolean)? = null,
     customAppLabels: Map<String, String> = emptyMap(),
     onRenameApp: ((ComponentKey, String?) -> Unit)? = null,
+    iconVisualStyle: IconVisualStyle? = null,
 ) {
     val visible = folder != null
     val reduceMotion = AuroraTheme.reduceMotion
     val palette = AuroraTheme.palette
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+
+    val dismissWithFocusClear: () -> Unit = {
+        keyboardController?.hide()
+        focusManager.clearFocus(force = true)
+        onDismiss()
+    }
 
     if (visible) {
-        BackHandler(onBack = onDismiss)
+        BackHandler(onBack = dismissWithFocusClear)
     }
 
     AnimatedVisibility(
@@ -427,15 +781,22 @@ fun FolderOverlayModal(
             filterVisibleFolderChildren(activeFolder.children, catalogByKey)
         }
         var isEditingTitle by rememberSaveable(activeFolder.id.value) { mutableStateOf(false) }
-        var draftTitle by rememberSaveable(activeFolder.id.value, activeFolder.title) {
-            mutableStateOf(activeFolder.title.ifBlank { fallbackTitle })
+        // Stable key on folder ID only (not activeFolder.title) + synchronous TextFieldValue keeps IME cursor steady while typing.
+        var draftTitle by rememberSaveable(activeFolder.id.value, stateSaver = TextFieldValue.Saver) {
+            val initialTitle = activeFolder.title.ifBlank { fallbackTitle }
+            mutableStateOf(
+                TextFieldValue(
+                    text = initialTitle,
+                    selection = TextRange(initialTitle.length),
+                ),
+            )
         }
-        var selectedChildForAction by remember { mutableStateOf<WorkspaceItem.App?>(null) }
-        var childShortcuts by remember { mutableStateOf<List<AppShortcutItem>>(emptyList()) }
+        var selectedChildForAction by remember(activeFolder.id.value) { mutableStateOf<WorkspaceItem.App?>(null) }
+        var childShortcuts by remember(activeFolder.id.value) { mutableStateOf<List<AppShortcutItem>>(emptyList()) }
         var renameTarget by remember(activeFolder.id.value) { mutableStateOf<Pair<ComponentKey, String>?>(null) }
-        var iconOverrideTarget by remember { mutableStateOf<Pair<ComponentKey, String>?>(null) }
-        var uninstallConfirmTarget by remember { mutableStateOf<Pair<ComponentKey, String>?>(null) }
-        var pendingPhotoPickTarget by remember { mutableStateOf<ComponentKey?>(null) }
+        var iconOverrideTarget by remember(activeFolder.id.value) { mutableStateOf<Pair<ComponentKey, String>?>(null) }
+        var uninstallConfirmTarget by remember(activeFolder.id.value) { mutableStateOf<Pair<ComponentKey, String>?>(null) }
+        var pendingPhotoPickTarget by remember(activeFolder.id.value) { mutableStateOf<ComponentKey?>(null) }
         val scope = rememberCoroutineScope()
 
         val iconUpdatedNotice = stringResource(R.string.icon_override_updated_notice)
@@ -486,10 +847,34 @@ fun FolderOverlayModal(
 
         LaunchedEffect(activeFolder.id.value, isEditingTitle) {
             if (isEditingTitle) {
-                runCatching { renameFocusRequester.requestFocus() }
+                val focused = runCatching {
+                    renameFocusRequester.requestFocus()
+                    true
+                }.getOrDefault(false)
+                if (focused) {
+                    keyboardController?.show()
+                }
             } else {
                 runCatching { modalFocusRequester.requestFocus() }
             }
+        }
+
+        val cancelTitleEdit: () -> Unit = {
+            val resetTitle = activeFolder.title.ifBlank { fallbackTitle }
+            draftTitle = TextFieldValue(
+                text = resetTitle,
+                selection = TextRange(resetTitle.length),
+            )
+            isEditingTitle = false
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
+        }
+
+        val commitTitleEdit: () -> Unit = {
+            onRenameFolder(activeFolder.id, draftTitle.text.trim().ifBlank { fallbackTitle })
+            isEditingTitle = false
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
         }
 
         BackHandler(enabled = uninstallConfirmTarget != null) {
@@ -505,8 +890,7 @@ fun FolderOverlayModal(
             selectedChildForAction = null
         }
         BackHandler(enabled = isEditingTitle) {
-            draftTitle = activeFolder.title.ifBlank { fallbackTitle }
-            isEditingTitle = false
+            cancelTitleEdit()
         }
 
         val configuration = LocalConfiguration.current
@@ -516,10 +900,14 @@ fun FolderOverlayModal(
                 screenHeightDp = configuration.screenHeightDp,
             )
         }
-        val maxGridHeight = (configuration.screenHeightDp * 0.54f).coerceIn(132f, 360f).dp
+        val maxGridHeight = (configuration.screenHeightDp * 0.54f).coerceIn(132f, 440f).dp
         val isCompactModal = folderLayout.isCompactHeight
         val modalPadding = if (isCompactModal) AuroraSpacing.md else AuroraSpacing.lg
-        val effectiveIconSize = if (isCompactModal) iconSize.coerceAtMost(48.dp) else iconSize
+        val effectiveIconSize = if (isCompactModal) {
+            iconSize.coerceIn(44.dp, 48.dp)
+        } else {
+            iconSize.coerceIn(48.dp, 64.dp)
+        }
 
         Box(
             contentAlignment = Alignment.Center,
@@ -538,11 +926,8 @@ fun FolderOverlayModal(
                                 renameTarget != null -> renameTarget = null
                                 iconOverrideTarget != null -> iconOverrideTarget = null
                                 selectedChildForAction != null -> selectedChildForAction = null
-                                isEditingTitle -> {
-                                    draftTitle = activeFolder.title.ifBlank { fallbackTitle }
-                                    isEditingTitle = false
-                                }
-                                else -> onDismiss()
+                                isEditingTitle -> cancelTitleEdit()
+                                else -> dismissWithFocusClear()
                             }
                         }
                         true
@@ -553,7 +938,7 @@ fun FolderOverlayModal(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss,
+                    onClick = dismissWithFocusClear,
                 )
                 .padding(modalPadding),
         ) {
@@ -572,7 +957,15 @@ fun FolderOverlayModal(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(palette.surface.copy(alpha = if (glassTier == GlassTier.TIER_C_SOLID) 0.98f else 0.84f))
+                        .background(
+                            palette.surface.copy(
+                                alpha = when {
+                                    glassTier == GlassTier.TIER_C_SOLID -> 0.98f
+                                    palette.isDark -> 0.86f
+                                    else -> 0.95f
+                                },
+                            ),
+                        )
                         .padding(modalPadding),
                     verticalArrangement = Arrangement.spacedBy(if (isCompactModal) AuroraSpacing.sm else AuroraSpacing.md),
                 ) {
@@ -584,25 +977,33 @@ fun FolderOverlayModal(
                         if (isEditingTitle) {
                             OutlinedTextField(
                                 value = draftTitle,
-                                onValueChange = { draftTitle = it.take(36) },
+                                onValueChange = { next ->
+                                    draftTitle = clampFolderTitleDraft(next)
+                                },
                                 singleLine = true,
                                 label = { Text(stringResource(R.string.folder_rename_label)) },
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 keyboardActions = KeyboardActions(
-                                    onDone = {
-                                        onRenameFolder(activeFolder.id, draftTitle.trim().ifBlank { fallbackTitle })
-                                        isEditingTitle = false
-                                    },
+                                    onDone = { commitTitleEdit() },
                                 ),
+                                shape = RoundedCornerShape(AuroraRadii.input),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .focusRequester(renameFocusRequester),
+                                    .focusRequester(renameFocusRequester)
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        val isEnter = keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter
+                                        if (isEnter && (keyEvent.type == KeyEventType.KeyDown || keyEvent.type == KeyEventType.KeyUp)) {
+                                            if (keyEvent.type == KeyEventType.KeyUp) {
+                                                commitTitleEdit()
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    },
                             )
                             IconButton(
-                                onClick = {
-                                    onRenameFolder(activeFolder.id, draftTitle.trim().ifBlank { fallbackTitle })
-                                    isEditingTitle = false
-                                },
+                                onClick = commitTitleEdit,
                                 modifier = Modifier
                                     .defaultMinSize(
                                         minWidth = AuroraSpacing.minTouchTarget,
@@ -617,10 +1018,7 @@ fun FolderOverlayModal(
                                 )
                             }
                             IconButton(
-                                onClick = {
-                                    draftTitle = activeFolder.title.ifBlank { fallbackTitle }
-                                    isEditingTitle = false
-                                },
+                                onClick = cancelTitleEdit,
                                 modifier = Modifier
                                     .defaultMinSize(
                                         minWidth = AuroraSpacing.minTouchTarget,
@@ -650,7 +1048,14 @@ fun FolderOverlayModal(
                                 )
                             }
                             IconButton(
-                                onClick = { isEditingTitle = true },
+                                onClick = {
+                                    val currentTitle = activeFolder.title.ifBlank { fallbackTitle }
+                                    draftTitle = TextFieldValue(
+                                        text = currentTitle,
+                                        selection = TextRange(currentTitle.length),
+                                    )
+                                    isEditingTitle = true
+                                },
                                 modifier = Modifier
                                     .defaultMinSize(
                                         minWidth = AuroraSpacing.minTouchTarget,
@@ -682,7 +1087,7 @@ fun FolderOverlayModal(
                                 }
                             }
                             IconButton(
-                                onClick = onDismiss,
+                                onClick = dismissWithFocusClear,
                                 modifier = Modifier
                                     .defaultMinSize(
                                         minWidth = AuroraSpacing.minTouchTarget,
@@ -700,46 +1105,72 @@ fun FolderOverlayModal(
                     }
 
                     val removeLabel = stringResource(R.string.folder_remove_item)
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(folderLayout.columns),
-                        contentPadding = PaddingValues(vertical = AuroraSpacing.xs),
-                        verticalArrangement = Arrangement.spacedBy(if (isCompactModal) AuroraSpacing.sm else AuroraSpacing.md),
-                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = maxGridHeight),
-                    ) {
-                        items(visibleChildren, key = { it.id.value }) { child ->
-                            val entry = catalogByKey[child.component]
-                            val label = resolveFolderChildLabel(child.component, entry, customAppLabels)
-                            val bmp = rememberAppIcon(
-                                iconLoader = iconLoader,
-                                key = child.component,
-                                iconPackPackage = iconPackPackage,
-                                overrideSpec = iconOverrides[child.component],
+                    if (visibleChildren.isEmpty()) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = AuroraSpacing.lg, horizontal = AuroraSpacing.sm),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = null,
+                                tint = palette.onSurfaceSecondary,
+                                modifier = Modifier.size(32.dp),
                             )
-                            val badge = badgeCounts[child.component.packageName] ?: 0
-                            AppIconTile(
-                                label = label,
-                                iconBitmap = bmp,
-                                iconSize = effectiveIconSize,
-                                showLabel = true,
-                                iconShape = iconShape,
-                                monochromeEnabled = monochromeIcons,
-                                isSuspendedOrPaused = entry?.isSuspended == true || entry?.isQuietModePaused == true,
-                                isLocked = entry?.isLocked == true,
-                                badgeCount = badge,
-                                profileBadge = entry?.profileBadge ?: app.aurora.launcher.core.model.ProfileBadge.PERSONAL,
-                                useWallpaperScrimForLabel = false,
-                                accessibilityActions = listOf(
-                                    CustomAccessibilityAction(removeLabel) {
-                                        onRemoveChildFromFolder(child.id)
-                                        true
-                                    },
-                                ),
-                                onClick = { onAppClick(child.component) },
-                                onLongClick = { selectedChildForAction = child },
-                            )
+                            if (activeFolder.children.isNotEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.library_empty_body),
+                                    style = AuroraTypography.bodyMedium,
+                                    color = palette.onSurfaceSecondary,
+                                )
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(folderLayout.columns),
+                            contentPadding = PaddingValues(vertical = AuroraSpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(if (isCompactModal) AuroraSpacing.sm else AuroraSpacing.md),
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .heightIn(max = maxGridHeight),
+                        ) {
+                            items(visibleChildren, key = { it.id.value }) { child ->
+                                val entry = catalogByKey[child.component]
+                                val label = resolveFolderChildLabel(child.component, entry, customAppLabels)
+                                val bmp = rememberAppIcon(
+                                    iconLoader = iconLoader,
+                                    key = child.component,
+                                    iconPackPackage = iconPackPackage,
+                                    overrideSpec = iconOverrides[child.component],
+                                )
+                                val badge = badgeCounts[child.component.packageName] ?: 0
+                                AppIconTile(
+                                    label = label,
+                                    iconBitmap = bmp,
+                                    iconSize = effectiveIconSize,
+                                    showLabel = true,
+                                    iconShape = iconShape,
+                                    monochromeEnabled = monochromeIcons,
+                                    iconVisualStyle = iconVisualStyle,
+                                    isSuspendedOrPaused = entry?.isSuspended == true || entry?.isQuietModePaused == true,
+                                    isLocked = entry?.isLocked == true,
+                                    badgeCount = badge,
+                                    profileBadge = entry?.profileBadge ?: app.aurora.launcher.core.model.ProfileBadge.PERSONAL,
+                                    useWallpaperScrimForLabel = false,
+                                    accessibilityActions = listOf(
+                                        CustomAccessibilityAction(removeLabel) {
+                                            onRemoveChildFromFolder(child.id)
+                                            true
+                                        },
+                                    ),
+                                    onClick = { onAppClick(child.component) },
+                                    onLongClick = { selectedChildForAction = child },
+                                )
+                            }
                         }
                     }
                 }

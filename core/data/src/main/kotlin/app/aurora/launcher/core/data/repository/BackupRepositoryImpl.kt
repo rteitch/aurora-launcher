@@ -12,6 +12,7 @@ import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.WallpaperStyle
@@ -40,11 +41,6 @@ class BackupRepositoryImpl @Inject constructor(
     ): String {
         val gridSpec = currentSettings.effectiveGridSpec(isTabletViewport = isTabletViewport)
         val snapshot = workspaceRepository.loadCurrentSnapshot(gridSpec)
-        val sanitizedStyle = if (currentSettings.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE) {
-            WallpaperStyle.BOREALIS_TWILIGHT
-        } else {
-            currentSettings.wallpaperStyle
-        }
         val payload = AuroraBackupPayload(
             exportedAtEpochMs = System.currentTimeMillis(),
             gridColumns = gridSpec.columns,
@@ -53,12 +49,7 @@ class BackupRepositoryImpl @Inject constructor(
             pages = snapshot.pages.map { BackupPageDto(it.id.value, it.position, it.items) },
             dockItems = snapshot.dockItems,
             // Exclude biometric lock state and device-local custom wallpaper path (prd.md 9.5)
-            settings = currentSettings.copy(
-                biometricAppLockEnabled = false,
-                wallpaperStyle = sanitizedStyle,
-                customWallpaperPath = null,
-                customWallpaperIsLight = false,
-            ),
+            settings = sanitizeExportedSettings(currentSettings),
         )
         val encoded = BackupPayloadCodec.encode(payload)
         return if (!passphrase.isNullOrBlank()) {
@@ -146,23 +137,15 @@ class BackupRepositoryImpl @Inject constructor(
             workspaceRepository.persistSnapshotInternal(restoredSnapshot)
         }
 
+        val restoredPageIds = restoredSnapshot.pages.map { it.id.value }.toSet()
         validated.settings?.let { importedSettings ->
             settingsRepository.updateSettings { prev ->
                 val existingCustomPath = prev.customWallpaperPath?.takeIf { File(it).exists() }
-                val resolvedWallpaperStyle = if (
-                    importedSettings.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE &&
-                    existingCustomPath == null
-                ) {
-                    WallpaperStyle.BOREALIS_TWILIGHT
-                } else {
-                    importedSettings.wallpaperStyle
-                }
-                importedSettings.copy(
-                    onboardingCompleted = true,
-                    biometricAppLockEnabled = prev.biometricAppLockEnabled,
-                    customWallpaperPath = existingCustomPath,
-                    customWallpaperIsLight = if (existingCustomPath != null) prev.customWallpaperIsLight else false,
-                    wallpaperStyle = resolvedWallpaperStyle,
+                sanitizeImportedSettings(
+                    importedSettings = importedSettings,
+                    prev = prev,
+                    restoredPageIds = restoredPageIds,
+                    existingCustomPath = existingCustomPath,
                 )
             }
         }
@@ -194,5 +177,65 @@ class BackupRepositoryImpl @Inject constructor(
         }
         settingsRepository.resetToDefaults()
         return allocatedWidgets
+    }
+
+    companion object {
+        private const val MAX_WALLPAPER_DIM_ALPHA = 0.55f
+
+        internal fun sanitizeExportedSettings(currentSettings: LauncherSettings): LauncherSettings {
+            val sanitizedStyle = if (currentSettings.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE) {
+                WallpaperStyle.BOREALIS_TWILIGHT
+            } else {
+                currentSettings.wallpaperStyle
+            }
+            return currentSettings.copy(
+                biometricAppLockEnabled = false,
+                wallpaperStyle = sanitizedStyle,
+                customWallpaperPath = null,
+                customWallpaperIsLight = false,
+            )
+        }
+
+        internal fun sanitizeImportedSettings(
+            importedSettings: LauncherSettings,
+            prev: LauncherSettings,
+            restoredPageIds: Set<Long>,
+            existingCustomPath: String?,
+        ): LauncherSettings {
+            val resolvedWallpaperStyle = if (
+                importedSettings.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE &&
+                existingCustomPath == null
+            ) {
+                WallpaperStyle.BOREALIS_TWILIGHT
+            } else {
+                importedSettings.wallpaperStyle
+            }
+            val safeDimAlpha = if (importedSettings.wallpaperDimAlpha.isFinite()) {
+                importedSettings.wallpaperDimAlpha.coerceIn(0f, MAX_WALLPAPER_DIM_ALPHA)
+            } else {
+                0f
+            }
+            val safeDefaultPageId = importedSettings.defaultHomePageId?.takeIf { it in restoredPageIds }
+            val filteredHiddenPages = importedSettings.hiddenPageIds.intersect(restoredPageIds)
+            val safeHiddenPages = if (restoredPageIds.isNotEmpty() && filteredHiddenPages.size >= restoredPageIds.size) {
+                emptySet()
+            } else {
+                filteredHiddenPages
+            }
+            val effectiveIconStyle = importedSettings.effectiveIconVisualStyle()
+            return importedSettings.copy(
+                onboardingCompleted = true,
+                biometricAppLockEnabled = prev.biometricAppLockEnabled,
+                customWallpaperPath = existingCustomPath,
+                customWallpaperIsLight = if (existingCustomPath != null) prev.customWallpaperIsLight else false,
+                wallpaperStyle = resolvedWallpaperStyle,
+                wallpaperDimAlpha = safeDimAlpha,
+                iconSizeDp = importedSettings.iconSizeDp.coerceIn(40, 84),
+                dockSlots = importedSettings.dockSlots.coerceIn(4, 6),
+                monochromeIcons = effectiveIconStyle == IconVisualStyle.MONOCHROME,
+                defaultHomePageId = safeDefaultPageId,
+                hiddenPageIds = safeHiddenPages,
+            )
+        }
     }
 }

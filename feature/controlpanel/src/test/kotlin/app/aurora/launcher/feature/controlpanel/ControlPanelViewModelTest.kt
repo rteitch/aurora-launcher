@@ -133,5 +133,85 @@ class ControlPanelViewModelTest {
         val freed = viewModel.boostRam()
         assertTrue(freed >= 1L)
     }
+
+    @Test
+    fun `computeControlPanelLayoutMetrics centers at 520dp and adapts tiles for compact landscape and tablet`() {
+        val portraitPhone = computeControlPanelLayoutMetrics(screenWidthDp = 411, screenHeightDp = 915)
+        assertFalse(portraitPhone.isCompactLandscape)
+        assertEquals(520, portraitPhone.maxWidthDp)
+        assertEquals(2, portraitPhone.tileColumns)
+        assertEquals(64, portraitPhone.tileMinHeightDp)
+
+        val compactLandscape = computeControlPanelLayoutMetrics(screenWidthDp = 800, screenHeightDp = 360)
+        assertTrue(compactLandscape.isCompactLandscape)
+        assertEquals(520, compactLandscape.maxWidthDp)
+        assertEquals(3, compactLandscape.tileColumns)
+        assertEquals(52, compactLandscape.tileMinHeightDp)
+
+        val tabletLandscape = computeControlPanelLayoutMetrics(screenWidthDp = 1280, screenHeightDp = 800)
+        assertFalse(tabletLandscape.isCompactLandscape)
+        assertEquals(520, tabletLandscape.maxWidthDp)
+        assertEquals(3, tabletLandscape.tileColumns)
+        assertEquals(64, tabletLandscape.tileMinHeightDp)
+    }
+
+    @Test
+    fun `volume and brightness percentage helpers clamp out-of-range inputs safely`() {
+        assertEquals(0, computeVolumePercent(volume = -3, maxVolume = 15))
+        assertEquals(100, computeVolumePercent(volume = 20, maxVolume = 15))
+        assertEquals(50, computeVolumePercent(volume = 5, maxVolume = 10))
+        assertEquals(0, computeVolumePercent(volume = 0, maxVolume = 0))
+
+        assertEquals(0, computeBrightnessPercent(brightness = 0))
+        assertEquals(0, computeBrightnessPercent(brightness = 10))
+        assertEquals(100, computeBrightnessPercent(brightness = 255))
+        assertEquals(100, computeBrightnessPercent(brightness = 400))
+    }
+
+    @Test
+    fun `setVolume and setBrightness clamp extremes and refresh updates state on reopen`() = runTest(testDispatcher) {
+        var refreshedCount = 0
+        val gateway = object : ControlPanelGateway() {
+            private val _mock = MutableStateFlow(
+                ControlPanelSnapshot(
+                    isTorchAvailable = true,
+                    isTorchOn = false,
+                    mediaVolume = 5,
+                    maxMediaVolume = 15,
+                    brightness = 120,
+                    canWriteSettings = false,
+                ),
+            )
+            override val state: StateFlow<ControlPanelSnapshot> = _mock.asStateFlow()
+            override fun refreshSnapshot() {
+                refreshedCount++
+                _mock.update { it.copy(canWriteSettings = true, mediaVolume = 8) }
+            }
+            override fun setMediaVolume(volume: Int): SystemResult<Unit> {
+                _mock.update { it.copy(mediaVolume = volume) }
+                return SystemResult.Success(Unit)
+            }
+            override fun setScreenBrightness(value: Int): SystemResult<Unit> {
+                _mock.update { it.copy(brightness = value) }
+                return SystemResult.Success(Unit)
+            }
+        }
+        val viewModel = ControlPanelViewModel(gateway)
+
+        viewModel.setVolume(99)
+        assertEquals(15, viewModel.state.value.mediaVolume)
+        viewModel.setVolume(-5)
+        assertEquals(0, viewModel.state.value.mediaVolume)
+
+        viewModel.setBrightness(500)
+        assertEquals(255, viewModel.state.value.brightness)
+        viewModel.setBrightness(0)
+        assertEquals(10, viewModel.state.value.brightness)
+
+        viewModel.refresh()
+        assertEquals(1, refreshedCount)
+        assertTrue(viewModel.state.value.canWriteSettings)
+        assertEquals(8, viewModel.state.value.mediaVolume)
+    }
 }
 

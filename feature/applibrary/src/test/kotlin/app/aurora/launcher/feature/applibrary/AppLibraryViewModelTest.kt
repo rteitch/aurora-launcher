@@ -5,6 +5,7 @@ import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.IconOverrideSpec
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.ProfileBadge
@@ -455,6 +456,85 @@ class AppLibraryViewModelTest {
         val resetState = viewModel.uiState.value
         assertFalse(resetState.settings.customAppLabels.containsKey(appA.key.asCompactKey()))
         assertEquals(listOf("A", "B"), resetState.alphabeticalSections.map { it.first })
+    }
+
+    @Test
+    fun `paused work apps surface isWorkProfilePaused and banner condition even when work list is non-empty`() = runTest(testDispatcher) {
+        val pausedWorkApp = appA.copy(
+            key = ComponentKey("com.work.docs", "Main", 10L),
+            label = "Work Docs",
+            sortKey = "work docs",
+            profileBadge = ProfileBadge.WORK,
+            isQuietModePaused = true,
+        )
+        val activeWorkApp = appB.copy(
+            key = ComponentKey("com.work.mail", "Main", 10L),
+            label = "Work Mail",
+            sortKey = "work mail",
+            profileBadge = ProfileBadge.WORK,
+            isQuietModePaused = false,
+        )
+        val settingsRepo = FakeSettingsRepository(
+            LauncherSettings(iconVisualStyle = IconVisualStyle.LIQUID_GLASS),
+        )
+        val viewModel = AppLibraryViewModel(
+            appCatalogRepository = FakeAppCatalogRepository(listOf(appA, activeWorkApp, pausedWorkApp)),
+            workspaceRepository = FakeWorkspaceRepository(),
+            settingsRepository = settingsRepo,
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            iconLoader = IconCacheAndLoader(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state.hasWorkProfile)
+        assertTrue(state.isWorkProfilePaused)
+        assertEquals(IconVisualStyle.LIQUID_GLASS, state.settings.effectiveIconVisualStyle())
+        assertTrue(shouldShowWorkProfilePausedBanner(selectedProfileTab = 1, isWorkProfilePaused = state.isWorkProfilePaused))
+        assertFalse(shouldShowWorkProfilePausedBanner(selectedProfileTab = 0, isWorkProfilePaused = state.isWorkProfilePaused))
+        assertFalse(shouldShowWorkProfilePausedBanner(selectedProfileTab = 1, isWorkProfilePaused = false))
+    }
+
+    @Test
+    fun `locking private space clears privateSpaceApps while keeping hasPrivateSpace visible`() = runTest(testDispatcher) {
+        val privateApp = appA.copy(
+            key = ComponentKey("com.private.wallet", "Main", 20L),
+            label = "Private Wallet",
+            sortKey = "private wallet",
+            profileBadge = ProfileBadge.PRIVATE,
+        )
+        val appCatalog = FakeAppCatalogRepository(listOf(appA, privateApp))
+        val viewModel = AppLibraryViewModel(
+            appCatalogRepository = appCatalog,
+            workspaceRepository = FakeWorkspaceRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            iconLoader = IconCacheAndLoader(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.hasPrivateSpace)
+        assertFalse(viewModel.uiState.value.isPrivateSpaceLocked)
+        assertEquals(1, viewModel.uiState.value.privateSpaceApps.size)
+
+        appCatalog.syncInstalledApps(listOf(appA, privateApp), isPrivateSpaceLocked = true)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.hasPrivateSpace)
+        assertTrue(viewModel.uiState.value.isPrivateSpaceLocked)
+        assertTrue(viewModel.uiState.value.privateSpaceApps.isEmpty())
     }
 }
 

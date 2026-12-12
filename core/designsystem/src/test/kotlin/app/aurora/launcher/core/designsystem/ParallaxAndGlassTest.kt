@@ -1,6 +1,10 @@
 package app.aurora.launcher.core.designsystem
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import app.aurora.launcher.core.model.GlassTier
+import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.WallpaperStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -168,5 +172,176 @@ class ParallaxAndGlassTest {
         assertTrue(shaderCodeWithoutComments.contains("half4 main(float2 fragCoord)"))
         assertTrue(shaderCodeWithoutComments.contains("surfaceRgb * outAlpha"))
         assertFalse(shaderCodeWithoutComments.contains("pow("))
+    }
+
+    @Test
+    fun `computeDepthPlaneOffsets returns Zero when disabled, idle, or given invalid bounds`() {
+        assertEquals(
+            DepthPlaneOffsets.Zero,
+            computeDepthPlaneOffsets(
+                parallaxFraction = 0.5f,
+                tiltX = 0.8f,
+                tiltY = -0.6f,
+                widthPx = 1080f,
+                heightPx = 2400f,
+                density = 3f,
+                depthEffectEnabled = false,
+            ),
+        )
+        assertEquals(
+            DepthPlaneOffsets.Zero,
+            computeDepthPlaneOffsets(
+                parallaxFraction = 0f,
+                tiltX = 0f,
+                tiltY = 0f,
+                widthPx = 1080f,
+                heightPx = 2400f,
+                density = 3f,
+            ),
+        )
+        assertEquals(
+            DepthPlaneOffsets.Zero,
+            computeDepthPlaneOffsets(
+                parallaxFraction = 0.5f,
+                tiltX = 0.5f,
+                tiltY = 0.5f,
+                widthPx = 0f,
+                heightPx = 800f,
+                density = 1f,
+            ),
+        )
+        assertEquals(
+            DepthPlaneOffsets.Zero,
+            computeDepthPlaneOffsets(
+                parallaxFraction = 0.5f,
+                tiltX = 0.5f,
+                tiltY = 0.5f,
+                widthPx = 1280f,
+                heightPx = -10f,
+                density = 1f,
+            ),
+        )
+    }
+
+    @Test
+    fun `computeDepthPlaneOffsets enforces 2D tilt depth ordering on phones and VistaTab 10 tablets`() {
+        // 3x density phone
+        val phone = computeDepthPlaneOffsets(
+            parallaxFraction = 0f,
+            tiltX = 1f,
+            tiltY = -1f,
+            widthPx = 1080f,
+            heightPx = 2400f,
+            density = 3f,
+        )
+        assertEquals(TILT_BACK_MAX_DP * 3f, abs(phone.backX), 0.01f)
+        assertEquals(TILT_MID_MAX_DP * 3f, abs(phone.midX), 0.01f)
+        assertEquals(TILT_FOREGROUND_MAX_DP * 3f, abs(phone.foregroundX), 0.01f)
+        assertEquals(TILT_BACK_MAX_DP * 3f, abs(phone.backY), 0.01f)
+        assertEquals(TILT_MID_MAX_DP * 3f, abs(phone.midY), 0.01f)
+        assertEquals(TILT_FOREGROUND_MAX_DP * 3f, abs(phone.foregroundY), 0.01f)
+        assertTrue(abs(phone.backX) < abs(phone.midX) && abs(phone.midX) < abs(phone.foregroundX))
+        assertTrue(phone.overscanX > abs(phone.foregroundX))
+        assertTrue(phone.overscanY > abs(phone.foregroundY))
+
+        // 1x mdpi VistaTab 10 landscape tablet (1280x800)
+        val tablet = computeDepthPlaneOffsets(
+            parallaxFraction = 0.5f,
+            tiltX = 3.0f, // clamps to 1f
+            tiltY = -4.0f, // clamps to -1f
+            widthPx = 1280f,
+            heightPx = 800f,
+            density = 1f,
+        )
+        val exactTablet = computeDepthPlaneOffsets(
+            parallaxFraction = 0.5f,
+            tiltX = 1f,
+            tiltY = -1f,
+            widthPx = 1280f,
+            heightPx = 800f,
+            density = 1f,
+        )
+        assertEquals(exactTablet, tablet)
+        assertTrue(tablet.overscanX > abs(tablet.foregroundX))
+        assertTrue(tablet.overscanY > abs(tablet.foregroundY))
+    }
+
+    @Test
+    fun `computeDepthPlaneOffsets keeps 2D custom image shift strictly inside 1_08x overscan margin`() {
+        val viewports = listOf(1080f to 2400f, 1280f to 800f, 2560f to 1600f, 360f to 640f)
+        for ((w, h) in viewports) {
+            for (p in listOf(-1f, 0f, 1f)) {
+                for (tx in listOf(-1f, 0f, 1f)) {
+                    for (ty in listOf(-1f, 0f, 1f)) {
+                        if (p == 0f && tx == 0f && ty == 0f) continue
+                        val offsets = computeDepthPlaneOffsets(
+                            parallaxFraction = p,
+                            tiltX = tx,
+                            tiltY = ty,
+                            widthPx = w,
+                            heightPx = h,
+                            density = 2f,
+                        )
+                        assertEquals(CUSTOM_IMAGE_PARALLAX_SCALE, offsets.customImageScale, 0.0001f)
+                        val maxSafeX = w * (offsets.customImageScale - 1f) * 0.5f
+                        val maxSafeY = h * (offsets.customImageScale - 1f) * 0.5f
+                        assertTrue(abs(offsets.customImageTranslationX) < maxSafeX)
+                        assertTrue(abs(offsets.customImageTranslationY) < maxSafeY)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `sanitizeRenameTextFieldValue preserves cursor on middle edits, max length, and line breaks`() {
+        // Normal edit preserves exact incoming value and selection
+        val prev = TextFieldValue("Aurora", selection = TextRange(6))
+        val normal = TextFieldValue("Aurora Notes", selection = TextRange(12))
+        assertEquals(normal, sanitizeRenameTextFieldValue(prev, normal, maxLength = 40))
+
+        // Typing at max length in middle does not jump cursor to end or drop trailing characters
+        val full = TextFieldValue("1234567890", selection = TextRange(4))
+        val typedAtMax = TextFieldValue("1234X567890", selection = TextRange(5))
+        val sanitizedAtMax = sanitizeRenameTextFieldValue(full, typedAtMax, maxLength = 10)
+        assertEquals("1234567890", sanitizedAtMax.text)
+        assertEquals(TextRange(4), sanitizedAtMax.selection)
+
+        // Stripping line breaks adjusts cursor position accurately
+        val pastedLineBreak = TextFieldValue("My\nApp", selection = TextRange(3))
+        val sanitizedBreak = sanitizeRenameTextFieldValue(prev, pastedLineBreak, maxLength = 40)
+        assertEquals("MyApp", sanitizedBreak.text)
+        assertEquals(TextRange(2), sanitizedBreak.selection)
+
+        // Verify LauncherSettings depth defaults
+        val defaults = LauncherSettings()
+        assertTrue(defaults.depthEffectEnabled)
+        assertTrue(defaults.depthTiltParallaxEnabled)
+    }
+
+    @Test
+    fun `all 12 curated presets define unique luminous potato specs and bottom-28-percent depth crests`() {
+        val presets = WallpaperStyle.curatedPresets
+        assertEquals(12, presets.size)
+
+        val potatoSpecs = presets.map { potatoWallpaperSpecFor(it) }
+        assertEquals(12, potatoSpecs.toSet().size)
+        for ((preset, spec) in presets.zip(potatoSpecs)) {
+            assertTrue("$preset should have multi-stop base colors", spec.baseColors.size >= 4)
+            assertTrue("$preset bloom color should be visible", spec.bloomColor.alpha > 0.4f)
+            assertTrue("$preset bloom X in bounds", spec.bloomX in 0f..1f)
+            assertTrue("$preset bloom Y in bounds", spec.bloomY in 0f..1f)
+        }
+
+        val depthSpecs = presets.map { foregroundDepthCrestSpecFor(it, isDarkPalette = !it.isLightBackdrop) }
+        assertEquals(12, depthSpecs.toSet().size)
+        for ((preset, spec) in presets.zip(depthSpecs)) {
+            assertTrue("$preset rim should be luminous", spec.rimColor.alpha >= 0.5f)
+            assertTrue("$preset glow should be visible", spec.glowColor.alpha >= 0.2f)
+            assertTrue("$preset y0 in bottom 28%", spec.y0 in 0.72f..0.95f)
+            assertTrue("$preset y1 in bottom 28%", spec.y1 in 0.72f..0.95f)
+            assertTrue("$preset y2 in bottom 28%", spec.y2 in 0.72f..0.95f)
+            assertTrue("$preset y3 in bottom 28%", spec.y3 in 0.72f..0.95f)
+        }
     }
 }

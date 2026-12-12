@@ -1,6 +1,7 @@
 package app.aurora.launcher.feature.onboarding
 
 import app.aurora.launcher.core.model.GridPreset
+import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.ThemeMode
 import app.aurora.launcher.core.model.WallpaperStyle
@@ -141,5 +142,81 @@ class OnboardingViewModelTest {
         advanceUntilIdle()
         assertEquals(ThemeMode.LIGHT, viewModel.uiState.value.settings.themeMode)
         assertEquals(WallpaperStyle.NORDIC_PINE, viewModel.uiState.value.settings.wallpaperStyle)
+    }
+
+    @Test
+    fun `selectHomeLayoutStyle and selectWallpaperStyle persist selections and preserve explicit wallpaper choice`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository()
+        val roleGateway = TestRoleGateway(defaultLauncher = false)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway)
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertEquals(HomeLayoutStyle.CLASSIC_GRID, viewModel.uiState.value.settings.homeLayoutStyle)
+
+        viewModel.selectHomeLayoutStyle(HomeLayoutStyle.THUMB_REACH)
+        advanceUntilIdle()
+        assertEquals(HomeLayoutStyle.THUMB_REACH, viewModel.uiState.value.settings.homeLayoutStyle)
+
+        viewModel.selectHomeLayoutStyle(HomeLayoutStyle.FOCUS_LIST)
+        advanceUntilIdle()
+        assertEquals(HomeLayoutStyle.FOCUS_LIST, viewModel.uiState.value.settings.homeLayoutStyle)
+
+        viewModel.selectWallpaperStyle(WallpaperStyle.SOLAR_FLARE)
+        advanceUntilIdle()
+        assertEquals(WallpaperStyle.SOLAR_FLARE, viewModel.uiState.value.settings.wallpaperStyle)
+
+        // Picking IVORY_MIST explicitly must not be overwritten when changing theme later
+        viewModel.selectWallpaperStyle(WallpaperStyle.IVORY_MIST)
+        advanceUntilIdle()
+        assertEquals(WallpaperStyle.IVORY_MIST, viewModel.uiState.value.settings.wallpaperStyle)
+
+        viewModel.selectTheme(ThemeMode.DARK)
+        advanceUntilIdle()
+        assertEquals(ThemeMode.DARK, viewModel.uiState.value.settings.themeMode)
+        assertEquals(WallpaperStyle.IVORY_MIST, viewModel.uiState.value.settings.wallpaperStyle)
+    }
+
+    @Test
+    fun `completeOnboarding guards against duplicate callback dispatches`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository()
+        val roleGateway = TestRoleGateway(defaultLauncher = false)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway)
+
+        var callbackCount = 0
+        viewModel.completeOnboarding { callbackCount++ }
+        viewModel.completeOnboarding { callbackCount++ }
+        advanceUntilIdle()
+
+        assertEquals(1, callbackCount)
+        assertTrue(settingsRepo.currentSettings.onboardingCompleted)
+    }
+
+    @Test
+    fun `computeOnboardingLayoutMetrics adapts action bar and card sizing for portrait, compact landscape, and tablet`() {
+        val portrait = computeOnboardingLayoutMetrics(screenWidthDp = 411, screenHeightDp = 915)
+        assertFalse(portrait.isCompactLandscape)
+        assertFalse(portrait.isTablet)
+        assertFalse(portrait.useHorizontalActionBar)
+        assertEquals(560, portrait.maxContentWidthDp)
+
+        val compactLandscape = computeOnboardingLayoutMetrics(screenWidthDp = 800, screenHeightDp = 360)
+        assertTrue(compactLandscape.isCompactLandscape)
+        assertFalse(compactLandscape.isTablet)
+        assertTrue(compactLandscape.useHorizontalActionBar)
+        assertEquals(720, compactLandscape.maxContentWidthDp)
+        assertTrue(compactLandscape.wallpaperCardHeightDp < portrait.wallpaperCardHeightDp)
+
+        val tablet = computeOnboardingLayoutMetrics(screenWidthDp = 1280, screenHeightDp = 800)
+        assertFalse(tablet.isCompactLandscape)
+        assertTrue(tablet.isTablet)
+        assertTrue(tablet.useHorizontalActionBar)
+        assertEquals(760, tablet.maxContentWidthDp)
+        assertTrue(ONBOARDING_FEATURED_WALLPAPERS.contains(WallpaperStyle.SOLAR_FLARE))
+        assertTrue(ONBOARDING_FEATURED_WALLPAPERS.contains(WallpaperStyle.MIDNIGHT_AURORA))
+        assertTrue(ONBOARDING_FEATURED_WALLPAPERS.contains(WallpaperStyle.IVORY_MIST))
     }
 }

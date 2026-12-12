@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,13 +83,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -96,6 +103,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -111,8 +121,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -147,6 +159,7 @@ import app.aurora.launcher.core.model.ContactSearchResult
 import app.aurora.launcher.core.model.GlassTier
 import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.IconShapeOption
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.QuickSettingAction
 import app.aurora.launcher.core.model.ShortcutSearchResult
@@ -160,6 +173,7 @@ import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.LauncherAppsGateway
 import app.aurora.launcher.core.platform.rememberAppIcon
 import app.aurora.launcher.core.platform.rememberShortcutIcon
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.FlowPreview
@@ -192,12 +206,25 @@ internal fun computeSpotlightLayoutMetrics(
     screenHeightDp: Int,
 ): SpotlightLayoutMetrics {
     val isCompactLandscape = ViewportClassifier.isLandscapeCompactHeight(screenWidthDp, screenHeightDp)
+    val isWideTablet = !isCompactLandscape && screenWidthDp >= 840
     return SpotlightLayoutMetrics(
         isCompactLandscape = isCompactLandscape,
-        maxSheetWidthDp = if (isCompactLandscape) 640 else 560,
+        maxSheetWidthDp = when {
+            isCompactLandscape -> 640
+            isWideTablet -> 580
+            else -> 560
+        },
         suggestedColumns = if (isCompactLandscape) 6 else 4,
         maxSuggestedIconDp = if (isCompactLandscape) 44 else 64,
     )
+}
+
+internal fun formatCalculationCardSubtitle(calculation: CalculationResult): String {
+    val idx = calculation.formattedDisplay.lastIndexOf(" = ")
+    if (idx > 0) {
+        return "${calculation.formattedDisplay.substring(0, idx)} ="
+    }
+    return calculation.query.trim().ifEmpty { calculation.formattedDisplay }
 }
 
 internal fun defaultQuickSettingTitle(id: String): String = when (id) {
@@ -245,7 +272,7 @@ class SpotlightViewModel @Inject constructor(
         contactsAndSettingsGateway.isContactsPermissionDeclaredInPackage()
     }
 
-    private val debouncedQuery = queryFlow.debounce(90L)
+    private val debouncedQuery = queryFlow.debounce { q -> if (q.isBlank()) 0L else 90L }
 
     val uiState: StateFlow<SpotlightUiState> = combine(
         queryFlow,
@@ -341,14 +368,18 @@ class SpotlightViewModel @Inject constructor(
             val labelByPkgUser = apps.associate {
                 (it.key.packageName to it.key.userSerial) to settings.effectiveAppLabel(it)
             }
-            val rawShortcuts = launcherAppsGateway.queryAllAppShortcuts(apps)
-            cachedShortcutsFlow.value = rawShortcuts.map { shortcut ->
-                val appLabel = labelByPkgUser[shortcut.packageName to shortcut.userSerial]
-                    ?: apps.firstOrNull { it.key.packageName == shortcut.packageName }
-                        ?.let { settings.effectiveAppLabel(it) }
-                    ?: shortcut.packageName
-                ShortcutSearchResult(shortcut = shortcut, appLabel = appLabel)
-            }
+            val rawShortcuts = runCatching {
+                launcherAppsGateway.queryAllAppShortcuts(apps)
+            }.getOrDefault(emptyList())
+            cachedShortcutsFlow.value = rawShortcuts
+                .distinctBy { Triple(it.packageName, it.userSerial, it.id) }
+                .map { shortcut ->
+                    val appLabel = labelByPkgUser[shortcut.packageName to shortcut.userSerial]
+                        ?: apps.firstOrNull { it.key.packageName == shortcut.packageName }
+                            ?.let { settings.effectiveAppLabel(it) }
+                        ?: shortcut.packageName
+                    ShortcutSearchResult(shortcut = shortcut, appLabel = appLabel)
+                }
         }
     }
 
@@ -513,11 +544,24 @@ fun SpotlightOverlay(
     val renameResetNotice = stringResource(R.string.rename_app_reset_notice)
     val unlockSettingsTitle = stringResource(R.string.biometric_unlock_settings_title)
     val unlockSettingsSubtitle = stringResource(R.string.biometric_unlock_settings_subtitle)
+    // Synchronous UI-owned query state prevents async ViewModel StateFlow emissions from overwriting IME composition or jumping the cursor backwards.
+    var localQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
     var actionTargetApp by remember { mutableStateOf<AppEntry?>(null) }
     var renameTargetApp by remember { mutableStateOf<AppEntry?>(null) }
     var iconOverrideTargetApp by remember { mutableStateOf<AppEntry?>(null) }
     var pendingPhotoPickTarget by remember { mutableStateOf<ComponentKey?>(null) }
     var uninstallConfirmTarget by remember { mutableStateOf<AppEntry?>(null) }
+    var revealedRowKey by remember { mutableStateOf<ComponentKey?>(null) }
+
+    val updateSearchQuery: (String) -> Unit = { query ->
+        localQuery = TextFieldValue(
+            text = query,
+            selection = TextRange(query.length),
+        )
+        viewModel.updateQuery(query)
+    }
 
     val dismissWithFocusClear: () -> Unit = {
         keyboardController?.hide()
@@ -561,14 +605,9 @@ fun SpotlightOverlay(
             viewModel.refreshPermissions()
             viewModel.refreshShortcuts()
             if (initialQuery.isNotEmpty()) {
-                viewModel.updateQuery(initialQuery)
-            }
-            val focusedInput = runCatching {
-                focusRequester.requestFocus()
-                true
-            }.getOrDefault(false)
-            if (!focusedInput) {
-                runCatching { rootFocusRequester.requestFocus() }
+                updateSearchQuery(initialQuery)
+            } else if (localQuery.text.isNotEmpty()) {
+                viewModel.updateQuery(localQuery.text)
             }
         } else {
             keyboardController?.hide()
@@ -577,8 +616,14 @@ fun SpotlightOverlay(
             renameTargetApp = null
             iconOverrideTargetApp = null
             uninstallConfirmTarget = null
+            revealedRowKey = null
+            localQuery = TextFieldValue("")
             viewModel.updateQuery("")
         }
+    }
+
+    LaunchedEffect(localQuery.text) {
+        revealedRowKey = null
     }
 
     if (visible) {
@@ -594,6 +639,37 @@ fun SpotlightOverlay(
         enter = if (reduceMotion) fadeIn(tween(80)) else fadeIn(tween(150)) + slideInVertically(tween(170)) { -it / 6 },
         exit = if (reduceMotion) fadeOut(tween(80)) else fadeOut(tween(120)) + slideOutVertically(tween(130)) { -it / 6 },
     ) {
+        LaunchedEffect(visible) {
+            if (visible) {
+                val focusedInput = runCatching {
+                    focusRequester.requestFocus()
+                    true
+                }.getOrDefault(false)
+                if (focusedInput) {
+                    keyboardController?.show()
+                } else {
+                    runCatching { rootFocusRequester.requestFocus() }
+                }
+            }
+        }
+
+        val resultsListState = rememberLazyListState()
+        LaunchedEffect(state.results.query) {
+            if (resultsListState.firstVisibleItemIndex > 0 || resultsListState.firstVisibleItemScrollOffset > 0) {
+                resultsListState.scrollToItem(0)
+            }
+        }
+        val dismissImeOnUserScroll = remember(keyboardController, focusManager) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f) {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
         val isCompactLandscape = spotlightLayout.isCompactLandscape
         Box(
             contentAlignment = Alignment.TopCenter,
@@ -645,7 +721,15 @@ fun SpotlightOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(palette.surface.copy(alpha = if (glassTier == GlassTier.TIER_C_SOLID) 0.98f else 0.90f))
+                        .background(
+                            palette.surface.copy(
+                                alpha = when {
+                                    glassTier == GlassTier.TIER_C_SOLID -> 0.98f
+                                    palette.isDark -> 0.90f
+                                    else -> 0.96f
+                                },
+                            ),
+                        )
                         .padding(if (isCompactLandscape) AuroraSpacing.sm else AuroraSpacing.md),
                     verticalArrangement = Arrangement.spacedBy(
                         if (isCompactLandscape) AuroraSpacing.xs else AuroraSpacing.md,
@@ -657,8 +741,14 @@ fun SpotlightOverlay(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         OutlinedTextField(
-                            value = state.rawQuery,
-                            onValueChange = viewModel::updateQuery,
+                            value = localQuery,
+                            onValueChange = { next ->
+                                val textChanged = next.text != localQuery.text
+                                localQuery = next
+                                if (textChanged) {
+                                    viewModel.updateQuery(next.text)
+                                }
+                            },
                             singleLine = true,
                             placeholder = {
                                 Text(
@@ -675,9 +765,9 @@ fun SpotlightOverlay(
                                 )
                             },
                             trailingIcon = {
-                                if (state.rawQuery.isNotEmpty()) {
+                                if (localQuery.text.isNotEmpty()) {
                                     IconButton(
-                                        onClick = { viewModel.updateQuery("") },
+                                        onClick = { updateSearchQuery("") },
                                         modifier = Modifier
                                             .defaultMinSize(
                                                 minWidth = AuroraSpacing.minTouchTarget,
@@ -688,6 +778,7 @@ fun SpotlightOverlay(
                                         Icon(
                                             imageVector = Icons.Outlined.Clear,
                                             contentDescription = stringResource(R.string.action_clear),
+                                            tint = palette.onSurface,
                                         )
                                     }
                                 }
@@ -711,10 +802,14 @@ fun SpotlightOverlay(
                                         }
                                     } else {
                                         val calc = state.results.calculationResult
+                                            ?: SpotlightSearchEngine.evaluateCalculationOrConversion(localQuery.text)
                                         if (calc != null) {
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            val clip = ClipData.newPlainText("Calculation Result", calc.result)
-                                            clipboard?.setPrimaryClip(clip)
+                                            viewModel.commitQueryToHistoryIfEnabled()
+                                            runCatching {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                val clip = ClipData.newPlainText("Calculation Result", calc.result)
+                                                clipboard?.setPrimaryClip(clip)
+                                            }
                                             onShowMessage(calculationCopiedNotice)
                                             dismissWithFocusClear()
                                         }
@@ -748,18 +843,48 @@ fun SpotlightOverlay(
                         .coerceIn(44, spotlightLayout.maxSuggestedIconDp)
                         .dp
                     val iconShape: IconShapeOption = state.settings.iconShape
+                    val effectiveIconStyle: IconVisualStyle = state.settings.effectiveIconVisualStyle()
+                    val isMonochromeIcons = effectiveIconStyle == IconVisualStyle.MONOCHROME
+                    val isLiquidGlassIcons = effectiveIconStyle == IconVisualStyle.LIQUID_GLASS
+                    val shortcutMonochromeFilter = remember(isMonochromeIcons) {
+                        if (isMonochromeIcons) {
+                            ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+                        } else {
+                            null
+                        }
+                    }
+                    val shortcutGlassBgBrush = remember(palette.isDark, palette.glassFill, palette.glassHairline, palette.accent) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                palette.glassHairline.copy(alpha = if (palette.isDark) 0.22f else 0.70f),
+                                palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.12f),
+                                palette.glassFill.copy(alpha = if (palette.isDark) 0.54f else 0.50f),
+                            ),
+                        )
+                    }
+                    val shortcutGlassBorderBrush = remember(palette.isDark, palette.glassHairline, palette.accent, palette.outline) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                palette.glassHairline.copy(alpha = if (palette.isDark) 0.74f else 0.88f),
+                                palette.accent.copy(alpha = 0.30f),
+                                palette.outline.copy(alpha = if (palette.isDark) 0.30f else 0.42f),
+                            ),
+                        )
+                    }
                     val pack = state.settings.selectedIconPackPackage
 
                     LazyColumn(
+                        state = resultsListState,
                         contentPadding = PaddingValues(bottom = AuroraSpacing.sm),
                         verticalArrangement = Arrangement.spacedBy(
                             if (isCompactLandscape) AuroraSpacing.xs else AuroraSpacing.sm,
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false),
+                            .weight(1f, fill = false)
+                            .nestedScroll(dismissImeOnUserScroll),
                     ) {
-                        if (state.rawQuery.isBlank()) {
+                        if (localQuery.text.isBlank()) {
                             val useContextualRecs = state.settings.contextualRecommendationsEnabled &&
                                 state.contextualRecommended.isNotEmpty()
                             val headerApps = if (useContextualRecs) {
@@ -818,6 +943,7 @@ fun SpotlightOverlay(
                                                         showLabel = true,
                                                         iconShape = iconShape,
                                                         monochromeEnabled = state.settings.monochromeIcons,
+                                                        iconVisualStyle = effectiveIconStyle,
                                                         isSuspendedOrPaused = app.isSuspended || app.isQuietModePaused,
                                                         isLocked = app.isLocked,
                                                         badgeCount = badgeCounts[app.key.packageName] ?: 0,
@@ -880,7 +1006,7 @@ fun SpotlightOverlay(
                                             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
                                             .clip(RoundedCornerShape(AuroraRadii.input))
                                             .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
-                                            .clickable { viewModel.updateQuery(q) }
+                                            .clickable { updateSearchQuery(q) }
                                             .padding(horizontal = AuroraSpacing.sm, vertical = AuroraSpacing.xs),
                                     ) {
                                         Icon(
@@ -923,7 +1049,7 @@ fun SpotlightOverlay(
                                 state.results.matchingSettings.isNotEmpty() ||
                                 state.results.matchingContacts.isNotEmpty() ||
                                 state.results.calculationResult != null
-                            val isResultsSettled = state.results.query == state.rawQuery.trim()
+                            val isResultsSettled = state.results.query == localQuery.text.trim()
 
                             if (isResultsSettled && !hasAnyMatch) {
                                 item(key = "empty_search") {
@@ -934,7 +1060,7 @@ fun SpotlightOverlay(
                                             .padding(vertical = AuroraSpacing.lg, horizontal = AuroraSpacing.sm),
                                     ) {
                                         Text(
-                                            text = stringResource(R.string.spotlight_empty_title, state.rawQuery.trim()),
+                                            text = stringResource(R.string.spotlight_empty_title, localQuery.text.trim()),
                                             style = AuroraTypography.titleMedium,
                                             color = palette.onSurface,
                                         )
@@ -960,9 +1086,12 @@ fun SpotlightOverlay(
                                     CalculationResultCard(
                                         calculation = calculation,
                                         onClick = {
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            val clip = ClipData.newPlainText("Calculation Result", calculation.result)
-                                            clipboard?.setPrimaryClip(clip)
+                                            viewModel.commitQueryToHistoryIfEnabled()
+                                            runCatching {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                val clip = ClipData.newPlainText("Calculation Result", calculation.result)
+                                                clipboard?.setPrimaryClip(clip)
+                                            }
                                             onShowMessage(calculationCopiedNotice)
                                         },
                                     )
@@ -991,7 +1120,19 @@ fun SpotlightOverlay(
                                         iconBitmap = bmp,
                                         iconShape = iconShape,
                                         monochromeEnabled = state.settings.monochromeIcons,
+                                        iconVisualStyle = effectiveIconStyle,
                                         badgeCount = badgeCounts[app.key.packageName] ?: 0,
+                                        resetKey = localQuery.text,
+                                        isRevealed = revealedRowKey == app.key,
+                                        onRevealChange = { revealed ->
+                                            revealedRowKey = if (revealed) {
+                                                app.key
+                                            } else if (revealedRowKey == app.key) {
+                                                null
+                                            } else {
+                                                revealedRowKey
+                                            }
+                                        },
                                         onLaunch = {
                                             viewModel.commitQueryToHistoryIfEnabled()
                                             dismissWithFocusClear()
@@ -1071,14 +1212,37 @@ fun SpotlightOverlay(
                                             modifier = Modifier
                                                 .size(40.dp)
                                                 .clip(resolvedIconShape)
-                                                .background(palette.surfaceVariant),
+                                                .then(
+                                                    if (isLiquidGlassIcons) {
+                                                        Modifier
+                                                            .background(shortcutGlassBgBrush)
+                                                            .border(1.dp, shortcutGlassBorderBrush, resolvedIconShape)
+                                                            .padding(2.dp)
+                                                    } else {
+                                                        Modifier
+                                                            .background(palette.surfaceVariant)
+                                                            .border(
+                                                                width = 0.75.dp,
+                                                                color = if (palette.isDark) {
+                                                                    palette.glassHairline.copy(alpha = 0.22f)
+                                                                } else {
+                                                                    palette.outline.copy(alpha = 0.25f)
+                                                                },
+                                                                shape = resolvedIconShape,
+                                                            )
+                                                    },
+                                                ),
                                         ) {
                                             if (shortcutBmp != null) {
                                                 Image(
                                                     bitmap = shortcutBmp,
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize(),
+                                                    colorFilter = shortcutMonochromeFilter,
+                                                    filterQuality = FilterQuality.High,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clip(resolvedIconShape),
                                                 )
                                             } else {
                                                 Icon(
@@ -1296,7 +1460,10 @@ fun SpotlightOverlay(
                         dismissWithFocusClear()
                     }
                     if (!currentActionApp.isSystemApp) {
-                        ActionSheetRow(stringResource(R.string.quick_action_uninstall)) {
+                        ActionSheetRow(
+                            label = stringResource(R.string.quick_action_uninstall),
+                            textColor = palette.error,
+                        ) {
                             val target = currentActionApp
                             actionTargetApp = null
                             uninstallConfirmTarget = target
@@ -1441,21 +1608,48 @@ private fun SwipeableAppSearchResultRow(
     iconBitmap: ImageBitmap?,
     iconShape: IconShapeOption,
     monochromeEnabled: Boolean,
+    iconVisualStyle: IconVisualStyle?,
     badgeCount: Int,
+    resetKey: String,
+    isRevealed: Boolean,
+    onRevealChange: (Boolean) -> Unit,
     onLaunch: () -> Unit,
     onLongClick: () -> Unit,
     onQuickAction: (SpotlightQuickAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = AuroraTheme.palette
+    val reduceMotion = AuroraTheme.reduceMotion
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
-    val offsetX = remember { Animatable(0f) }
+    val offsetX = remember(app.key) { Animatable(0f) }
 
     val actionButtonsWidthDp = if (!app.isSystemApp) 168.dp else 112.dp
     val maxSwipePx = with(density) { -actionButtonsWidthDp.toPx() }
     val actionsRevealed = offsetX.value < -4f
+
+    fun animateRowOffset(target: Float) {
+        coroutineScope.launch {
+            if (reduceMotion) {
+                offsetX.snapTo(target)
+            } else {
+                offsetX.animateTo(target, tween(200, easing = FastOutSlowInEasing))
+            }
+        }
+    }
+
+    LaunchedEffect(resetKey) {
+        if (offsetX.value != 0f) {
+            offsetX.snapTo(0f)
+        }
+    }
+
+    LaunchedEffect(isRevealed) {
+        if (!isRevealed && offsetX.value != 0f) {
+            animateRowOffset(0f)
+        }
+    }
 
     Box(
         modifier = modifier
@@ -1472,7 +1666,8 @@ private fun SwipeableAppSearchResultRow(
             ) {
                 IconButton(
                     onClick = {
-                        coroutineScope.launch { offsetX.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) }
+                        onRevealChange(false)
+                        animateRowOffset(0f)
                         onQuickAction(SpotlightQuickAction.ADD_TO_HOME)
                     },
                     modifier = Modifier
@@ -1490,7 +1685,8 @@ private fun SwipeableAppSearchResultRow(
                 Spacer(modifier = Modifier.width(AuroraSpacing.xs))
                 IconButton(
                     onClick = {
-                        coroutineScope.launch { offsetX.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) }
+                        onRevealChange(false)
+                        animateRowOffset(0f)
                         onQuickAction(SpotlightQuickAction.APP_INFO)
                     },
                     modifier = Modifier
@@ -1509,7 +1705,8 @@ private fun SwipeableAppSearchResultRow(
                     Spacer(modifier = Modifier.width(AuroraSpacing.xs))
                     IconButton(
                         onClick = {
-                            coroutineScope.launch { offsetX.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) }
+                            onRevealChange(false)
+                            animateRowOffset(0f)
                             onQuickAction(SpotlightQuickAction.UNINSTALL)
                         },
                         modifier = Modifier
@@ -1562,18 +1759,19 @@ private fun SwipeableAppSearchResultRow(
                 .semantics {
                     customActions = rowAccessibilityActions
                 }
-                .pointerInput(app.key) {
+                .pointerInput(app.key, maxSwipePx) {
                     detectHorizontalDragGestures(
+                        onDragStart = {
+                            onRevealChange(true)
+                        },
                         onDragEnd = {
-                            coroutineScope.launch {
-                                val target = if (offsetX.value < maxSwipePx / 2) maxSwipePx else 0f
-                                offsetX.animateTo(target, tween(200, easing = FastOutSlowInEasing))
-                            }
+                            val shouldOpen = offsetX.value < maxSwipePx / 2
+                            onRevealChange(shouldOpen)
+                            animateRowOffset(if (shouldOpen) maxSwipePx else 0f)
                         },
                         onDragCancel = {
-                            coroutineScope.launch {
-                                offsetX.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
-                            }
+                            onRevealChange(false)
+                            animateRowOffset(0f)
                         },
                         onHorizontalDrag = { _, dragAmount ->
                             coroutineScope.launch {
@@ -1586,7 +1784,8 @@ private fun SwipeableAppSearchResultRow(
                 .combinedClickable(
                     onClick = {
                         if (offsetX.value < -10f) {
-                            coroutineScope.launch { offsetX.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) }
+                            onRevealChange(false)
+                            animateRowOffset(0f)
                         } else {
                             onLaunch()
                         }
@@ -1605,6 +1804,7 @@ private fun SwipeableAppSearchResultRow(
                 showLabel = false,
                 iconShape = iconShape,
                 monochromeEnabled = monochromeEnabled,
+                iconVisualStyle = iconVisualStyle,
                 isSuspendedOrPaused = app.isSuspended || app.isQuietModePaused,
                 isLocked = app.isLocked,
                 badgeCount = badgeCount,
@@ -1629,9 +1829,9 @@ private fun SwipeableAppSearchResultRow(
 @Composable
 private fun ActionSheetRow(
     label: String,
+    textColor: Color = AuroraTheme.palette.onSurface,
     onClick: () -> Unit,
 ) {
-    val palette = AuroraTheme.palette
     val rowShape = RoundedCornerShape(AuroraRadii.input)
     Box(
         contentAlignment = Alignment.CenterStart,
@@ -1646,7 +1846,7 @@ private fun ActionSheetRow(
         Text(
             text = label,
             style = AuroraTypography.bodyLarge,
-            color = palette.onSurface,
+            color = textColor,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1682,8 +1882,12 @@ private fun CalculationResultCard(
             .fillMaxWidth()
             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
             .clip(shape)
-            .background(palette.surfaceVariant.copy(alpha = 0.85f))
-            .border(1.dp, palette.glassHairline.copy(alpha = 0.40f), shape)
+            .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.85f else 0.94f))
+            .border(
+                width = 1.dp,
+                color = if (palette.isDark) palette.glassHairline.copy(alpha = 0.40f) else palette.outline.copy(alpha = 0.35f),
+                shape = shape,
+            )
             .auroraFocusRing(shape)
             .clickable(
                 onClick = onClick,
@@ -1715,10 +1919,10 @@ private fun CalculationResultCard(
             verticalArrangement = Arrangement.Center,
         ) {
             Text(
-                text = calculation.formattedDisplay,
+                text = formatCalculationCardSubtitle(calculation),
                 style = AuroraTypography.bodyMedium,
                 color = palette.onSurfaceSecondary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(

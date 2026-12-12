@@ -5,16 +5,19 @@ import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PaintFlagsDrawFilter
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.os.UserManager
+import android.util.DisplayMetrics
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -98,6 +101,18 @@ open class IconCacheAndLoader(
             return inSampleSize
         }
 
+        internal fun resolveIconRequestDensityDpi(
+            deviceDensityDpi: Int,
+            targetSizePx: Int,
+        ): Int {
+            val minCrispDpi = if (targetSizePx >= 192) {
+                DisplayMetrics.DENSITY_XXXHIGH
+            } else {
+                DisplayMetrics.DENSITY_XXHIGH
+            }
+            return maxOf(deviceDensityDpi, minCrispDpi)
+        }
+
         internal fun buildCacheKey(
             key: ComponentKey,
             iconPackPackage: String?,
@@ -111,10 +126,19 @@ open class IconCacheAndLoader(
                 else -> ""
             }
             return if (overrideToken.isEmpty()) {
-                "${iconPackPackage.orEmpty()}|${key.asCompactKey()}"
+                "v2|${iconPackPackage.orEmpty()}|${key.asCompactKey()}"
             } else {
-                "${iconPackPackage.orEmpty()}|$overrideToken|${key.asCompactKey()}"
+                "v2|${iconPackPackage.orEmpty()}|$overrideToken|${key.asCompactKey()}"
             }
+        }
+
+        internal fun buildShortcutCacheKey(
+            packageName: String,
+            shortcutId: String,
+            userSerial: Long,
+            iconPackPackage: String?,
+        ): String {
+            return "v2|sc|${iconPackPackage.orEmpty()}|$packageName/$shortcutId@$userSerial"
         }
     }
 
@@ -141,7 +165,7 @@ open class IconCacheAndLoader(
         sizePx: Int = 192,
         overrideSpec: IconOverrideSpec? = null,
     ): ImageBitmap? {
-        val targetSizePx = if (isLowRamDevice) sizePx.coerceIn(96, 128) else sizePx.coerceIn(96, 256)
+        val targetSizePx = if (isLowRamDevice) sizePx.coerceIn(144, 168) else sizePx.coerceIn(160, 256)
         val cKey = cacheKey(key, iconPackPackage, overrideSpec)
         memoryCache.get(cKey)?.let { return it }
 
@@ -182,7 +206,7 @@ open class IconCacheAndLoader(
                 null
             }
 
-            val drawable = customDrawable ?: resolveSystemDrawable(key) ?: return@withContext null
+            val drawable = customDrawable ?: resolveSystemDrawable(key, targetSizePx) ?: return@withContext null
             val rawBitmap = rasterizeDrawable(
                 drawable = drawable,
                 sizePx = targetSizePx,
@@ -201,7 +225,7 @@ open class IconCacheAndLoader(
         sizePx: Int = 128,
     ): ImageBitmap? {
         if (packPackage.isBlank() || drawableName.isBlank()) return null
-        val targetSizePx = if (isLowRamDevice) sizePx.coerceIn(72, 112) else sizePx.coerceIn(72, 160)
+        val targetSizePx = if (isLowRamDevice) sizePx.coerceIn(128, 144) else sizePx.coerceIn(128, 160)
         val cKey = "preview|$packPackage/$drawableName"
         memoryCache.get(cKey)?.let { return it }
 
@@ -293,7 +317,7 @@ open class IconCacheAndLoader(
         iconPackPackage: String? = null,
         sizePx: Int = 192,
     ): ImageBitmap? {
-        val targetSizePx = if (isLowRamDevice) sizePx.coerceIn(96, 128) else sizePx.coerceIn(96, 256)
+        val targetSizePx = if (isLowRamDevice) sizePx.coerceIn(128, 168) else sizePx.coerceIn(128, 256)
         val cKey = shortcutCacheKey(packageName, shortcutId, userSerial, iconPackPackage)
         memoryCache.get(cKey)?.let { return it }
 
@@ -306,11 +330,11 @@ open class IconCacheAndLoader(
                 return@withContext diskBitmap
             }
 
-            val shortcutDrawable = resolveShortcutDrawable(packageName, shortcutId, userSerial)
+            val shortcutDrawable = resolveShortcutDrawable(packageName, shortcutId, userSerial, targetSizePx)
             val (drawable, fromPack) = if (shortcutDrawable != null) {
                 shortcutDrawable to false
             } else {
-                resolveHostAppDrawable(packageName, userSerial, iconPackPackage)
+                resolveHostAppDrawable(packageName, userSerial, iconPackPackage, targetSizePx)
             }
             if (drawable == null) return@withContext null
 
@@ -333,11 +357,11 @@ open class IconCacheAndLoader(
     ) {
         val baseKey = cacheKey(key, iconPackPackage, null)
         safeSystemCall { memoryCache.remove(baseKey) }
-        safeSystemCall { getDiskFile(baseKey)?.delete() }
+        deleteDiskFiles(baseKey)
         if (overrideSpec != null) {
             val overrideKey = cacheKey(key, iconPackPackage, overrideSpec)
             safeSystemCall { memoryCache.remove(overrideKey) }
-            safeSystemCall { getDiskFile(overrideKey)?.delete() }
+            deleteDiskFiles(overrideKey)
         }
         _cacheEpoch.update { it + 1 }
     }
@@ -366,10 +390,50 @@ open class IconCacheAndLoader(
         }
     }
 
+    private fun requestDensityDpi(targetSizePx: Int): Int {
+        val deviceDpi = context?.resources?.displayMetrics?.densityDpi ?: 0
+        return resolveIconRequestDensityDpi(deviceDpi, targetSizePx)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun loadHighDensityActivityDrawable(
+        pm: PackageManager,
+        component: ComponentName,
+        requestDpi: Int,
+    ): Drawable? = safeSystemCall {
+        val activityInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getActivityInfo(component, PackageManager.ComponentInfoFlags.of(0L))
+        } else {
+            pm.getActivityInfo(component, 0)
+        }
+        val iconRes = activityInfo.iconResource
+        if (iconRes == 0) return@safeSystemCall null
+        pm.getResourcesForApplication(component.packageName)
+            .getDrawableForDensity(iconRes, requestDpi, null)
+    }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    private fun loadHighDensityApplicationDrawable(
+        pm: PackageManager,
+        packageName: String,
+        requestDpi: Int,
+    ): Drawable? = safeSystemCall {
+        val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0L))
+        } else {
+            pm.getApplicationInfo(packageName, 0)
+        }
+        val iconRes = appInfo.icon
+        if (iconRes == 0) return@safeSystemCall null
+        pm.getResourcesForApplication(packageName)
+            .getDrawableForDensity(iconRes, requestDpi, null)
+    }.getOrNull()
+
     private fun resolveShortcutDrawable(
         packageName: String,
         shortcutId: String,
         userSerial: Long,
+        targetSizePx: Int,
     ): Drawable? {
         if (packageName.isBlank() || shortcutId.isBlank()) return null
         val ctx = context ?: return null
@@ -388,9 +452,12 @@ open class IconCacheAndLoader(
                 )
             }
             val info = la.getShortcuts(query, handle)?.firstOrNull() ?: return@safeSystemCall null
-            val densityDpi = ctx.resources.displayMetrics.densityDpi
-            la.getShortcutBadgedIconDrawable(info, densityDpi)
-                ?: la.getShortcutIconDrawable(info, densityDpi)
+            val requestDpi = resolveIconRequestDensityDpi(
+                deviceDensityDpi = ctx.resources.displayMetrics.densityDpi,
+                targetSizePx = targetSizePx,
+            )
+            la.getShortcutBadgedIconDrawable(info, requestDpi)
+                ?: la.getShortcutIconDrawable(info, requestDpi)
         }.getOrNull()
     }
 
@@ -398,6 +465,7 @@ open class IconCacheAndLoader(
         packageName: String,
         userSerial: Long,
         iconPackPackage: String?,
+        targetSizePx: Int,
     ): Pair<Drawable?, Boolean> {
         if (packageName.isBlank()) return null to false
         val handle = safeSystemCall {
@@ -416,17 +484,24 @@ open class IconCacheAndLoader(
             val custom = iconPackGateway?.loadCustomDrawable(iconPackPackage, key)
             if (custom != null) return custom to true
         }
-        val badged = safeSystemCall { firstActivity?.getBadgedIcon(0) }.getOrNull()
+        val requestDpi = requestDensityDpi(targetSizePx)
+        val badged = safeSystemCall { firstActivity?.getBadgedIcon(requestDpi) }.getOrNull()
         if (badged != null) return badged to false
 
         val fallback = safeSystemCall {
-            context?.packageManager?.getApplicationIcon(packageName)
+            val pm = context?.packageManager ?: return@safeSystemCall null
+            loadHighDensityApplicationDrawable(pm, packageName, requestDpi)
+                ?: pm.getApplicationIcon(packageName)
         }.getOrNull()
         return fallback to false
     }
 
-    private fun resolveSystemDrawable(key: ComponentKey): Drawable? {
+    private fun resolveSystemDrawable(
+        key: ComponentKey,
+        targetSizePx: Int,
+    ): Drawable? {
         return safeSystemCall {
+            val requestDpi = requestDensityDpi(targetSizePx)
             val handle = userManager?.getUserForSerialNumber(key.userSerial)
                 ?: android.os.Process.myUserHandle()
             val activities = launcherApps?.getActivityList(key.packageName, handle).orEmpty()
@@ -434,11 +509,12 @@ open class IconCacheAndLoader(
                 it.componentName.className == key.activityClass
             } ?: activities.firstOrNull()
             if (match != null) {
-                match.getBadgedIcon(0)
+                match.getBadgedIcon(requestDpi)
             } else {
-                context?.packageManager?.getActivityIcon(
-                    ComponentName(key.packageName, key.activityClass),
-                )
+                val pm = context?.packageManager ?: return@safeSystemCall null
+                val component = ComponentName(key.packageName, key.activityClass)
+                loadHighDensityActivityDrawable(pm, component, requestDpi)
+                    ?: pm.getActivityIcon(component)
             }
         }.getOrNull()
     }
@@ -449,14 +525,23 @@ open class IconCacheAndLoader(
         fromIconPack: Boolean = false,
     ): Bitmap {
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val isAdaptive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && drawable is AdaptiveIconDrawable
+        val canvas = Canvas(bitmap).apply {
+            drawFilter = PaintFlagsDrawFilter(0, Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        }
+        safeSystemCall { drawable.isFilterBitmap = true }
+        val adaptiveDrawable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && drawable is AdaptiveIconDrawable) {
+            drawable
+        } else {
+            null
+        }
         when {
-            isAdaptive -> {
+            adaptiveDrawable != null -> {
+                safeSystemCall { adaptiveDrawable.background?.isFilterBitmap = true }
+                safeSystemCall { adaptiveDrawable.foreground?.isFilterBitmap = true }
                 // Slight overscan avoids transparent seams around OEM adaptive icon masks when clipped to SquircleShape.
                 val overscan = (sizePx * 0.08f).roundToInt()
-                drawable.setBounds(-overscan, -overscan, sizePx + overscan, sizePx + overscan)
-                drawable.draw(canvas)
+                adaptiveDrawable.setBounds(-overscan, -overscan, sizePx + overscan, sizePx + overscan)
+                adaptiveDrawable.draw(canvas)
             }
             fromIconPack -> {
                 // Third-party icon pack drawables are already pre-masked artwork; draw full-bleed without legacy backing.
@@ -523,8 +608,11 @@ open class IconCacheAndLoader(
         shortcutId: String,
         userSerial: Long,
         iconPackPackage: String?,
-    ): String {
-        return "sc|${iconPackPackage.orEmpty()}|$packageName/$shortcutId@$userSerial"
+    ): String = buildShortcutCacheKey(packageName, shortcutId, userSerial, iconPackPackage)
+
+    private fun deleteDiskFiles(cKey: String) {
+        safeSystemCall { getDiskFile(cKey, "webp")?.delete() }
+        safeSystemCall { getDiskFile(cKey, "png")?.delete() }
     }
 
     private fun hashCacheKey(rawKey: String): String {
@@ -556,9 +644,11 @@ open class IconCacheAndLoader(
         }.getOrNull()
     }
 
-    @Suppress("DEPRECATION")
     private fun saveToDisk(cKey: String, bitmap: Bitmap) {
-        val file = getDiskFile(cKey, "webp") ?: return
+        val useLosslessWebp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val primaryExt = if (useLosslessWebp) "webp" else "png"
+        val staleExt = if (useLosslessWebp) "png" else "webp"
+        val file = getDiskFile(cKey, primaryExt) ?: return
         safeSystemCall {
             val parent = file.parentFile ?: return@safeSystemCall
             if (!parent.exists()) {
@@ -567,20 +657,20 @@ open class IconCacheAndLoader(
             val temp = File(parent, "${file.name}.${System.nanoTime()}.tmp")
             try {
                 temp.outputStream().use { out ->
-                    val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        Bitmap.CompressFormat.WEBP_LOSSY
+                    val format = if (useLosslessWebp) {
+                        Bitmap.CompressFormat.WEBP_LOSSLESS
                     } else {
-                        Bitmap.CompressFormat.WEBP
+                        Bitmap.CompressFormat.PNG
                     }
-                    bitmap.compress(format, 88, out)
+                    bitmap.compress(format, 100, out)
                     out.flush()
                 }
                 if (temp.exists()) {
                     if (file.exists()) file.delete()
                     temp.renameTo(file)
-                    val legacyPng = getDiskFile(cKey, "png")
-                    if (legacyPng != null && legacyPng.exists()) {
-                        legacyPng.delete()
+                    val staleFile = getDiskFile(cKey, staleExt)
+                    if (staleFile != null && staleFile.exists()) {
+                        staleFile.delete()
                     }
                 }
                 pruneDiskCacheIfNeeded(parent)

@@ -17,11 +17,16 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
 import app.aurora.launcher.core.model.WallpaperStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,6 +38,9 @@ private const val PREVIEW_CACHE_THRESHOLD_PX = 600
 internal const val PARALLAX_BACK_MAX_DP = 18f
 internal const val PARALLAX_MID_MAX_DP = 38f
 internal const val PARALLAX_FOREGROUND_MAX_DP = 56f
+internal const val TILT_BACK_MAX_DP = 3f
+internal const val TILT_MID_MAX_DP = 6f
+internal const val TILT_FOREGROUND_MAX_DP = 10f
 internal const val CUSTOM_IMAGE_PARALLAX_SCALE = 1.08f
 private const val CUSTOM_IMAGE_MAX_TX_RATIO = (CUSTOM_IMAGE_PARALLAX_SCALE - 1f) * 0.475f
 
@@ -98,6 +106,124 @@ fun computeParallaxOffsets(
     )
 }
 
+/**
+ * Combined 2D multi-plane depth offsets uniting horizontal page-swipe parallax
+ * with subtle device-tilt depth shifts across back, mid, and foreground planes,
+ * plus 2D overscan-clamped translation for custom photo wallpapers.
+ */
+data class DepthPlaneOffsets(
+    val backX: Float,
+    val backY: Float,
+    val midX: Float,
+    val midY: Float,
+    val foregroundX: Float,
+    val foregroundY: Float,
+    val customImageTranslationX: Float,
+    val customImageTranslationY: Float,
+    val customImageScale: Float,
+    val overscanX: Float,
+    val overscanY: Float,
+) {
+    companion object {
+        val Zero = DepthPlaneOffsets(
+            backX = 0f,
+            backY = 0f,
+            midX = 0f,
+            midY = 0f,
+            foregroundX = 0f,
+            foregroundY = 0f,
+            customImageTranslationX = 0f,
+            customImageTranslationY = 0f,
+            customImageScale = 1f,
+            overscanX = 0f,
+            overscanY = 0f,
+        )
+    }
+}
+
+/**
+ * Computes clamped 2D multi-plane depth shifts combining horizontal [parallaxFraction]
+ * and device [tiltX]/[tiltY] in `-1f..1f`. Returns [DepthPlaneOffsets.Zero] when
+ * [depthEffectEnabled] is false or inputs produce zero motion.
+ */
+fun computeDepthPlaneOffsets(
+    parallaxFraction: Float,
+    tiltX: Float,
+    tiltY: Float,
+    widthPx: Float,
+    heightPx: Float,
+    density: Float = 1f,
+    depthEffectEnabled: Boolean = true,
+): DepthPlaneOffsets {
+    if (!depthEffectEnabled ||
+        !widthPx.isFinite() || widthPx <= 0f ||
+        !heightPx.isFinite() || heightPx <= 0f ||
+        !density.isFinite() || density <= 0f
+    ) {
+        return DepthPlaneOffsets.Zero
+    }
+    val safeParallax = if (parallaxFraction.isFinite()) parallaxFraction.coerceIn(-1f, 1f) else 0f
+    val safeTiltX = if (tiltX.isFinite()) tiltX.coerceIn(-1f, 1f) else 0f
+    val safeTiltY = if (tiltY.isFinite()) tiltY.coerceIn(-1f, 1f) else 0f
+    if (safeParallax == 0f && safeTiltX == 0f && safeTiltY == 0f) {
+        return DepthPlaneOffsets.Zero
+    }
+
+    val swipe = computeParallaxOffsets(
+        fraction = safeParallax,
+        widthPx = widthPx,
+        density = density,
+    )
+
+    val minDim = minOf(widthPx, heightPx)
+    val tiltBackMax = minOf(TILT_BACK_MAX_DP * density, minDim * 0.02f)
+    val tiltMidMax = minOf(TILT_MID_MAX_DP * density, minDim * 0.04f)
+    val tiltFgMax = minOf(TILT_FOREGROUND_MAX_DP * density, minDim * 0.065f)
+
+    val tiltBackX = -safeTiltX * tiltBackMax
+    val tiltBackY = -safeTiltY * tiltBackMax
+    val tiltMidX = -safeTiltX * tiltMidMax
+    val tiltMidY = -safeTiltY * tiltMidMax
+    val tiltFgX = -safeTiltX * tiltFgMax
+    val tiltFgY = -safeTiltY * tiltFgMax
+
+    val backX = swipe.backPx + tiltBackX
+    val midX = swipe.midPx + tiltMidX
+    val foregroundX = swipe.foregroundPx + tiltFgX
+
+    val overscanX = if (safeParallax != 0f || safeTiltX != 0f) {
+        maxOf(swipe.overscanPx, abs(swipe.foregroundPx) + abs(tiltFgX) + 4f * density)
+    } else {
+        0f
+    }
+    val overscanY = if (safeTiltY != 0f) {
+        abs(tiltFgY) + 4f * density
+    } else {
+        0f
+    }
+
+    val maxCustomTx = widthPx * CUSTOM_IMAGE_MAX_TX_RATIO
+    val maxCustomTy = heightPx * CUSTOM_IMAGE_MAX_TX_RATIO
+    val customTiltX = -safeTiltX * minOf(tiltFgMax, maxCustomTx * 0.45f)
+    val customTiltY = -safeTiltY * minOf(tiltFgMax, maxCustomTy * 0.45f)
+    val customTx = (swipe.customImageTranslationPx + customTiltX).coerceIn(-maxCustomTx, maxCustomTx)
+    val customTy = customTiltY.coerceIn(-maxCustomTy, maxCustomTy)
+
+    return DepthPlaneOffsets(
+        backX = backX,
+        backY = tiltBackY,
+        midX = midX,
+        midY = tiltMidY,
+        foregroundX = foregroundX,
+        foregroundY = tiltFgY,
+        customImageTranslationX = customTx,
+        customImageTranslationY = customTy,
+        customImageScale = CUSTOM_IMAGE_PARALLAX_SCALE,
+        overscanX = overscanX,
+        overscanY = overscanY,
+    )
+}
+
 private data class CachedWallpaperEntry(
     val cacheKey: String,
     val bitmap: ImageBitmap,
@@ -146,10 +272,61 @@ fun evictWallpaperBitmapCache() {
     WallpaperBitmapCache.clear()
 }
 
+private data class StarPoint(
+    val x: Float,
+    val y: Float,
+    val radiusDp: Float,
+    val alpha: Float,
+)
+
+private val AURORA_STARLIGHT_POINTS = listOf(
+    StarPoint(0.11f, 0.08f, 1.3f, 0.72f),
+    StarPoint(0.24f, 0.14f, 0.9f, 0.55f),
+    StarPoint(0.39f, 0.06f, 1.5f, 0.80f),
+    StarPoint(0.56f, 0.11f, 1.0f, 0.58f),
+    StarPoint(0.71f, 0.07f, 1.4f, 0.76f),
+    StarPoint(0.86f, 0.13f, 1.1f, 0.65f),
+    StarPoint(0.18f, 0.23f, 1.0f, 0.48f),
+    StarPoint(0.63f, 0.21f, 1.2f, 0.60f),
+    StarPoint(0.91f, 0.26f, 0.9f, 0.52f),
+    StarPoint(0.08f, 0.34f, 1.1f, 0.45f),
+    StarPoint(0.47f, 0.29f, 0.9f, 0.42f),
+    StarPoint(0.79f, 0.35f, 1.3f, 0.50f),
+)
+
+private val COSMOS_STARLIGHT_POINTS = AURORA_STARLIGHT_POINTS + listOf(
+    StarPoint(0.31f, 0.19f, 1.6f, 0.85f),
+    StarPoint(0.68f, 0.16f, 0.85f, 0.68f),
+    StarPoint(0.14f, 0.46f, 1.0f, 0.44f),
+    StarPoint(0.52f, 0.42f, 1.1f, 0.40f),
+    StarPoint(0.84f, 0.48f, 1.2f, 0.46f),
+    StarPoint(0.28f, 0.58f, 0.9f, 0.38f),
+)
+
+private val EMBER_SPARK_POINTS = listOf(
+    StarPoint(0.16f, 0.62f, 1.4f, 0.70f),
+    StarPoint(0.32f, 0.54f, 1.0f, 0.58f),
+    StarPoint(0.49f, 0.48f, 1.5f, 0.65f),
+    StarPoint(0.67f, 0.57f, 1.2f, 0.62f),
+    StarPoint(0.82f, 0.46f, 1.1f, 0.55f),
+    StarPoint(0.25f, 0.72f, 1.3f, 0.60f),
+    StarPoint(0.60f, 0.68f, 1.6f, 0.72f),
+    StarPoint(0.76f, 0.74f, 1.0f, 0.50f),
+)
+
+private val PRISM_MIST_POINTS = listOf(
+    StarPoint(0.15f, 0.12f, 1.2f, 0.58f),
+    StarPoint(0.44f, 0.18f, 1.5f, 0.62f),
+    StarPoint(0.78f, 0.14f, 1.3f, 0.60f),
+    StarPoint(0.29f, 0.36f, 1.1f, 0.48f),
+    StarPoint(0.66f, 0.32f, 1.4f, 0.52f),
+    StarPoint(0.87f, 0.41f, 1.0f, 0.46f),
+)
+
 /**
- * Draws Aurora's original zero-copyright atmospheric-Nordic backdrops, a downsampled user image
- * for Strategy A blur, or a transparent pass-through (with optional dimming scrim) for Strategy B
- * system/live wallpapers.
+ * Draws Aurora's original zero-copyright luminous multi-stop mesh wallpapers, a downsampled user
+ * image for Strategy A blur, or a transparent pass-through (with optional dimming scrim) for
+ * Strategy B system/live wallpapers.
  */
 @Composable
 fun ProceduralWallpaperCanvas(
@@ -161,12 +338,25 @@ fun ProceduralWallpaperCanvas(
     maxDecodeDimension: Int? = null,
     onCustomWallpaperMissing: (() -> Unit)? = null,
     parallaxFraction: Float = 0f,
+    tiltX: Float = 0f,
+    tiltY: Float = 0f,
+    depthEffectEnabled: Boolean = true,
 ) {
     val clampedDim = dimAlpha.coerceIn(0f, MAX_DIM_ALPHA)
     val reduceMotion = AuroraTheme.reduceMotion
-    val parallaxAllowed = !potatoMode && !reduceMotion
-    val effectiveFraction = if (parallaxAllowed && parallaxFraction.isFinite()) {
+    val motionAllowed = !potatoMode && !reduceMotion && depthEffectEnabled
+    val effectiveFraction = if (motionAllowed && parallaxFraction.isFinite()) {
         parallaxFraction.coerceIn(-1f, 1f)
+    } else {
+        0f
+    }
+    val effectiveTiltX = if (motionAllowed && tiltX.isFinite()) {
+        tiltX.coerceIn(-1f, 1f)
+    } else {
+        0f
+    }
+    val effectiveTiltY = if (motionAllowed && tiltY.isFinite()) {
+        tiltY.coerceIn(-1f, 1f)
     } else {
         0f
     }
@@ -219,7 +409,8 @@ fun ProceduralWallpaperCanvas(
 
             when (effectiveState) {
                 is CustomWallpaperLoadState.Ready -> {
-                    val targetScale = if (effectiveFraction != 0f) CUSTOM_IMAGE_PARALLAX_SCALE else 1f
+                    val hasMotionInput = effectiveFraction != 0f || effectiveTiltX != 0f || effectiveTiltY != 0f
+                    val targetScale = if (hasMotionInput) CUSTOM_IMAGE_PARALLAX_SCALE else 1f
                     val animatedScaleState = animateFloatAsState(
                         targetValue = targetScale,
                         animationSpec = tween(durationMillis = 180),
@@ -234,32 +425,42 @@ fun ProceduralWallpaperCanvas(
                             bitmap = effectiveState.bitmap,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
+                            filterQuality = FilterQuality.High,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
                                     val w = size.width
-                                    if (!parallaxAllowed || w <= 0f) {
+                                    val h = size.height
+                                    if (!motionAllowed || w <= 0f || h <= 0f) {
                                         scaleX = 1f
                                         scaleY = 1f
                                         translationX = 0f
-                                    } else if (effectiveFraction == 0f) {
+                                        translationY = 0f
+                                    } else if (!hasMotionInput) {
                                         val settledScale = animatedScaleState.value
                                         scaleX = settledScale
                                         scaleY = settledScale
                                         translationX = 0f
+                                        translationY = 0f
                                     } else {
-                                        val offsets = computeParallaxOffsets(
-                                            fraction = effectiveFraction,
+                                        val depth = computeDepthPlaneOffsets(
+                                            parallaxFraction = effectiveFraction,
+                                            tiltX = effectiveTiltX,
+                                            tiltY = effectiveTiltY,
                                             widthPx = w,
+                                            heightPx = h,
                                             density = density,
+                                            depthEffectEnabled = true,
                                         )
-                                        // Keep scale above the horizontal translation requirement so edges never expose.
-                                        val minRequiredScale = 1f + (abs(offsets.customImageTranslationPx) * 2f / w) + 0.004f
-                                        val scale = maxOf(animatedScaleState.value, minRequiredScale)
+                                        // Keep scale above both horizontal and vertical translation requirements so edges never expose.
+                                        val minRequiredScaleX = 1f + (abs(depth.customImageTranslationX) * 2f / w) + 0.004f
+                                        val minRequiredScaleY = 1f + (abs(depth.customImageTranslationY) * 2f / h) + 0.004f
+                                        val scale = maxOf(animatedScaleState.value, minRequiredScaleX, minRequiredScaleY)
                                             .coerceAtMost(CUSTOM_IMAGE_PARALLAX_SCALE)
                                         scaleX = scale
                                         scaleY = scale
-                                        translationX = offsets.customImageTranslationPx
+                                        translationX = depth.customImageTranslationX
+                                        translationY = depth.customImageTranslationY
                                     }
                                 },
                         )
@@ -295,9 +496,32 @@ fun ProceduralWallpaperCanvas(
     }
 
     if (potatoMode) {
-        val gradientColors = remember(style) { potatoGradientFor(style) }
+        val potatoSpec = remember(style) { potatoWallpaperSpecFor(style) }
         Canvas(modifier = modifier.fillMaxSize()) {
-            drawRect(brush = Brush.verticalGradient(colors = gradientColors))
+            val w = size.width
+            val h = size.height
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = potatoSpec.baseColors,
+                    start = Offset(0f, 0f),
+                    end = Offset(w, h),
+                ),
+            )
+            if (w > 0f && h > 0f) {
+                val bloomCenter = Offset(w * potatoSpec.bloomX, h * potatoSpec.bloomY)
+                val bloomRadius = (maxOf(w, h) * 0.72f).coerceAtLeast(1f)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0f to potatoSpec.bloomColor,
+                            0.52f to potatoSpec.bloomColor.copy(alpha = potatoSpec.bloomColor.alpha * 0.38f),
+                            1f to Color.Transparent,
+                        ),
+                        center = bloomCenter,
+                        radius = bloomRadius,
+                    ),
+                )
+            }
             if (clampedDim > 0f) {
                 drawRect(color = Color.Black.copy(alpha = clampedDim))
             }
@@ -309,6 +533,7 @@ fun ProceduralWallpaperCanvas(
     val path2 = remember { Path() }
     val path3 = remember { Path() }
     val path4 = remember { Path() }
+    val crestPath = remember { Path() }
 
     Canvas(
         modifier = modifier
@@ -318,20 +543,32 @@ fun ProceduralWallpaperCanvas(
     ) {
         val w = size.width
         val h = size.height
-        val parallax = if (effectiveFraction != 0f) {
-            computeParallaxOffsets(
-                fraction = effectiveFraction,
+        if (w <= 0f || h <= 0f) return@Canvas
+        val maxDim = maxOf(w, h)
+
+        val depth = if (motionAllowed && (effectiveFraction != 0f || effectiveTiltX != 0f || effectiveTiltY != 0f)) {
+            computeDepthPlaneOffsets(
+                parallaxFraction = effectiveFraction,
+                tiltX = effectiveTiltX,
+                tiltY = effectiveTiltY,
                 widthPx = w,
+                heightPx = h,
                 density = density,
+                depthEffectEnabled = true,
             )
         } else {
-            ParallaxOffsets.Zero
+            DepthPlaneOffsets.Zero
         }
-        val backDx = parallax.backPx
-        val midDx = parallax.midPx
-        val midFrontDx = (parallax.midPx + parallax.foregroundPx) * 0.5f
-        val fgDx = parallax.foregroundPx
-        val overscan = parallax.overscanPx
+        val backDx = depth.backX
+        val backDy = depth.backY
+        val midDx = depth.midX
+        val midDy = depth.midY
+        val midFrontDx = (depth.midX + depth.foregroundX) * 0.5f
+        val midFrontDy = (depth.midY + depth.foregroundY) * 0.5f
+        val fgDx = depth.foregroundX
+        val fgDy = depth.foregroundY
+        val overscan = depth.overscanX
+        val overscanY = depth.overscanY
 
         when (style) {
             WallpaperStyle.BOREALIS_TWILIGHT,
@@ -339,741 +576,2284 @@ fun ProceduralWallpaperCanvas(
             WallpaperStyle.SYSTEM_WALLPAPER,
             -> {
                 drawRect(
-                    brush = Brush.verticalGradient(
+                    brush = Brush.linearGradient(
                         colors = listOf(
-                            Color(0xFF090E16),
-                            Color(0xFF0F1A28),
-                            Color(0xFF142638),
-                            Color(0xFF0B121B),
+                            Color(0xFF040A1A),
+                            Color(0xFF0A1D3D),
+                            Color(0xFF0C2E4C),
+                            Color(0xFF071128),
                         ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
                     ),
                 )
-                // Northern-sky atmospheric veil
-                path1.buildParallaxCubicRibbon(
+                drawMeshBloom(
+                    center = Offset(w * 0.80f + backDx, h * 0.22f + backDy),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xA61AD6E8),
+                    midColor = Color(0x4D0EA5E9),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.16f + backDx, h * 0.44f + backDy),
+                    radius = maxDim * 0.64f,
+                    coreColor = Color(0x962AF5A8),
+                    midColor = Color(0x4010B981),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.72f + midDx * 0.5f, h * 0.82f + midDy * 0.5f),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xA03B66FF),
+                    midColor = Color(0x441D4ED8),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.34f + backDx, h * 0.16f + backDy),
+                    radius = maxDim * 0.46f,
+                    coreColor = Color(0x5267E8F9),
+                    midColor = Color(0x201AD6E8),
+                )
+
+                drawSilkRibbon(
+                    ribbonPath = path1,
+                    crestPath = crestPath,
                     w = w,
                     h = h,
-                    topY0 = h * 0.28f,
-                    topX1 = w * 0.28f,
-                    topY1 = h * 0.16f,
+                    topY0 = h * 0.26f,
+                    topX1 = w * 0.26f,
+                    topY1 = h * 0.12f,
+                    topX2 = w * 0.72f,
+                    topY2 = h * 0.34f,
+                    topY3 = h * 0.18f,
+                    botY0 = h * 0.50f,
+                    botX1 = w * 0.68f,
+                    botY1 = h * 0.60f,
+                    botX2 = w * 0.28f,
+                    botY2 = h * 0.38f,
+                    botY3 = h * 0.54f,
+                    dx = backDx,
+                    dy = backDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x522AF5A8),
+                        Color(0x701AD6E8),
+                        Color(0x563B66FF),
+                    ),
+                    crestHighlightColor = Color(0x98A5F3FC),
+                    crestGlowColor = Color(0x4A2AF5A8),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path2,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.46f,
+                    topX1 = w * 0.34f,
+                    topY1 = h * 0.58f,
                     topX2 = w * 0.68f,
-                    topY2 = h * 0.38f,
-                    topY3 = h * 0.22f,
-                    botY0 = h * 0.56f,
-                    botX1 = w * 0.65f,
-                    botY1 = h * 0.66f,
+                    topY2 = h * 0.36f,
+                    topY3 = h * 0.48f,
+                    botY0 = h * 0.74f,
+                    botX1 = w * 0.64f,
+                    botY1 = h * 0.64f,
+                    botX2 = w * 0.30f,
+                    botY2 = h * 0.80f,
+                    botY3 = h * 0.72f,
+                    dx = midDx,
+                    dy = midDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x483B66FF),
+                        Color(0x6C1AD6E8),
+                        Color(0x582AF5A8),
+                    ),
+                    crestHighlightColor = Color(0x886EE7B7),
+                    crestGlowColor = Color(0x441AD6E8),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path3,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.68f,
+                    topX1 = w * 0.30f,
+                    topY1 = h * 0.60f,
+                    topX2 = w * 0.74f,
+                    topY2 = h * 0.76f,
+                    topY3 = h * 0.65f,
+                    botY0 = h * 0.90f,
+                    botX1 = w * 0.68f,
+                    botY1 = h * 0.96f,
                     botX2 = w * 0.32f,
-                    botY2 = h * 0.44f,
-                    botY3 = h * 0.58f,
-                    dx = midDx,
+                    botY2 = h * 0.84f,
+                    botY3 = h * 0.92f,
+                    dx = midFrontDx,
+                    dy = midFrontDy,
                     overscan = overscan,
-                )
-                drawPath(
-                    path = path1,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0x001D6B8C),
-                            Color(0x421D6B8C),
-                            Color(0x2438A3B8),
-                            Color(0x00142638),
-                        ),
-                        startY = h * 0.14f,
-                        endY = h * 0.66f,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x481AD6E8),
+                        Color(0x643B66FF),
+                        Color(0x441E3A8A),
                     ),
+                    crestHighlightColor = Color(0x80BAE6FD),
+                    crestGlowColor = Color(0x3E3B66FF),
                 )
-                val borealisGlowCenter = Offset(w * 0.76f + backDx, h * 0.24f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x285CC8FF), Color.Transparent),
-                        center = borealisGlowCenter,
-                        radius = w * 0.65f,
-                    ),
-                    center = borealisGlowCenter,
-                    radius = w * 0.65f,
-                )
-                // Grounding twilight ridge
-                path2.buildParallaxCubicRidge(
+                drawStarlightField(w, h, backDx * 0.7f, backDy * 0.7f, Color(0xFFE0F7FF), AURORA_STARLIGHT_POINTS)
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
                     w = w,
                     h = h,
-                    y0 = h * 0.80f,
+                    y0 = h * 0.83f,
                     x1 = w * 0.36f,
-                    y1 = h * 0.74f,
+                    y1 = h * 0.76f,
                     x2 = w * 0.72f,
-                    y2 = h * 0.84f,
-                    y3 = h * 0.77f,
+                    y2 = h * 0.86f,
+                    y3 = h * 0.79f,
                     dx = fgDx,
+                    dy = fgDy,
                     overscan = overscan,
-                )
-                drawPath(path = path2, color = Color(0x48070B12))
-            }
-
-            WallpaperStyle.IVORY_MIST -> {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFFE7EDF2),
-                            Color(0xFFF6F5F0),
-                            Color(0xFFEFECE4),
-                            Color(0xFFE2E7EC),
-                        ),
-                    ),
-                )
-                // Soft Borealis Sky morning wash
-                val ivoryWashCenter = Offset(w * 0.22f + backDx, h * 0.20f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x280B5C8A), Color(0x0C5CC8FF), Color.Transparent),
-                        center = ivoryWashCenter,
-                        radius = w * 0.82f,
-                    ),
-                    center = ivoryWashCenter,
-                    radius = w * 0.82f,
-                )
-                // Warm sunlit ivory horizon glow
-                val ivorySunCenter = Offset(w * 0.78f + backDx, h * 0.42f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x66FFFFFF), Color.Transparent),
-                        center = ivorySunCenter,
-                        radius = w * 0.70f,
-                    ),
-                    center = ivorySunCenter,
-                    radius = w * 0.70f,
-                )
-                // Distant pale Nordic mist ridge
-                path1.buildParallaxCubicRidge(
-                    w = w,
-                    h = h,
-                    y0 = h * 0.64f,
-                    x1 = w * 0.30f,
-                    y1 = h * 0.58f,
-                    x2 = w * 0.68f,
-                    y2 = h * 0.68f,
-                    y3 = h * 0.61f,
-                    dx = midDx,
-                    overscan = overscan,
-                )
-                drawPath(
-                    path = path1,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x52C9D7E2), Color(0x28DCE4EA)),
-                        startY = h * 0.58f,
-                        endY = h,
-                    ),
-                )
-                // Foreground warm stone-ivory veil
-                path2.buildParallaxCubicRidge(
-                    w = w,
-                    h = h,
-                    y0 = h * 0.78f,
-                    x1 = w * 0.42f,
-                    y1 = h * 0.73f,
-                    x2 = w * 0.74f,
-                    y2 = h * 0.83f,
-                    y3 = h * 0.76f,
-                    dx = fgDx,
-                    overscan = overscan,
-                )
-                drawPath(
-                    path = path2,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x55B9C9D6), Color(0x38D6DFE6)),
-                        startY = h * 0.73f,
-                        endY = h,
-                    ),
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x8007142B), Color(0xB8040A18)),
+                    startYRatio = 0.76f,
+                    crestHighlightColor = Color(0x705CC8FF),
+                    crestGlowColor = Color(0x341AD6E8),
                 )
             }
 
-            WallpaperStyle.SLATE_HORIZON -> {
+            WallpaperStyle.SOLAR_FLARE -> {
                 drawRect(
-                    brush = Brush.verticalGradient(
+                    brush = Brush.linearGradient(
                         colors = listOf(
-                            Color(0xFF111822),
-                            Color(0xFF1B2635),
-                            Color(0xFF28384B),
-                            Color(0xFF121923),
+                            Color(0xFF150624),
+                            Color(0xFF2D1048),
+                            Color(0xFF4D163C),
+                            Color(0xFF1C0922),
                         ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
                     ),
                 )
-                // Subtle cool horizon atmospheric band
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color(0x229BB8D0),
-                            Color(0x105CC8FF),
-                            Color.Transparent,
-                        ),
-                        startY = h * 0.40f,
-                        endY = h * 0.72f,
-                    ),
+                drawMeshBloom(
+                    center = Offset(w * 0.82f + backDx, h * 0.22f + backDy),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xBAFFB347),
+                    midColor = Color(0x5CF97316),
                 )
-                // Distant fjord silhouette
-                path1.buildParallaxCubicRidge(
-                    w = w,
-                    h = h,
-                    y0 = h * 0.64f,
-                    x1 = w * 0.28f,
-                    y1 = h * 0.58f,
-                    x2 = w * 0.66f,
-                    y2 = h * 0.67f,
-                    y3 = h * 0.60f,
-                    dx = midDx,
-                    overscan = overscan,
+                drawMeshBloom(
+                    center = Offset(w * 0.44f + midDx * 0.4f, h * 0.50f + midDy * 0.4f),
+                    radius = maxDim * 0.66f,
+                    coreColor = Color(0xADFF5E7E),
+                    midColor = Color(0x4CE11D48),
                 )
-                drawPath(
-                    path = path1,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x6616212E), Color(0x990D131C)),
-                        startY = h * 0.58f,
-                        endY = h,
-                    ),
+                drawMeshBloom(
+                    center = Offset(w * 0.16f + backDx, h * 0.78f + backDy),
+                    radius = maxDim * 0.72f,
+                    coreColor = Color(0xB58A3FFC),
+                    midColor = Color(0x526D28D9),
                 )
-                // Foreground slate ridge
-                path2.buildParallaxQuadraticRidge(
-                    w = w,
-                    h = h,
-                    y0 = h * 0.77f,
-                    cx = w * 0.44f,
-                    cy = h * 0.70f,
-                    y2 = h * 0.80f,
-                    dx = fgDx,
-                    overscan = overscan,
+                drawMeshBloom(
+                    center = Offset(w * 0.84f + midDx * 0.5f, h * 0.84f + midDy * 0.5f),
+                    radius = maxDim * 0.54f,
+                    coreColor = Color(0x70FB923C),
+                    midColor = Color(0x32FF5E7E),
                 )
-                drawPath(
-                    path = path2,
-                    color = Color(0x8A0B1017),
-                )
-            }
 
-            WallpaperStyle.GLACIER_MORNING -> {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFFD9E7F2),
-                            Color(0xFFECF4FA),
-                            Color(0xFFF6FAFC),
-                            Color(0xFFDCE9F2),
-                        ),
-                    ),
-                )
-                // Crisp Arctic daylight halo
-                val glacierHaloCenter = Offset(w * 0.74f + backDx, h * 0.22f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x70FFFFFF), Color(0x2A5CC8FF), Color.Transparent),
-                        center = glacierHaloCenter,
-                        radius = w * 0.78f,
-                    ),
-                    center = glacierHaloCenter,
-                    radius = w * 0.78f,
-                )
-                // Glacial mist ribbon
-                path1.buildParallaxCubicRibbon(
+                drawSilkRibbon(
+                    ribbonPath = path1,
+                    crestPath = crestPath,
                     w = w,
                     h = h,
                     topY0 = h * 0.34f,
-                    topX1 = w * 0.32f,
-                    topY1 = h * 0.26f,
+                    topX1 = w * 0.28f,
+                    topY1 = h * 0.22f,
                     topX2 = w * 0.68f,
-                    topY2 = h * 0.42f,
-                    topY3 = h * 0.31f,
-                    botY0 = h * 0.54f,
-                    botX1 = w * 0.64f,
-                    botY1 = h * 0.60f,
-                    botX2 = w * 0.34f,
-                    botY2 = h * 0.46f,
-                    botY3 = h * 0.52f,
-                    dx = midDx,
-                    overscan = overscan,
-                )
-                drawPath(
-                    path = path1,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x000B5C8A), Color(0x1E0B5C8A), Color(0x00FFFFFF)),
-                        startY = h * 0.26f,
-                        endY = h * 0.60f,
-                    ),
-                )
-                // Pale ice shelf strata 1
-                path2.buildParallaxCubicRidge(
-                    w = w,
-                    h = h,
-                    y0 = h * 0.67f,
-                    x1 = w * 0.38f,
-                    y1 = h * 0.60f,
-                    x2 = w * 0.66f,
-                    y2 = h * 0.72f,
-                    y3 = h * 0.64f,
-                    dx = midFrontDx,
-                    overscan = overscan,
-                )
-                drawPath(
-                    path = path2,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x5CB9D3E6), Color(0x30D8E8F4)),
-                        startY = h * 0.60f,
-                        endY = h,
-                    ),
-                )
-                // Pale ice shelf strata 2
-                path3.buildParallaxCubicRidge(
-                    w = w,
-                    h = h,
-                    y0 = h * 0.80f,
-                    x1 = w * 0.34f,
-                    y1 = h * 0.75f,
-                    x2 = w * 0.72f,
-                    y2 = h * 0.85f,
-                    y3 = h * 0.78f,
-                    dx = fgDx,
-                    overscan = overscan,
-                )
-                drawPath(
-                    path = path3,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x66A1C2DA), Color(0x45C9DEEC)),
-                        startY = h * 0.75f,
-                        endY = h,
-                    ),
-                )
-            }
-
-            WallpaperStyle.NORDIC_PINE -> {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF07100E),
-                            Color(0xFF0C1D19),
-                            Color(0xFF132C25),
-                            Color(0xFF081411),
-                        ),
-                    ),
-                )
-                // Pale northern moonlight through pine canopy mist
-                val pineMoonCenter = Offset(w * 0.26f + backDx, h * 0.20f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x269AE6D1), Color(0x102D8A74), Color.Transparent),
-                        center = pineMoonCenter,
-                        radius = w * 0.72f,
-                    ),
-                    center = pineMoonCenter,
-                    radius = w * 0.72f,
-                )
-                // Forest valley mist veil
-                path1.buildParallaxCubicRibbon(
-                    w = w,
-                    h = h,
-                    topY0 = h * 0.42f,
-                    topX1 = w * 0.34f,
-                    topY1 = h * 0.33f,
-                    topX2 = w * 0.66f,
-                    topY2 = h * 0.49f,
-                    topY3 = h * 0.38f,
-                    botY0 = h * 0.64f,
-                    botX1 = w * 0.64f,
-                    botY1 = h * 0.70f,
-                    botX2 = w * 0.32f,
-                    botY2 = h * 0.56f,
-                    botY3 = h * 0.66f,
-                    dx = midDx,
-                    overscan = overscan,
-                )
-                drawPath(
-                    path = path1,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x001F6B5C), Color(0x38287A68), Color(0x1C439E88), Color(0x00081411)),
-                        startY = h * 0.33f,
-                        endY = h * 0.70f,
-                    ),
-                )
-                // Distant evergreen ridge
-                path2.buildParallaxCubicRidge(
-                    w = w,
-                    h = h,
-                    y0 = h * 0.68f,
-                    x1 = w * 0.32f,
-                    y1 = h * 0.62f,
-                    x2 = w * 0.70f,
-                    y2 = h * 0.72f,
-                    y3 = h * 0.65f,
-                    dx = midFrontDx,
-                    overscan = overscan,
-                )
-                drawPath(path = path2, color = Color(0x660B1A16))
-                // Foreground deep boreal pine shadow
-                path3.buildParallaxCubicRidge(
-                    w = w,
-                    h = h,
-                    y0 = h * 0.80f,
-                    x1 = w * 0.40f,
-                    y1 = h * 0.75f,
-                    x2 = w * 0.74f,
-                    y2 = h * 0.84f,
-                    y3 = h * 0.77f,
-                    dx = fgDx,
-                    overscan = overscan,
-                )
-                drawPath(path = path3, color = Color(0x96060F0D))
-            }
-
-            WallpaperStyle.NORDIC_DUNE -> {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFFF3EEE5),
-                            Color(0xFFF7F4EC),
-                            Color(0xFFEDE5D8),
-                            Color(0xFFE0D6C6),
-                        ),
-                    ),
-                )
-                // Restrained morning sandstone sun wash
-                val duneSunCenter = Offset(w * 0.78f + backDx, h * 0.22f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x30C99764), Color(0x12E0B98C), Color.Transparent),
-                        center = duneSunCenter,
-                        radius = w * 0.76f,
-                    ),
-                    center = duneSunCenter,
-                    radius = w * 0.76f,
-                )
-                // Warm linen sky highlight
-                val duneSkyCenter = Offset(w * 0.24f + backDx, h * 0.36f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x55FFFFFF), Color.Transparent),
-                        center = duneSkyCenter,
-                        radius = w * 0.68f,
-                    ),
-                    center = duneSkyCenter,
-                    radius = w * 0.68f,
-                )
-                // Distant coastal dune sweep
-                path1.buildParallaxCubicRidge(
-                    w = w,
-                    h = h,
-                    y0 = h * 0.63f,
-                    x1 = w * 0.34f,
-                    y1 = h * 0.56f,
-                    x2 = w * 0.68f,
-                    y2 = h * 0.68f,
-                    y3 = h * 0.60f,
-                    dx = midDx,
-                    overscan = overscan,
-                )
-                drawPath(
-                    path = path1,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x66D6C8B4), Color(0x34E7DEC9)),
-                        startY = h * 0.56f,
-                        endY = h,
-                    ),
-                )
-                // Foreground sandstone contour
-                path2.buildParallaxCubicRidge(
-                    w = w,
-                    h = h,
-                    y0 = h * 0.77f,
-                    x1 = w * 0.36f,
-                    y1 = h * 0.72f,
-                    x2 = w * 0.70f,
-                    y2 = h * 0.83f,
-                    y3 = h * 0.75f,
-                    dx = fgDx,
-                    overscan = overscan,
-                )
-                drawPath(
-                    path = path2,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x70C6B69F), Color(0x45DACDB9)),
-                        startY = h * 0.72f,
-                        endY = h,
-                    ),
-                )
-            }
-
-            WallpaperStyle.OBSIDIAN_EMBER -> {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF0D0C0F),
-                            Color(0xFF161318),
-                            Color(0xFF23191C),
-                            Color(0xFF0B0A0D),
-                        ),
-                    ),
-                )
-                // Restrained twilight copper-amber horizon glow
-                val emberGlowCenter = Offset(w * 0.52f + backDx, h * 0.60f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x30D98A4E), Color(0x16A64E35), Color.Transparent),
-                        center = emberGlowCenter,
-                        radius = w * 0.85f,
-                    ),
-                    center = emberGlowCenter,
-                    radius = w * 0.85f,
-                )
-                // Warm twilight veil ribbon
-                path1.buildParallaxCubicRibbon(
-                    w = w,
-                    h = h,
-                    topY0 = h * 0.44f,
-                    topX1 = w * 0.32f,
-                    topY1 = h * 0.36f,
-                    topX2 = w * 0.68f,
-                    topY2 = h * 0.52f,
-                    topY3 = h * 0.42f,
-                    botY0 = h * 0.66f,
+                    topY2 = h * 0.14f,
+                    topY3 = h * 0.24f,
+                    botY0 = h * 0.56f,
                     botX1 = w * 0.66f,
-                    botY1 = h * 0.72f,
-                    botX2 = w * 0.34f,
-                    botY2 = h * 0.58f,
-                    botY3 = h * 0.65f,
-                    dx = midDx,
+                    botY1 = h * 0.40f,
+                    botX2 = w * 0.30f,
+                    botY2 = h * 0.48f,
+                    botY3 = h * 0.60f,
+                    dx = backDx,
+                    dy = backDy,
                     overscan = overscan,
-                )
-                drawPath(
-                    path = path1,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x00B85D3B), Color(0x34B85D3B), Color(0x22D98A4E), Color(0x000D0C0F)),
-                        startY = h * 0.36f,
-                        endY = h * 0.72f,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x648A3FFC),
+                        Color(0x78FF5E7E),
+                        Color(0x88FFB347),
                     ),
+                    crestHighlightColor = Color(0xA8FDE68A),
+                    crestGlowColor = Color(0x54FFB347),
                 )
-                // Basalt silhouette 1
-                path2.buildParallaxCubicRidge(
+                drawSilkRibbon(
+                    ribbonPath = path2,
+                    crestPath = crestPath,
                     w = w,
                     h = h,
-                    y0 = h * 0.70f,
-                    x1 = w * 0.36f,
-                    y1 = h * 0.64f,
-                    x2 = w * 0.72f,
-                    y2 = h * 0.74f,
-                    y3 = h * 0.68f,
+                    topY0 = h * 0.56f,
+                    topX1 = w * 0.32f,
+                    topY1 = h * 0.42f,
+                    topX2 = w * 0.70f,
+                    topY2 = h * 0.60f,
+                    topY3 = h * 0.44f,
+                    botY0 = h * 0.78f,
+                    botX1 = w * 0.66f,
+                    botY1 = h * 0.86f,
+                    botX2 = w * 0.32f,
+                    botY2 = h * 0.68f,
+                    botY3 = h * 0.80f,
+                    dx = midDx,
+                    dy = midDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x70FF5E7E),
+                        Color(0x74FFB347),
+                        Color(0x668A3FFC),
+                    ),
+                    crestHighlightColor = Color(0x98FDA4AF),
+                    crestGlowColor = Color(0x4CFF5E7E),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path3,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.72f,
+                    topX1 = w * 0.34f,
+                    topY1 = h * 0.80f,
+                    topX2 = w * 0.72f,
+                    topY2 = h * 0.64f,
+                    topY3 = h * 0.74f,
+                    botY0 = h * 0.94f,
+                    botX1 = w * 0.70f,
+                    botY1 = h * 0.88f,
+                    botX2 = w * 0.30f,
+                    botY2 = h * 0.98f,
+                    botY3 = h * 0.95f,
                     dx = midFrontDx,
+                    dy = midFrontDy,
                     overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x688A3FFC),
+                        Color(0x5CE11D48),
+                        Color(0x68F59E0B),
+                    ),
+                    crestHighlightColor = Color(0x88FCD34D),
+                    crestGlowColor = Color(0x448A3FFC),
                 )
-                drawPath(path = path2, color = Color(0x70120F14))
-                // Basalt silhouette 2
-                path3.buildParallaxQuadraticRidge(
+                drawStarlightField(w, h, backDx * 0.6f, backDy * 0.6f, Color(0xFFFFEDD5), PRISM_MIST_POINTS)
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
                     w = w,
                     h = h,
-                    y0 = h * 0.81f,
-                    cx = w * 0.48f,
-                    cy = h * 0.76f,
-                    y2 = h * 0.83f,
+                    y0 = h * 0.85f,
+                    x1 = w * 0.38f,
+                    y1 = h * 0.79f,
+                    x2 = w * 0.70f,
+                    y2 = h * 0.88f,
+                    y3 = h * 0.82f,
                     dx = fgDx,
+                    dy = fgDy,
                     overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x7A210B30), Color(0xB814061D)),
+                    startYRatio = 0.79f,
+                    crestHighlightColor = Color(0x80FFB347),
+                    crestGlowColor = Color(0x3EFF5E7E),
                 )
-                drawPath(path = path3, color = Color(0xA609080B))
             }
 
             WallpaperStyle.AURA_FLOW -> {
                 drawRect(
-                    brush = Brush.verticalGradient(
+                    brush = Brush.linearGradient(
                         colors = listOf(
-                            Color(0xFF060913),
-                            Color(0xFF0C1322),
-                            Color(0xFF142036),
-                            Color(0xFF080C16),
+                            Color(0xFF080924),
+                            Color(0xFF191347),
+                            Color(0xFF28124D),
+                            Color(0xFF0A102B),
                         ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
                     ),
                 )
-                // Restrained northern horizon ribbons (Borealis Sky & Emerald veil per DESIGN.md)
-                path1.buildParallaxCubicRibbon(
+                drawMeshBloom(
+                    center = Offset(w * 0.20f + backDx, h * 0.22f + backDy),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xB8A855F7),
+                    midColor = Color(0x527E22CE),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.82f + midDx * 0.4f, h * 0.46f + midDy * 0.4f),
+                    radius = maxDim * 0.66f,
+                    coreColor = Color(0xB0EC4899),
+                    midColor = Color(0x4CBE185D),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.24f + backDx, h * 0.80f + backDy),
+                    radius = maxDim * 0.70f,
+                    coreColor = Color(0xB238BDF8),
+                    midColor = Color(0x4E0284C7),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.68f + backDx, h * 0.14f + backDy),
+                    radius = maxDim * 0.46f,
+                    coreColor = Color(0x64C084FC),
+                    midColor = Color(0x28A855F7),
+                )
+
+                drawSilkRibbon(
+                    ribbonPath = path1,
+                    crestPath = crestPath,
                     w = w,
                     h = h,
-                    topY0 = h * 0.18f,
-                    topX1 = w * 0.35f,
-                    topY1 = h * 0.08f,
-                    topX2 = w * 0.75f,
+                    topY0 = h * 0.20f,
+                    topX1 = w * 0.34f,
+                    topY1 = h * 0.10f,
+                    topX2 = w * 0.74f,
                     topY2 = h * 0.32f,
-                    topY3 = h * 0.20f,
+                    topY3 = h * 0.22f,
                     botY0 = h * 0.46f,
-                    botX1 = w * 0.65f,
-                    botY1 = h * 0.58f,
-                    botX2 = w * 0.25f,
+                    botX1 = w * 0.66f,
+                    botY1 = h * 0.56f,
+                    botX2 = w * 0.26f,
                     botY2 = h * 0.36f,
                     botY3 = h * 0.48f,
                     dx = backDx,
+                    dy = backDy,
                     overscan = overscan,
-                )
-                drawPath(
-                    path = path1,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0x000B5C8A),
-                            Color(0x400B5C8A),
-                            Color(0x2810B981),
-                            Color(0x00000000),
-                        ),
-                        startY = h * 0.10f,
-                        endY = h * 0.55f,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x70A855F7),
+                        Color(0x76EC4899),
+                        Color(0x6238BDF8),
                     ),
+                    crestHighlightColor = Color(0xA0F5D0FE),
+                    crestGlowColor = Color(0x52EC4899),
                 )
-
-                path2.buildParallaxCubicRibbon(
+                drawSilkRibbon(
+                    ribbonPath = path2,
+                    crestPath = crestPath,
                     w = w,
                     h = h,
-                    topY0 = h * 0.52f,
-                    topX1 = w * 0.30f,
-                    topY1 = h * 0.38f,
-                    topX2 = w * 0.70f,
-                    topY2 = h * 0.62f,
-                    topY3 = h * 0.45f,
-                    botY0 = h * 0.72f,
-                    botX1 = w * 0.68f,
-                    botY1 = h * 0.84f,
-                    botX2 = w * 0.32f,
-                    botY2 = h * 0.68f,
-                    botY3 = h * 0.78f,
-                    dx = fgDx,
-                    overscan = overscan,
-                )
-                drawPath(
-                    path = path2,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0x005CC8FF),
-                            Color(0x355CC8FF),
-                            Color(0x200B5C8A),
-                            Color(0x00000000),
-                        ),
-                        startY = h * 0.40f,
-                        endY = h * 0.80f,
-                    ),
-                )
-
-                path3.buildParallaxCubicRibbon(
-                    w = w,
-                    h = h,
-                    topY0 = h * 0.38f,
-                    topX1 = w * 0.40f,
-                    topY1 = h * 0.30f,
-                    topX2 = w * 0.60f,
-                    topY2 = h * 0.48f,
-                    topY3 = h * 0.35f,
-                    botY0 = h * 0.44f,
-                    botX1 = w * 0.60f,
-                    botY1 = h * 0.54f,
-                    botX2 = w * 0.40f,
-                    botY2 = h * 0.38f,
-                    botY3 = h * 0.45f,
+                    topY0 = h * 0.44f,
+                    topX1 = w * 0.36f,
+                    topY1 = h * 0.34f,
+                    topX2 = w * 0.66f,
+                    topY2 = h * 0.54f,
+                    topY3 = h * 0.40f,
+                    botY0 = h * 0.68f,
+                    botX1 = w * 0.64f,
+                    botY1 = h * 0.76f,
+                    botX2 = w * 0.30f,
+                    botY2 = h * 0.58f,
+                    botY3 = h * 0.66f,
                     dx = midDx,
+                    dy = midDy,
                     overscan = overscan,
-                )
-                drawPath(
-                    path = path3,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0x001D6B8C),
-                            Color(0x281D6B8C),
-                            Color(0x18142638),
-                            Color(0x00000000),
-                        ),
-                        startY = h * 0.30f,
-                        endY = h * 0.50f,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x6238BDF8),
+                        Color(0x74A855F7),
+                        Color(0x6EEC4899),
                     ),
+                    crestHighlightColor = Color(0x96BAE6FD),
+                    crestGlowColor = Color(0x4EA855F7),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path3,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.64f,
+                    topX1 = w * 0.30f,
+                    topY1 = h * 0.54f,
+                    topX2 = w * 0.70f,
+                    topY2 = h * 0.72f,
+                    topY3 = h * 0.58f,
+                    botY0 = h * 0.88f,
+                    botX1 = w * 0.68f,
+                    botY1 = h * 0.94f,
+                    botX2 = w * 0.34f,
+                    botY2 = h * 0.80f,
+                    botY3 = h * 0.90f,
+                    dx = midFrontDx,
+                    dy = midFrontDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x68EC4899),
+                        Color(0x7238BDF8),
+                        Color(0x5CA855F7),
+                    ),
+                    crestHighlightColor = Color(0x8CFBCFE8),
+                    crestGlowColor = Color(0x4638BDF8),
+                )
+                drawStarlightField(w, h, backDx * 0.6f, backDy * 0.6f, Color(0xFFF5D0FE), PRISM_MIST_POINTS)
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.84f,
+                    x1 = w * 0.30f,
+                    y1 = h * 0.78f,
+                    x2 = w * 0.68f,
+                    y2 = h * 0.87f,
+                    y3 = h * 0.80f,
+                    dx = fgDx,
+                    dy = fgDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x76121238), Color(0xB808091E)),
+                    startYRatio = 0.78f,
+                    crestHighlightColor = Color(0x78C084FC),
+                    crestGlowColor = Color(0x3C38BDF8),
                 )
             }
 
             WallpaperStyle.IRIDESCENT_STRATA -> {
                 drawRect(
-                    brush = Brush.verticalGradient(
+                    brush = Brush.linearGradient(
                         colors = listOf(
-                            Color(0xFF080C14),
-                            Color(0xFF0F1726),
-                            Color(0xFF090D18),
+                            Color(0xFF060B1E),
+                            Color(0xFF101C3E),
+                            Color(0xFF1C163F),
+                            Color(0xFF080D1F),
                         ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
                     ),
                 )
-                // Spectral Strata Layer 1 (Emerald & Cyan wave)
-                path1.buildParallaxCubicRidge(
+                drawMeshBloom(
+                    center = Offset(w * 0.18f + backDx, h * 0.24f + backDy),
+                    radius = maxDim * 0.62f,
+                    coreColor = Color(0xA822D3EE),
+                    midColor = Color(0x4A0891B2),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.84f + backDx, h * 0.28f + backDy),
+                    radius = maxDim * 0.62f,
+                    coreColor = Color(0xA6C084FC),
+                    midColor = Color(0x489333EA),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.26f + midDx * 0.5f, h * 0.62f + midDy * 0.5f),
+                    radius = maxDim * 0.60f,
+                    coreColor = Color(0x98F472B6),
+                    midColor = Color(0x44DB2777),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.78f + midDx * 0.5f, h * 0.78f + midDy * 0.5f),
+                    radius = maxDim * 0.64f,
+                    coreColor = Color(0xA434D399),
+                    midColor = Color(0x46059669),
+                )
+
+                // Holographic opalescent strata 1
+                drawLuminousRidge(
+                    ridgePath = path1,
+                    crestPath = crestPath,
                     w = w,
                     h = h,
-                    y0 = h * 0.40f,
-                    x1 = w * 0.30f,
-                    y1 = h * 0.32f,
-                    x2 = w * 0.70f,
-                    y2 = h * 0.46f,
-                    y3 = h * 0.38f,
+                    y0 = h * 0.38f,
+                    x1 = w * 0.28f,
+                    y1 = h * 0.28f,
+                    x2 = w * 0.72f,
+                    y2 = h * 0.44f,
+                    y3 = h * 0.34f,
                     dx = backDx,
+                    dy = backDy,
                     overscan = overscan,
-                )
-                drawPath(
-                    path = path1,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x2810B981), Color(0x185CC8FF), Color(0x05080C14)),
-                        startY = h * 0.35f,
-                        endY = h * 0.70f,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x6422D3EE), Color(0x52C084FC), Color(0x16080D1F)),
+                    startYRatio = 0.28f,
+                    crestHighlightColor = Color(0xACA5F3FC),
+                    crestGlowColor = Color(0x54C084FC),
+                    crestBrushColors = listOf(
+                        Color(0x00A5F3FC),
+                        Color(0xB8A5F3FC),
+                        Color(0xB8E9D5FF),
+                        Color(0xB8FBCFE8),
+                        Color(0x00A7F3D0),
                     ),
                 )
-
-                // Spectral Strata Layer 2 (Borealis Cyan & Deep Indigo wave)
-                path2.buildParallaxCubicRidge(
+                // Holographic opalescent strata 2
+                drawLuminousRidge(
+                    ridgePath = path2,
+                    crestPath = crestPath,
                     w = w,
                     h = h,
-                    y0 = h * 0.55f,
-                    x1 = w * 0.35f,
-                    y1 = h * 0.65f,
-                    x2 = w * 0.65f,
-                    y2 = h * 0.48f,
-                    y3 = h * 0.58f,
+                    y0 = h * 0.54f,
+                    x1 = w * 0.34f,
+                    y1 = h * 0.64f,
+                    x2 = w * 0.68f,
+                    y2 = h * 0.46f,
+                    y3 = h * 0.56f,
                     dx = midDx,
+                    dy = midDy,
                     overscan = overscan,
-                )
-                drawPath(
-                    path = path2,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x255CC8FF), Color(0x180B5C8A), Color(0x05080C14)),
-                        startY = h * 0.50f,
-                        endY = h * 0.85f,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x62F472B6), Color(0x5638BDF8), Color(0x1E080D1F)),
+                    startYRatio = 0.46f,
+                    crestHighlightColor = Color(0xACFBCFE8),
+                    crestGlowColor = Color(0x5022D3EE),
+                    crestBrushColors = listOf(
+                        Color(0x00FBCFE8),
+                        Color(0xB8FBCFE8),
+                        Color(0xB8A5F3FC),
+                        Color(0xB8A7F3D0),
+                        Color(0x00E9D5FF),
                     ),
                 )
-
-                // Spectral Strata Layer 3 (Nordic Twilight wave)
-                path3.buildParallaxCubicRidge(
+                // Holographic opalescent strata 3
+                drawLuminousRidge(
+                    ridgePath = path3,
+                    crestPath = crestPath,
                     w = w,
                     h = h,
                     y0 = h * 0.70f,
-                    x1 = w * 0.40f,
-                    y1 = h * 0.62f,
-                    x2 = w * 0.68f,
-                    y2 = h * 0.78f,
-                    y3 = h * 0.68f,
+                    x1 = w * 0.38f,
+                    y1 = h * 0.61f,
+                    x2 = w * 0.70f,
+                    y2 = h * 0.76f,
+                    y3 = h * 0.66f,
                     dx = midFrontDx,
+                    dy = midFrontDy,
                     overscan = overscan,
-                )
-                drawPath(
-                    path = path3,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0x2038A3B8), Color(0x15142638), Color(0x05080C14)),
-                        startY = h * 0.65f,
-                        endY = h,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x6234D399), Color(0x58818CF8), Color(0x28080D1F)),
+                    startYRatio = 0.61f,
+                    crestHighlightColor = Color(0xACA7F3D0),
+                    crestGlowColor = Color(0x4CF472B6),
+                    crestBrushColors = listOf(
+                        Color(0x00A7F3D0),
+                        Color(0xB4A7F3D0),
+                        Color(0xB4E9D5FF),
+                        Color(0xB4A5F3FC),
+                        Color(0x00FBCFE8),
                     ),
                 )
+                drawStarlightField(w, h, backDx * 0.5f, backDy * 0.5f, Color(0xFFE0F2FE), PRISM_MIST_POINTS)
+                // Obsidian-sapphire grounding crest
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.84f,
+                    x1 = w * 0.36f,
+                    y1 = h * 0.78f,
+                    x2 = w * 0.66f,
+                    y2 = h * 0.87f,
+                    y3 = h * 0.81f,
+                    dx = fgDx,
+                    dy = fgDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x840B1328), Color(0xBC060A18)),
+                    startYRatio = 0.78f,
+                    crestHighlightColor = Color(0x8867E8F9),
+                    crestGlowColor = Color(0x40C084FC),
+                )
+            }
 
-                // Crest grounding shadow
-                path4.buildParallaxQuadraticRidge(
+            WallpaperStyle.MIDNIGHT_AURORA -> {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFF030510),
+                            Color(0xFF07122B),
+                            Color(0xFF0F1334),
+                            Color(0xFF030714),
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
+                    ),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.22f + backDx, h * 0.28f + backDy),
+                    radius = maxDim * 0.64f,
+                    coreColor = Color(0xA67C3AED),
+                    midColor = Color(0x4A4C1D95),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.78f + midDx * 0.4f, h * 0.40f + midDy * 0.4f),
+                    radius = maxDim * 0.66f,
+                    coreColor = Color(0xAC14B8A6),
+                    midColor = Color(0x4C0F766E),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.30f + midDx * 0.5f, h * 0.74f + midDy * 0.5f),
+                    radius = maxDim * 0.66f,
+                    coreColor = Color(0x9E10B981),
+                    midColor = Color(0x44047857),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.80f + backDx, h * 0.82f + backDy),
+                    radius = maxDim * 0.56f,
+                    coreColor = Color(0x784F46E5),
+                    midColor = Color(0x34312E81),
+                )
+
+                // Crisp northern starfield behind the twin arcs
+                drawStarlightField(w, h, backDx * 0.65f, backDy * 0.65f, Color(0xFFF0F9FF), COSMOS_STARLIGHT_POINTS)
+
+                // Twin northern arc 1 (violet -> teal)
+                drawSilkRibbon(
+                    ribbonPath = path1,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.34f,
+                    topX1 = w * 0.26f,
+                    topY1 = h * 0.14f,
+                    topX2 = w * 0.72f,
+                    topY2 = h * 0.18f,
+                    topY3 = h * 0.38f,
+                    botY0 = h * 0.54f,
+                    botX1 = w * 0.70f,
+                    botY1 = h * 0.38f,
+                    botX2 = w * 0.28f,
+                    botY2 = h * 0.34f,
+                    botY3 = h * 0.52f,
+                    dx = backDx,
+                    dy = backDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x6E7C3AED),
+                        Color(0x7814B8A6),
+                        Color(0x642DD4BF),
+                    ),
+                    crestHighlightColor = Color(0xACC4B5FD),
+                    crestGlowColor = Color(0x5214B8A6),
+                )
+                // Twin northern arc 2 (teal -> emerald -> cyan)
+                drawSilkRibbon(
+                    ribbonPath = path2,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.56f,
+                    topX1 = w * 0.30f,
+                    topY1 = h * 0.38f,
+                    topX2 = w * 0.74f,
+                    topY2 = h * 0.42f,
+                    topY3 = h * 0.60f,
+                    botY0 = h * 0.78f,
+                    botX1 = w * 0.72f,
+                    botY1 = h * 0.62f,
+                    botX2 = w * 0.28f,
+                    botY2 = h * 0.60f,
+                    botY3 = h * 0.76f,
+                    dx = midDx,
+                    dy = midDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x7010B981),
+                        Color(0x7C2DD4BF),
+                        Color(0x627C3AED),
+                    ),
+                    crestHighlightColor = Color(0xAC5EEAD4),
+                    crestGlowColor = Color(0x5010B981),
+                )
+                // Lower atmospheric twilight veil
+                drawSilkRibbon(
+                    ribbonPath = path3,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.74f,
+                    topX1 = w * 0.36f,
+                    topY1 = h * 0.66f,
+                    topX2 = w * 0.70f,
+                    topY2 = h * 0.78f,
+                    topY3 = h * 0.70f,
+                    botY0 = h * 0.94f,
+                    botX1 = w * 0.68f,
+                    botY1 = h * 0.98f,
+                    botX2 = w * 0.32f,
+                    botY2 = h * 0.88f,
+                    botY3 = h * 0.94f,
+                    dx = midFrontDx,
+                    dy = midFrontDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x5214B8A6),
+                        Color(0x604F46E5),
+                        Color(0x487C3AED),
+                    ),
+                    crestHighlightColor = Color(0x8899F6E4),
+                    crestGlowColor = Color(0x3E7C3AED),
+                )
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.85f,
+                    x1 = w * 0.34f,
+                    y1 = h * 0.79f,
+                    x2 = w * 0.70f,
+                    y2 = h * 0.88f,
+                    y3 = h * 0.82f,
+                    dx = fgDx,
+                    dy = fgDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x88050C20), Color(0xC4030510)),
+                    startYRatio = 0.79f,
+                    crestHighlightColor = Color(0x7C2DD4BF),
+                    crestGlowColor = Color(0x3E7C3AED),
+                )
+            }
+
+            WallpaperStyle.OBSIDIAN_EMBER -> {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFF12080B),
+                            Color(0xFF280F15),
+                            Color(0xFF331326),
+                            Color(0xFF10070A),
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
+                    ),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.68f + midDx * 0.4f, h * 0.62f + midDy * 0.4f),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xB8FF9A3C),
+                    midColor = Color(0x58EA580C),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.24f + backDx, h * 0.44f + backDy),
+                    radius = maxDim * 0.66f,
+                    coreColor = Color(0xACE63956),
+                    midColor = Color(0x4C9F1239),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.78f + backDx, h * 0.20f + backDy),
+                    radius = maxDim * 0.62f,
+                    coreColor = Color(0x9C8B3D7B),
+                    midColor = Color(0x46581C5E),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.22f + midDx * 0.5f, h * 0.84f + midDy * 0.5f),
+                    radius = maxDim * 0.58f,
+                    coreColor = Color(0x8AF59E0B),
+                    midColor = Color(0x3EE63956),
+                )
+
+                drawSilkRibbon(
+                    ribbonPath = path1,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.30f,
+                    topX1 = w * 0.32f,
+                    topY1 = h * 0.20f,
+                    topX2 = w * 0.68f,
+                    topY2 = h * 0.38f,
+                    topY3 = h * 0.26f,
+                    botY0 = h * 0.54f,
+                    botX1 = w * 0.66f,
+                    botY1 = h * 0.62f,
+                    botX2 = w * 0.30f,
+                    botY2 = h * 0.44f,
+                    botY3 = h * 0.52f,
+                    dx = backDx,
+                    dy = backDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x648B3D7B),
+                        Color(0x74E63956),
+                        Color(0x68FF9A3C),
+                    ),
+                    crestHighlightColor = Color(0x98FDA4AF),
+                    crestGlowColor = Color(0x4CE63956),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path2,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.50f,
+                    topX1 = w * 0.30f,
+                    topY1 = h * 0.42f,
+                    topX2 = w * 0.72f,
+                    topY2 = h * 0.58f,
+                    topY3 = h * 0.46f,
+                    botY0 = h * 0.74f,
+                    botX1 = w * 0.68f,
+                    botY1 = h * 0.80f,
+                    botX2 = w * 0.34f,
+                    botY2 = h * 0.66f,
+                    botY3 = h * 0.72f,
+                    dx = midDx,
+                    dy = midDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x74E63956),
+                        Color(0x84FF9A3C),
+                        Color(0x608B3D7B),
+                    ),
+                    crestHighlightColor = Color(0xA4FDBA74),
+                    crestGlowColor = Color(0x52FF9A3C),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path3,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.70f,
+                    topX1 = w * 0.38f,
+                    topY1 = h * 0.62f,
+                    topX2 = w * 0.72f,
+                    topY2 = h * 0.75f,
+                    topY3 = h * 0.68f,
+                    botY0 = h * 0.92f,
+                    botX1 = w * 0.70f,
+                    botY1 = h * 0.96f,
+                    botX2 = w * 0.30f,
+                    botY2 = h * 0.84f,
+                    botY3 = h * 0.92f,
+                    dx = midFrontDx,
+                    dy = midFrontDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x6CFF9A3C),
+                        Color(0x6CE63956),
+                        Color(0x543B1224),
+                    ),
+                    crestHighlightColor = Color(0x90FCD34D),
+                    crestGlowColor = Color(0x46E63956),
+                )
+                drawStarlightField(w, h, midDx * 0.55f, midDy * 0.55f, Color(0xFFFED7AA), EMBER_SPARK_POINTS)
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.84f,
+                    x1 = w * 0.40f,
+                    y1 = h * 0.78f,
+                    x2 = w * 0.70f,
+                    y2 = h * 0.87f,
+                    y3 = h * 0.81f,
+                    dx = fgDx,
+                    dy = fgDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x881A0C12), Color(0xC20E070A)),
+                    startYRatio = 0.78f,
+                    crestHighlightColor = Color(0x80FF9A3C),
+                    crestGlowColor = Color(0x40E63956),
+                )
+            }
+
+            WallpaperStyle.NORDIC_PINE -> {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFF041310),
+                            Color(0xFF092A23),
+                            Color(0xFF0E3D35),
+                            Color(0xFF051613),
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
+                    ),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.22f + backDx, h * 0.22f + backDy),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xAE10B981),
+                    midColor = Color(0x4E047857),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.80f + midDx * 0.4f, h * 0.44f + midDy * 0.4f),
+                    radius = maxDim * 0.64f,
+                    coreColor = Color(0x9E6EE7B7),
+                    midColor = Color(0x4814B8A6),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.26f + midDx * 0.5f, h * 0.78f + midDy * 0.5f),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0x9822D3EE),
+                    midColor = Color(0x440E7490),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.76f + backDx, h * 0.16f + backDy),
+                    radius = maxDim * 0.48f,
+                    coreColor = Color(0x5E34D399),
+                    midColor = Color(0x28059669),
+                )
+
+                drawSilkRibbon(
+                    ribbonPath = path1,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.30f,
+                    topX1 = w * 0.32f,
+                    topY1 = h * 0.18f,
+                    topX2 = w * 0.68f,
+                    topY2 = h * 0.36f,
+                    topY3 = h * 0.24f,
+                    botY0 = h * 0.54f,
+                    botX1 = w * 0.66f,
+                    botY1 = h * 0.62f,
+                    botX2 = w * 0.30f,
+                    botY2 = h * 0.44f,
+                    botY3 = h * 0.54f,
+                    dx = backDx,
+                    dy = backDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x6410B981),
+                        Color(0x6E6EE7B7),
+                        Color(0x5822D3EE),
+                    ),
+                    crestHighlightColor = Color(0x9EA7F3D0),
+                    crestGlowColor = Color(0x4C10B981),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path2,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.50f,
+                    topX1 = w * 0.34f,
+                    topY1 = h * 0.42f,
+                    topX2 = w * 0.68f,
+                    topY2 = h * 0.58f,
+                    topY3 = h * 0.46f,
+                    botY0 = h * 0.74f,
+                    botX1 = w * 0.64f,
+                    botY1 = h * 0.80f,
+                    botX2 = w * 0.32f,
+                    botY2 = h * 0.66f,
+                    botY3 = h * 0.74f,
+                    dx = midDx,
+                    dy = midDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x5E22D3EE),
+                        Color(0x6E10B981),
+                        Color(0x606EE7B7),
+                    ),
+                    crestHighlightColor = Color(0x9499F6E4),
+                    crestGlowColor = Color(0x4822D3EE),
+                )
+                drawLuminousRidge(
+                    ridgePath = path3,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.69f,
+                    x1 = w * 0.32f,
+                    y1 = h * 0.62f,
+                    x2 = w * 0.70f,
+                    y2 = h * 0.73f,
+                    y3 = h * 0.66f,
+                    dx = midFrontDx,
+                    dy = midFrontDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x740C3129), Color(0xA4061B16)),
+                    startYRatio = 0.62f,
+                    crestHighlightColor = Color(0x886EE7B7),
+                    crestGlowColor = Color(0x4210B981),
+                )
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.83f,
+                    x1 = w * 0.38f,
+                    y1 = h * 0.77f,
+                    x2 = w * 0.72f,
+                    y2 = h * 0.86f,
+                    y3 = h * 0.79f,
+                    dx = fgDx,
+                    dy = fgDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x8A071E19), Color(0xC204100E)),
+                    startYRatio = 0.77f,
+                    crestHighlightColor = Color(0x7C34D399),
+                    crestGlowColor = Color(0x3A22D3EE),
+                )
+            }
+
+            WallpaperStyle.SLATE_HORIZON -> {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFF071024),
+                            Color(0xFF122550),
+                            Color(0xFF1D3B73),
+                            Color(0xFF091227),
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
+                    ),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.22f + backDx, h * 0.24f + backDy),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xB43B82F6),
+                    midColor = Color(0x521D4ED8),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.80f + midDx * 0.4f, h * 0.38f + midDy * 0.4f),
+                    radius = maxDim * 0.66f,
+                    coreColor = Color(0xAC818CF8),
+                    midColor = Color(0x4C4F46E5),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.50f + backDx, h * 0.58f + backDy),
+                    radius = maxDim * 0.62f,
+                    coreColor = Color(0x8893C5FD),
+                    midColor = Color(0x4060A5FA),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.24f + midDx * 0.5f, h * 0.84f + midDy * 0.5f),
+                    radius = maxDim * 0.58f,
+                    coreColor = Color(0x782563EB),
+                    midColor = Color(0x361E40AF),
+                )
+
+                // Luminous silver-sky alpine horizon ribbon
+                drawSilkRibbon(
+                    ribbonPath = path1,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.34f,
+                    topX1 = w * 0.30f,
+                    topY1 = h * 0.26f,
+                    topX2 = w * 0.72f,
+                    topY2 = h * 0.40f,
+                    topY3 = h * 0.30f,
+                    botY0 = h * 0.56f,
+                    botX1 = w * 0.68f,
+                    botY1 = h * 0.62f,
+                    botX2 = w * 0.32f,
+                    botY2 = h * 0.48f,
+                    botY3 = h * 0.54f,
+                    dx = backDx,
+                    dy = backDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x643B82F6),
+                        Color(0x7893C5FD),
+                        Color(0x6C818CF8),
+                    ),
+                    crestHighlightColor = Color(0xA8DBEAFE),
+                    crestGlowColor = Color(0x4E60A5FA),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path2,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.52f,
+                    topX1 = w * 0.34f,
+                    topY1 = h * 0.46f,
+                    topX2 = w * 0.68f,
+                    topY2 = h * 0.58f,
+                    topY3 = h * 0.50f,
+                    botY0 = h * 0.74f,
+                    botX1 = w * 0.66f,
+                    botY1 = h * 0.78f,
+                    botX2 = w * 0.30f,
+                    botY2 = h * 0.66f,
+                    botY3 = h * 0.72f,
+                    dx = midDx,
+                    dy = midDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x68818CF8),
+                        Color(0x7260A5FA),
+                        Color(0x583B82F6),
+                    ),
+                    crestHighlightColor = Color(0x9AC7D2FE),
+                    crestGlowColor = Color(0x48818CF8),
+                )
+                drawLuminousRidge(
+                    ridgePath = path3,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.68f,
+                    x1 = w * 0.30f,
+                    y1 = h * 0.62f,
+                    x2 = w * 0.68f,
+                    y2 = h * 0.72f,
+                    y3 = h * 0.64f,
+                    dx = midFrontDx,
+                    dy = midFrontDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x7814274E), Color(0xAC0B1630)),
+                    startYRatio = 0.62f,
+                    crestHighlightColor = Color(0x8A93C5FD),
+                    crestGlowColor = Color(0x423B82F6),
+                )
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
                     w = w,
                     h = h,
                     y0 = h * 0.82f,
-                    cx = w * 0.50f,
-                    cy = h * 0.76f,
-                    y2 = h * 0.84f,
+                    x1 = w * 0.36f,
+                    y1 = h * 0.77f,
+                    x2 = w * 0.68f,
+                    y2 = h * 0.86f,
+                    y3 = h * 0.82f,
                     dx = fgDx,
+                    dy = fgDy,
                     overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x900C1833), Color(0xC6070F22)),
+                    startYRatio = 0.77f,
+                    crestHighlightColor = Color(0x7CBFE0FF),
+                    crestGlowColor = Color(0x3A818CF8),
                 )
-                drawPath(path = path4, color = Color(0x60090D18))
+            }
+
+            WallpaperStyle.IVORY_MIST -> {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFFFFFBF2),
+                            Color(0xFFFDF3E7),
+                            Color(0xFFFBECEF),
+                            Color(0xFFEEF3FD),
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
+                    ),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.22f + backDx, h * 0.20f + backDy),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xB8FDE68A),
+                    midColor = Color(0x60FEF3C7),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.82f + midDx * 0.4f, h * 0.44f + midDy * 0.4f),
+                    radius = maxDim * 0.66f,
+                    coreColor = Color(0xB8FECDD3),
+                    midColor = Color(0x5CFFE4E6),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.24f + backDx, h * 0.80f + backDy),
+                    radius = maxDim * 0.70f,
+                    coreColor = Color(0xB8DBEAFE),
+                    midColor = Color(0x64C7D2FE),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.72f + backDx, h * 0.16f + backDy),
+                    radius = maxDim * 0.50f,
+                    coreColor = Color(0x90FFFFFF),
+                    midColor = Color(0x38FEF9C3),
+                )
+
+                drawSilkRibbon(
+                    ribbonPath = path1,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.26f,
+                    topX1 = w * 0.30f,
+                    topY1 = h * 0.16f,
+                    topX2 = w * 0.70f,
+                    topY2 = h * 0.34f,
+                    topY3 = h * 0.22f,
+                    botY0 = h * 0.50f,
+                    botX1 = w * 0.66f,
+                    botY1 = h * 0.58f,
+                    botX2 = w * 0.32f,
+                    botY2 = h * 0.42f,
+                    botY3 = h * 0.50f,
+                    dx = backDx,
+                    dy = backDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x88FDE68A),
+                        Color(0x82FECDD3),
+                        Color(0x7ADBEAFE),
+                    ),
+                    crestHighlightColor = Color(0xD8FFFFFF),
+                    crestGlowColor = Color(0x66FEF08A),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path2,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.50f,
+                    topX1 = w * 0.34f,
+                    topY1 = h * 0.42f,
+                    topX2 = w * 0.70f,
+                    topY2 = h * 0.58f,
+                    topY3 = h * 0.48f,
+                    botY0 = h * 0.74f,
+                    botX1 = w * 0.66f,
+                    botY1 = h * 0.80f,
+                    botX2 = w * 0.32f,
+                    botY2 = h * 0.66f,
+                    botY3 = h * 0.74f,
+                    dx = midDx,
+                    dy = midDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x78FECDD3),
+                        Color(0x80FDE68A),
+                        Color(0x82C7D2FE),
+                    ),
+                    crestHighlightColor = Color(0xD8FFFFFF),
+                    crestGlowColor = Color(0x60FDA4AF),
+                )
+                drawLuminousRidge(
+                    ridgePath = path3,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.70f,
+                    x1 = w * 0.34f,
+                    y1 = h * 0.64f,
+                    x2 = w * 0.68f,
+                    y2 = h * 0.74f,
+                    y3 = h * 0.67f,
+                    dx = midFrontDx,
+                    dy = midFrontDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x8ADBEAFE), Color(0x62FDE68A)),
+                    startYRatio = 0.64f,
+                    crestHighlightColor = Color(0xE0FFFFFF),
+                    crestGlowColor = Color(0x52BFDBFE),
+                )
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.83f,
+                    x1 = w * 0.38f,
+                    y1 = h * 0.78f,
+                    x2 = w * 0.72f,
+                    y2 = h * 0.87f,
+                    y3 = h * 0.81f,
+                    dx = fgDx,
+                    dy = fgDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x88FBCFE8), Color(0x68E0E7FF)),
+                    startYRatio = 0.78f,
+                    crestHighlightColor = Color(0xD8FFFFFF),
+                    crestGlowColor = Color(0x4CFECDD3),
+                )
+            }
+
+            WallpaperStyle.GLACIER_MORNING -> {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFFF0F9FF),
+                            Color(0xFFE0F2FE),
+                            Color(0xFFCFFAFE),
+                            Color(0xFFE0E7FF),
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
+                    ),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.80f + backDx, h * 0.22f + backDy),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0x9C38BDF8),
+                    midColor = Color(0x547DD3FC),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.18f + midDx * 0.4f, h * 0.46f + midDy * 0.4f),
+                    radius = maxDim * 0.66f,
+                    coreColor = Color(0xA667E8F9),
+                    midColor = Color(0x54A5F3FC),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.76f + backDx, h * 0.80f + backDy),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0x9CA5B4FC),
+                    midColor = Color(0x52C7D2FE),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.24f + backDx, h * 0.14f + backDy),
+                    radius = maxDim * 0.50f,
+                    coreColor = Color(0x98FFFFFF),
+                    midColor = Color(0x3CE0F2FE),
+                )
+
+                drawSilkRibbon(
+                    ribbonPath = path1,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.28f,
+                    topX1 = w * 0.30f,
+                    topY1 = h * 0.18f,
+                    topX2 = w * 0.70f,
+                    topY2 = h * 0.36f,
+                    topY3 = h * 0.24f,
+                    botY0 = h * 0.52f,
+                    botX1 = w * 0.66f,
+                    botY1 = h * 0.60f,
+                    botX2 = w * 0.32f,
+                    botY2 = h * 0.44f,
+                    botY3 = h * 0.52f,
+                    dx = backDx,
+                    dy = backDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x7867E8F9),
+                        Color(0x7C38BDF8),
+                        Color(0x72A5B4FC),
+                    ),
+                    crestHighlightColor = Color(0xE0FFFFFF),
+                    crestGlowColor = Color(0x6467E8F9),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path2,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.48f,
+                    topX1 = w * 0.34f,
+                    topY1 = h * 0.40f,
+                    topX2 = w * 0.68f,
+                    topY2 = h * 0.56f,
+                    topY3 = h * 0.46f,
+                    botY0 = h * 0.72f,
+                    botX1 = w * 0.64f,
+                    botY1 = h * 0.78f,
+                    botX2 = w * 0.34f,
+                    botY2 = h * 0.64f,
+                    botY3 = h * 0.72f,
+                    dx = midDx,
+                    dy = midDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x7438BDF8),
+                        Color(0x7CA5F3FC),
+                        Color(0x76818CF8),
+                    ),
+                    crestHighlightColor = Color(0xE0FFFFFF),
+                    crestGlowColor = Color(0x5C38BDF8),
+                )
+                drawLuminousRidge(
+                    ridgePath = path3,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.68f,
+                    x1 = w * 0.36f,
+                    y1 = h * 0.61f,
+                    x2 = w * 0.66f,
+                    y2 = h * 0.73f,
+                    y3 = h * 0.65f,
+                    dx = midFrontDx,
+                    dy = midFrontDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x827DD3FC), Color(0x62C7D2FE)),
+                    startYRatio = 0.61f,
+                    crestHighlightColor = Color(0xE4FFFFFF),
+                    crestGlowColor = Color(0x5A67E8F9),
+                )
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.83f,
+                    x1 = w * 0.32f,
+                    y1 = h * 0.77f,
+                    x2 = w * 0.70f,
+                    y2 = h * 0.87f,
+                    y3 = h * 0.80f,
+                    dx = fgDx,
+                    dy = fgDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x8493C5FD), Color(0x64CFFAFE)),
+                    startYRatio = 0.77f,
+                    crestHighlightColor = Color(0xE0FFFFFF),
+                    crestGlowColor = Color(0x5238BDF8),
+                )
+            }
+
+            WallpaperStyle.NORDIC_DUNE -> {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFFFFF8EE),
+                            Color(0xFFFFEDD5),
+                            Color(0xFFFFE4E6),
+                            Color(0xFFFEF3C7),
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
+                    ),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.80f + backDx, h * 0.22f + backDy),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xB4FDBA74),
+                    midColor = Color(0x5AFED7AA),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.18f + midDx * 0.4f, h * 0.48f + midDy * 0.4f),
+                    radius = maxDim * 0.66f,
+                    coreColor = Color(0xA8FDA4AF),
+                    midColor = Color(0x54FECDD3),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.74f + backDx, h * 0.80f + backDy),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xB4FCD34D),
+                    midColor = Color(0x5AFDE68A),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.24f + backDx, h * 0.16f + backDy),
+                    radius = maxDim * 0.50f,
+                    coreColor = Color(0x92FFFBEB),
+                    midColor = Color(0x3CFED7AA),
+                )
+
+                drawSilkRibbon(
+                    ribbonPath = path1,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.28f,
+                    topX1 = w * 0.32f,
+                    topY1 = h * 0.18f,
+                    topX2 = w * 0.68f,
+                    topY2 = h * 0.36f,
+                    topY3 = h * 0.24f,
+                    botY0 = h * 0.52f,
+                    botX1 = w * 0.66f,
+                    botY1 = h * 0.60f,
+                    botX2 = w * 0.32f,
+                    botY2 = h * 0.44f,
+                    botY3 = h * 0.52f,
+                    dx = backDx,
+                    dy = backDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x7CFDA4AF),
+                        Color(0x88FDBA74),
+                        Color(0x80FCD34D),
+                    ),
+                    crestHighlightColor = Color(0xE0FFFBEB),
+                    crestGlowColor = Color(0x64FDBA74),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path2,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.48f,
+                    topX1 = w * 0.36f,
+                    topY1 = h * 0.40f,
+                    topX2 = w * 0.70f,
+                    topY2 = h * 0.56f,
+                    topY3 = h * 0.46f,
+                    botY0 = h * 0.72f,
+                    botX1 = w * 0.66f,
+                    botY1 = h * 0.78f,
+                    botX2 = w * 0.34f,
+                    botY2 = h * 0.64f,
+                    botY3 = h * 0.72f,
+                    dx = midDx,
+                    dy = midDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x82FDBA74),
+                        Color(0x7CFDA4AF),
+                        Color(0x7CFDE68A),
+                    ),
+                    crestHighlightColor = Color(0xE0FFFFFF),
+                    crestGlowColor = Color(0x5CFDA4AF),
+                )
+                drawLuminousRidge(
+                    ridgePath = path3,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.67f,
+                    x1 = w * 0.34f,
+                    y1 = h * 0.60f,
+                    x2 = w * 0.68f,
+                    y2 = h * 0.72f,
+                    y3 = h * 0.64f,
+                    dx = midFrontDx,
+                    dy = midFrontDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x88FDBA74), Color(0x66FECDD3)),
+                    startYRatio = 0.60f,
+                    crestHighlightColor = Color(0xE0FFFBEB),
+                    crestGlowColor = Color(0x5AFCD34D),
+                )
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.82f,
+                    x1 = w * 0.36f,
+                    y1 = h * 0.76f,
+                    x2 = w * 0.70f,
+                    y2 = h * 0.86f,
+                    y3 = h * 0.79f,
+                    dx = fgDx,
+                    dy = fgDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x8AFDA4AF), Color(0x6EFDE68A)),
+                    startYRatio = 0.76f,
+                    crestHighlightColor = Color(0xE0FFFFFF),
+                    crestGlowColor = Color(0x52FDBA74),
+                )
+            }
+
+            WallpaperStyle.PASTEL_SILK -> {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFFF8FAFF),
+                            Color(0xFFEFF6FF),
+                            Color(0xFFFDF2F8),
+                            Color(0xFFECFDF5),
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h),
+                    ),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.20f + backDx, h * 0.22f + backDy),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xAC7DD3FC),
+                    midColor = Color(0x58BAE6FD),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.82f + midDx * 0.4f, h * 0.42f + midDy * 0.4f),
+                    radius = maxDim * 0.66f,
+                    coreColor = Color(0xACF9A8D4),
+                    midColor = Color(0x56FBCFE8),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.22f + midDx * 0.5f, h * 0.78f + midDy * 0.5f),
+                    radius = maxDim * 0.68f,
+                    coreColor = Color(0xB4A7F3D0),
+                    midColor = Color(0x5CD1FAE5),
+                )
+                drawMeshBloom(
+                    center = Offset(w * 0.78f + backDx, h * 0.82f + backDy),
+                    radius = maxDim * 0.62f,
+                    coreColor = Color(0xA4DDD6FE),
+                    midColor = Color(0x54EDE9FE),
+                )
+
+                drawSilkRibbon(
+                    ribbonPath = path1,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.24f,
+                    topX1 = w * 0.30f,
+                    topY1 = h * 0.14f,
+                    topX2 = w * 0.70f,
+                    topY2 = h * 0.32f,
+                    topY3 = h * 0.20f,
+                    botY0 = h * 0.48f,
+                    botX1 = w * 0.68f,
+                    botY1 = h * 0.56f,
+                    botX2 = w * 0.30f,
+                    botY2 = h * 0.40f,
+                    botY3 = h * 0.48f,
+                    dx = backDx,
+                    dy = backDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x847DD3FC),
+                        Color(0x82F9A8D4),
+                        Color(0x84A7F3D0),
+                    ),
+                    crestHighlightColor = Color(0xE8FFFFFF),
+                    crestGlowColor = Color(0x627DD3FC),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path2,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.46f,
+                    topX1 = w * 0.34f,
+                    topY1 = h * 0.58f,
+                    topX2 = w * 0.68f,
+                    topY2 = h * 0.38f,
+                    topY3 = h * 0.50f,
+                    botY0 = h * 0.72f,
+                    botX1 = w * 0.66f,
+                    botY1 = h * 0.64f,
+                    botX2 = w * 0.32f,
+                    botY2 = h * 0.78f,
+                    botY3 = h * 0.72f,
+                    dx = midDx,
+                    dy = midDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x82F9A8D4),
+                        Color(0x82DDD6FE),
+                        Color(0x847DD3FC),
+                    ),
+                    crestHighlightColor = Color(0xE8FFFFFF),
+                    crestGlowColor = Color(0x60F9A8D4),
+                )
+                drawSilkRibbon(
+                    ribbonPath = path3,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    topY0 = h * 0.66f,
+                    topX1 = w * 0.30f,
+                    topY1 = h * 0.58f,
+                    topX2 = w * 0.72f,
+                    topY2 = h * 0.74f,
+                    topY3 = h * 0.64f,
+                    botY0 = h * 0.90f,
+                    botX1 = w * 0.70f,
+                    botY1 = h * 0.96f,
+                    botX2 = w * 0.30f,
+                    botY2 = h * 0.84f,
+                    botY3 = h * 0.90f,
+                    dx = midFrontDx,
+                    dy = midFrontDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(
+                        Color(0x86A7F3D0),
+                        Color(0x807DD3FC),
+                        Color(0x7EF9A8D4),
+                    ),
+                    crestHighlightColor = Color(0xE8FFFFFF),
+                    crestGlowColor = Color(0x60A7F3D0),
+                )
+                drawLuminousRidge(
+                    ridgePath = path4,
+                    crestPath = crestPath,
+                    w = w,
+                    h = h,
+                    y0 = h * 0.84f,
+                    x1 = w * 0.36f,
+                    y1 = h * 0.78f,
+                    x2 = w * 0.70f,
+                    y2 = h * 0.87f,
+                    y3 = h * 0.81f,
+                    dx = fgDx,
+                    dy = fgDy,
+                    overscan = overscan,
+                    overscanY = overscanY,
+                    fillColors = listOf(Color(0x84BAE6FD), Color(0x6AFBCFE8)),
+                    startYRatio = 0.78f,
+                    crestHighlightColor = Color(0xE8FFFFFF),
+                    crestGlowColor = Color(0x56A7F3D0),
+                )
             }
         }
 
         if (clampedDim > 0f) {
             drawRect(color = Color.Black.copy(alpha = clampedDim))
         }
+    }
+}
+
+private fun DrawScope.drawMeshBloom(
+    center: Offset,
+    radius: Float,
+    coreColor: Color,
+    midColor: Color,
+) {
+    val safeRadius = radius.coerceAtLeast(1f)
+    drawRect(
+        brush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0f to coreColor,
+                0.46f to midColor,
+                1f to Color.Transparent,
+            ),
+            center = center,
+            radius = safeRadius,
+        ),
+    )
+}
+
+private fun DrawScope.drawSilkRibbon(
+    ribbonPath: Path,
+    crestPath: Path,
+    w: Float,
+    h: Float,
+    topY0: Float,
+    topX1: Float,
+    topY1: Float,
+    topX2: Float,
+    topY2: Float,
+    topY3: Float,
+    botY0: Float,
+    botX1: Float,
+    botY1: Float,
+    botX2: Float,
+    botY2: Float,
+    botY3: Float,
+    dx: Float,
+    dy: Float,
+    overscan: Float,
+    overscanY: Float,
+    fillColors: List<Color>,
+    crestHighlightColor: Color,
+    crestGlowColor: Color,
+) {
+    ribbonPath.buildParallaxCubicRibbon(
+        w = w,
+        h = h,
+        topY0 = topY0,
+        topX1 = topX1,
+        topY1 = topY1,
+        topX2 = topX2,
+        topY2 = topY2,
+        topY3 = topY3,
+        botY0 = botY0,
+        botX1 = botX1,
+        botY1 = botY1,
+        botX2 = botX2,
+        botY2 = botY2,
+        botY3 = botY3,
+        dx = dx,
+        overscan = overscan,
+        dy = dy,
+        overscanY = overscanY,
+    )
+    val startY = minOf(topY0, topY1, topY2, topY3) + dy
+    val endY = maxOf(botY0, botY1, botY2, botY3) + dy
+    drawPath(
+        path = ribbonPath,
+        brush = Brush.linearGradient(
+            colors = fillColors,
+            start = Offset(-overscan + dx, startY),
+            end = Offset(w + overscan + dx, endY),
+        ),
+    )
+
+    crestPath.buildParallaxCubicCrestLine(
+        w = w,
+        h = h,
+        y0 = topY0,
+        x1 = topX1,
+        y1 = topY1,
+        x2 = topX2,
+        y2 = topY2,
+        y3 = topY3,
+        dx = dx,
+        overscan = overscan,
+        dy = dy,
+        overscanY = overscanY,
+    )
+    drawPath(
+        path = crestPath,
+        brush = Brush.horizontalGradient(
+            colors = listOf(Color.Transparent, crestGlowColor, crestGlowColor, Color.Transparent),
+            startX = -overscan + dx,
+            endX = w + overscan + dx,
+        ),
+        style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round),
+    )
+    drawPath(
+        path = crestPath,
+        brush = Brush.horizontalGradient(
+            colors = listOf(Color.Transparent, crestHighlightColor, crestHighlightColor, Color.Transparent),
+            startX = -overscan + dx,
+            endX = w + overscan + dx,
+        ),
+        style = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round),
+    )
+}
+
+private fun DrawScope.drawLuminousRidge(
+    ridgePath: Path,
+    crestPath: Path,
+    w: Float,
+    h: Float,
+    y0: Float,
+    x1: Float,
+    y1: Float,
+    x2: Float,
+    y2: Float,
+    y3: Float,
+    dx: Float,
+    dy: Float,
+    overscan: Float,
+    overscanY: Float,
+    fillColors: List<Color>,
+    startYRatio: Float,
+    crestHighlightColor: Color,
+    crestGlowColor: Color,
+    crestBrushColors: List<Color>? = null,
+) {
+    ridgePath.buildParallaxCubicRidge(
+        w = w,
+        h = h,
+        y0 = y0,
+        x1 = x1,
+        y1 = y1,
+        x2 = x2,
+        y2 = y2,
+        y3 = y3,
+        dx = dx,
+        overscan = overscan,
+        dy = dy,
+        overscanY = overscanY,
+    )
+    drawPath(
+        path = ridgePath,
+        brush = Brush.verticalGradient(
+            colors = fillColors,
+            startY = h * startYRatio + dy,
+            endY = h + overscanY,
+        ),
+    )
+
+    crestPath.buildParallaxCubicCrestLine(
+        w = w,
+        h = h,
+        y0 = y0,
+        x1 = x1,
+        y1 = y1,
+        x2 = x2,
+        y2 = y2,
+        y3 = y3,
+        dx = dx,
+        overscan = overscan,
+        dy = dy,
+        overscanY = overscanY,
+    )
+    val startX = -overscan + dx
+    val endX = w + overscan + dx
+    drawPath(
+        path = crestPath,
+        brush = Brush.horizontalGradient(
+            colors = listOf(Color.Transparent, crestGlowColor, crestGlowColor, Color.Transparent),
+            startX = startX,
+            endX = endX,
+        ),
+        style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round),
+    )
+    val highlightColors = crestBrushColors
+        ?: listOf(Color.Transparent, crestHighlightColor, crestHighlightColor, Color.Transparent)
+    drawPath(
+        path = crestPath,
+        brush = Brush.horizontalGradient(
+            colors = highlightColors,
+            startX = startX,
+            endX = endX,
+        ),
+        style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
+    )
+}
+
+private fun DrawScope.drawStarlightField(
+    w: Float,
+    h: Float,
+    dx: Float,
+    dy: Float,
+    tint: Color,
+    points: List<StarPoint>,
+) {
+    // Scale down subtly on compact thumbnail cards so stars remain refined pinpoints.
+    val scale = (minOf(w, h) / (360.dp.toPx().coerceAtLeast(1f))).coerceIn(0.45f, 1.15f)
+    for (pt in points) {
+        val cx = w * pt.x + dx
+        val cy = h * pt.y + dy
+        val r = (pt.radiusDp.dp.toPx() * scale).coerceAtLeast(0.75f)
+        drawCircle(
+            color = tint.copy(alpha = pt.alpha * 0.28f),
+            radius = r * 2.4f,
+            center = Offset(cx, cy),
+        )
+        drawCircle(
+            color = tint.copy(alpha = pt.alpha),
+            radius = r,
+            center = Offset(cx, cy),
+        )
+    }
+}
+
+internal data class ForegroundDepthCrestSpec(
+    val topColor: Color,
+    val bottomColor: Color,
+    val rimColor: Color,
+    val glowColor: Color,
+    val y0: Float,
+    val x1: Float,
+    val y1: Float,
+    val x2: Float,
+    val y2: Float,
+    val y3: Float,
+)
+
+internal fun foregroundDepthCrestSpecFor(
+    style: WallpaperStyle,
+    isDarkPalette: Boolean,
+): ForegroundDepthCrestSpec = when (style) {
+    WallpaperStyle.BOREALIS_TWILIGHT -> ForegroundDepthCrestSpec(
+        topColor = Color(0x52091E3A),
+        bottomColor = Color(0x18040A1A),
+        rimColor = Color(0x8A1AD6E8),
+        glowColor = Color(0x402AF5A8),
+        y0 = 0.84f,
+        x1 = 0.34f,
+        y1 = 0.77f,
+        x2 = 0.70f,
+        y2 = 0.87f,
+        y3 = 0.80f,
+    )
+    WallpaperStyle.SOLAR_FLARE -> ForegroundDepthCrestSpec(
+        topColor = Color(0x542E1044),
+        bottomColor = Color(0x18150624),
+        rimColor = Color(0x94FFB347),
+        glowColor = Color(0x46FF5E7E),
+        y0 = 0.84f,
+        x1 = 0.36f,
+        y1 = 0.78f,
+        x2 = 0.72f,
+        y2 = 0.87f,
+        y3 = 0.81f,
+    )
+    WallpaperStyle.MIDNIGHT_AURORA -> ForegroundDepthCrestSpec(
+        topColor = Color(0x56091736),
+        bottomColor = Color(0x1A030510),
+        rimColor = Color(0x8E2DD4BF),
+        glowColor = Color(0x447C3AED),
+        y0 = 0.84f,
+        x1 = 0.32f,
+        y1 = 0.77f,
+        x2 = 0.68f,
+        y2 = 0.87f,
+        y3 = 0.80f,
+    )
+    WallpaperStyle.IVORY_MIST -> ForegroundDepthCrestSpec(
+        topColor = Color(0x5AFECDD3),
+        bottomColor = Color(0x1AFFFBF2),
+        rimColor = Color(0xB8FFFFFF),
+        glowColor = Color(0x52FDE68A),
+        y0 = 0.83f,
+        x1 = 0.38f,
+        y1 = 0.78f,
+        x2 = 0.72f,
+        y2 = 0.88f,
+        y3 = 0.81f,
+    )
+    WallpaperStyle.SLATE_HORIZON -> ForegroundDepthCrestSpec(
+        topColor = Color(0x5411244D),
+        bottomColor = Color(0x1A071024),
+        rimColor = Color(0x8A93C5FD),
+        glowColor = Color(0x443B82F6),
+        y0 = 0.82f,
+        x1 = 0.36f,
+        y1 = 0.77f,
+        x2 = 0.68f,
+        y2 = 0.86f,
+        y3 = 0.83f,
+    )
+    WallpaperStyle.GLACIER_MORNING -> ForegroundDepthCrestSpec(
+        topColor = Color(0x5A7DD3FC),
+        bottomColor = Color(0x1AE0F2FE),
+        rimColor = Color(0xC0FFFFFF),
+        glowColor = Color(0x5438BDF8),
+        y0 = 0.84f,
+        x1 = 0.32f,
+        y1 = 0.78f,
+        x2 = 0.70f,
+        y2 = 0.88f,
+        y3 = 0.81f,
+    )
+    WallpaperStyle.NORDIC_PINE -> ForegroundDepthCrestSpec(
+        topColor = Color(0x56092A23),
+        bottomColor = Color(0x1A041310),
+        rimColor = Color(0x886EE7B7),
+        glowColor = Color(0x4210B981),
+        y0 = 0.83f,
+        x1 = 0.38f,
+        y1 = 0.77f,
+        x2 = 0.72f,
+        y2 = 0.87f,
+        y3 = 0.80f,
+    )
+    WallpaperStyle.NORDIC_DUNE -> ForegroundDepthCrestSpec(
+        topColor = Color(0x5AFDBA74),
+        bottomColor = Color(0x1AFFF8EE),
+        rimColor = Color(0xBCFFFBEB),
+        glowColor = Color(0x50FDA4AF),
+        y0 = 0.82f,
+        x1 = 0.35f,
+        y1 = 0.77f,
+        x2 = 0.69f,
+        y2 = 0.87f,
+        y3 = 0.80f,
+    )
+    WallpaperStyle.PASTEL_SILK -> ForegroundDepthCrestSpec(
+        topColor = Color(0x5AA7F3D0),
+        bottomColor = Color(0x1AF8FAFF),
+        rimColor = Color(0xC0FFFFFF),
+        glowColor = Color(0x54F9A8D4),
+        y0 = 0.83f,
+        x1 = 0.34f,
+        y1 = 0.77f,
+        x2 = 0.70f,
+        y2 = 0.87f,
+        y3 = 0.80f,
+    )
+    WallpaperStyle.OBSIDIAN_EMBER -> ForegroundDepthCrestSpec(
+        topColor = Color(0x582B1018),
+        bottomColor = Color(0x1C10070A),
+        rimColor = Color(0x90FF9A3C),
+        glowColor = Color(0x48E63956),
+        y0 = 0.84f,
+        x1 = 0.40f,
+        y1 = 0.78f,
+        x2 = 0.68f,
+        y2 = 0.87f,
+        y3 = 0.82f,
+    )
+    WallpaperStyle.AURA_FLOW -> ForegroundDepthCrestSpec(
+        topColor = Color(0x521B1348),
+        bottomColor = Color(0x18080924),
+        rimColor = Color(0x8EC084FC),
+        glowColor = Color(0x48EC4899),
+        y0 = 0.83f,
+        x1 = 0.30f,
+        y1 = 0.77f,
+        x2 = 0.68f,
+        y2 = 0.86f,
+        y3 = 0.79f,
+    )
+    WallpaperStyle.IRIDESCENT_STRATA -> ForegroundDepthCrestSpec(
+        topColor = Color(0x54111D40),
+        bottomColor = Color(0x1A060B1E),
+        rimColor = Color(0x9067E8F9),
+        glowColor = Color(0x46F472B6),
+        y0 = 0.84f,
+        x1 = 0.36f,
+        y1 = 0.78f,
+        x2 = 0.66f,
+        y2 = 0.87f,
+        y3 = 0.81f,
+    )
+    WallpaperStyle.CUSTOM_IMAGE,
+    WallpaperStyle.SYSTEM_WALLPAPER,
+    -> if (isDarkPalette) {
+        ForegroundDepthCrestSpec(
+            topColor = Color(0x280A111C),
+            bottomColor = Color(0x0E080D14),
+            rimColor = Color(0x30FFFFFF),
+            glowColor = Color(0x185CC8FF),
+            y0 = 0.85f,
+            x1 = 0.34f,
+            y1 = 0.79f,
+            x2 = 0.68f,
+            y2 = 0.87f,
+            y3 = 0.82f,
+        )
+    } else {
+        ForegroundDepthCrestSpec(
+            topColor = Color(0x2CF6F5F0),
+            bottomColor = Color(0x10E2E7EC),
+            rimColor = Color(0x42FFFFFF),
+            glowColor = Color(0x1E0B5C8A),
+            y0 = 0.85f,
+            x1 = 0.34f,
+            y1 = 0.79f,
+            x2 = 0.68f,
+            y2 = 0.87f,
+            y3 = 0.82f,
+        )
+    }
+}
+
+/**
+ * Translucent luminous atmospheric foreground ridge anchored strictly within the bottom 28%
+ * of its bounds so it layers cleanly across the lower atmospheric rim of the Page 1 Depth Clock
+ * and Smart Glance header without reducing text legibility. No-op for [WallpaperStyle.SYSTEM_WALLPAPER]
+ * or when [potatoMode] is enabled.
+ */
+@Composable
+fun ProceduralWallpaperForegroundDepthLayer(
+    style: WallpaperStyle,
+    potatoMode: Boolean = false,
+    parallaxFraction: Float = 0f,
+    tiltX: Float = 0f,
+    tiltY: Float = 0f,
+    modifier: Modifier = Modifier,
+) {
+    if (potatoMode || style == WallpaperStyle.SYSTEM_WALLPAPER) {
+        return
+    }
+
+    val reduceMotion = AuroraTheme.reduceMotion
+    val isDarkPalette = AuroraTheme.palette.isDark
+    val spec = remember(style, isDarkPalette) {
+        foregroundDepthCrestSpecFor(style, isDarkPalette)
+    }
+    val ridgePath = remember { Path() }
+    val crestRimPath = remember { Path() }
+
+    val effectiveFraction = if (!reduceMotion && parallaxFraction.isFinite()) {
+        parallaxFraction.coerceIn(-1f, 1f)
+    } else {
+        0f
+    }
+    val effectiveTiltX = if (!reduceMotion && tiltX.isFinite()) {
+        tiltX.coerceIn(-1f, 1f)
+    } else {
+        0f
+    }
+    val effectiveTiltY = if (!reduceMotion && tiltY.isFinite()) {
+        tiltY.coerceIn(-1f, 1f)
+    } else {
+        0f
+    }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .graphicsLayer(),
+    ) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        val depth = if (!reduceMotion && (effectiveFraction != 0f || effectiveTiltX != 0f || effectiveTiltY != 0f)) {
+            computeDepthPlaneOffsets(
+                parallaxFraction = effectiveFraction,
+                tiltX = effectiveTiltX,
+                tiltY = effectiveTiltY,
+                widthPx = w,
+                heightPx = h,
+                density = density,
+                depthEffectEnabled = true,
+            )
+        } else {
+            DepthPlaneOffsets.Zero
+        }
+
+        // Clamp vertical motion so the foreground crest stays strictly inside the bottom 28% band.
+        val clampedDy = depth.foregroundY.coerceIn(-h * 0.035f, h * 0.035f)
+        val y0 = h * spec.y0
+        val x1 = w * spec.x1
+        val y1 = h * spec.y1
+        val x2 = w * spec.x2
+        val y2 = h * spec.y2
+        val y3 = h * spec.y3
+
+        ridgePath.buildParallaxCubicRidge(
+            w = w,
+            h = h,
+            y0 = y0,
+            x1 = x1,
+            y1 = y1,
+            x2 = x2,
+            y2 = y2,
+            y3 = y3,
+            dx = depth.foregroundX,
+            overscan = depth.overscanX,
+            dy = clampedDy,
+            overscanY = depth.overscanY,
+        )
+        drawPath(
+            path = ridgePath,
+            brush = Brush.verticalGradient(
+                colors = listOf(spec.topColor, spec.bottomColor),
+                startY = h * 0.72f,
+                endY = h,
+            ),
+        )
+
+        crestRimPath.buildParallaxCubicCrestLine(
+            w = w,
+            h = h,
+            y0 = y0,
+            x1 = x1,
+            y1 = y1,
+            x2 = x2,
+            y2 = y2,
+            y3 = y3,
+            dx = depth.foregroundX,
+            overscan = depth.overscanX,
+            dy = clampedDy,
+            overscanY = depth.overscanY,
+        )
+        val startX = -depth.overscanX + depth.foregroundX
+        val endX = w + depth.overscanX + depth.foregroundX
+        drawPath(
+            path = crestRimPath,
+            brush = Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, spec.glowColor, spec.glowColor, Color.Transparent),
+                startX = startX,
+                endX = endX,
+            ),
+            style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round),
+        )
+        drawPath(
+            path = crestRimPath,
+            brush = Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, spec.rimColor, spec.rimColor, Color.Transparent),
+                startX = startX,
+                endX = endX,
+            ),
+            style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round),
+        )
     }
 }
 
@@ -1088,9 +2868,12 @@ private fun Path.buildParallaxCubicRidge(
     y3: Float,
     dx: Float,
     overscan: Float,
+    dy: Float = 0f,
+    overscanY: Float = 0f,
 ) {
     rewind()
-    if (overscan <= 0f && dx == 0f) {
+    val bottomY = h + overscanY
+    if (overscan <= 0f && dx == 0f && dy == 0f && overscanY <= 0f) {
         moveTo(0f, y0)
         cubicTo(x1, y1, x2, y2, w, y3)
         lineTo(w, h)
@@ -1098,56 +2881,63 @@ private fun Path.buildParallaxCubicRidge(
         close()
         return
     }
-    // Extend past [0, w] with C1 tangent continuity so horizontal shifts never show seams or gaps.
+    // Extend past [0, w] with C1 tangent continuity so 2D shifts never show seams or gaps.
+    val sy0 = y0 + dy
+    val sy1 = y1 + dy
+    val sy2 = y2 + dy
+    val sy3 = y3 + dy
     val leftX = -overscan + dx
     val rightX = w + overscan + dx
-    val leftSlope = (y1 - y0) / x1.coerceAtLeast(1f)
-    val leftEdgeY = (y0 - leftSlope * (overscan * 0.5f)).coerceIn(0f, h)
-    val rightSlope = (y3 - y2) / (w - x2).coerceAtLeast(1f)
-    val rightEdgeY = (y3 + rightSlope * (overscan * 0.5f)).coerceIn(0f, h)
+    val leftSlope = (sy1 - sy0) / x1.coerceAtLeast(1f)
+    val leftEdgeY = (sy0 - leftSlope * (overscan * 0.5f)).coerceIn(-overscanY, bottomY)
+    val rightSlope = (sy3 - sy2) / (w - x2).coerceAtLeast(1f)
+    val rightEdgeY = (sy3 + rightSlope * (overscan * 0.5f)).coerceIn(-overscanY, bottomY)
 
     moveTo(leftX, leftEdgeY)
-    quadraticTo(-overscan * 0.5f + dx, leftEdgeY, dx, y0)
-    cubicTo(x1 + dx, y1, x2 + dx, y2, w + dx, y3)
+    quadraticTo(-overscan * 0.5f + dx, leftEdgeY, dx, sy0)
+    cubicTo(x1 + dx, sy1, x2 + dx, sy2, w + dx, sy3)
     quadraticTo(w + overscan * 0.5f + dx, rightEdgeY, rightX, rightEdgeY)
-    lineTo(rightX, h)
-    lineTo(leftX, h)
+    lineTo(rightX, bottomY)
+    lineTo(leftX, bottomY)
     close()
 }
 
-private fun Path.buildParallaxQuadraticRidge(
+private fun Path.buildParallaxCubicCrestLine(
     w: Float,
     h: Float,
     y0: Float,
-    cx: Float,
-    cy: Float,
+    x1: Float,
+    y1: Float,
+    x2: Float,
     y2: Float,
+    y3: Float,
     dx: Float,
     overscan: Float,
+    dy: Float = 0f,
+    overscanY: Float = 0f,
 ) {
     rewind()
-    if (overscan <= 0f && dx == 0f) {
+    val bottomY = h + overscanY
+    if (overscan <= 0f && dx == 0f && dy == 0f && overscanY <= 0f) {
         moveTo(0f, y0)
-        quadraticTo(cx, cy, w, y2)
-        lineTo(w, h)
-        lineTo(0f, h)
-        close()
+        cubicTo(x1, y1, x2, y2, w, y3)
         return
     }
+    val sy0 = y0 + dy
+    val sy1 = y1 + dy
+    val sy2 = y2 + dy
+    val sy3 = y3 + dy
     val leftX = -overscan + dx
     val rightX = w + overscan + dx
-    val leftSlope = (cy - y0) / cx.coerceAtLeast(1f)
-    val leftEdgeY = (y0 - leftSlope * (overscan * 0.5f)).coerceIn(0f, h)
-    val rightSlope = (y2 - cy) / (w - cx).coerceAtLeast(1f)
-    val rightEdgeY = (y2 + rightSlope * (overscan * 0.5f)).coerceIn(0f, h)
+    val leftSlope = (sy1 - sy0) / x1.coerceAtLeast(1f)
+    val leftEdgeY = (sy0 - leftSlope * (overscan * 0.5f)).coerceIn(-overscanY, bottomY)
+    val rightSlope = (sy3 - sy2) / (w - x2).coerceAtLeast(1f)
+    val rightEdgeY = (sy3 + rightSlope * (overscan * 0.5f)).coerceIn(-overscanY, bottomY)
 
     moveTo(leftX, leftEdgeY)
-    quadraticTo(-overscan * 0.5f + dx, leftEdgeY, dx, y0)
-    quadraticTo(cx + dx, cy, w + dx, y2)
+    quadraticTo(-overscan * 0.5f + dx, leftEdgeY, dx, sy0)
+    cubicTo(x1 + dx, sy1, x2 + dx, sy2, w + dx, sy3)
     quadraticTo(w + overscan * 0.5f + dx, rightEdgeY, rightX, rightEdgeY)
-    lineTo(rightX, h)
-    lineTo(leftX, h)
-    close()
 }
 
 private fun Path.buildParallaxCubicRibbon(
@@ -1167,9 +2957,11 @@ private fun Path.buildParallaxCubicRibbon(
     botY3: Float,
     dx: Float,
     overscan: Float,
+    dy: Float = 0f,
+    overscanY: Float = 0f,
 ) {
     rewind()
-    if (overscan <= 0f && dx == 0f) {
+    if (overscan <= 0f && dx == 0f && dy == 0f && overscanY <= 0f) {
         moveTo(0f, topY0)
         cubicTo(topX1, topY1, topX2, topY2, w, topY3)
         lineTo(w, botY0)
@@ -1177,77 +2969,121 @@ private fun Path.buildParallaxCubicRibbon(
         close()
         return
     }
+    val bottomBound = h + overscanY
+    val sTopY0 = topY0 + dy
+    val sTopY1 = topY1 + dy
+    val sTopY2 = topY2 + dy
+    val sTopY3 = topY3 + dy
+    val sBotY0 = botY0 + dy
+    val sBotY1 = botY1 + dy
+    val sBotY2 = botY2 + dy
+    val sBotY3 = botY3 + dy
+
     val leftX = -overscan + dx
     val rightX = w + overscan + dx
-    val topLeftSlope = (topY1 - topY0) / topX1.coerceAtLeast(1f)
-    val topLeftEdgeY = (topY0 - topLeftSlope * (overscan * 0.5f)).coerceIn(0f, h)
-    val topRightSlope = (topY3 - topY2) / (w - topX2).coerceAtLeast(1f)
-    val topRightEdgeY = (topY3 + topRightSlope * (overscan * 0.5f)).coerceIn(0f, h)
+    val topLeftSlope = (sTopY1 - sTopY0) / topX1.coerceAtLeast(1f)
+    val topLeftEdgeY = (sTopY0 - topLeftSlope * (overscan * 0.5f)).coerceIn(-overscanY, bottomBound)
+    val topRightSlope = (sTopY3 - sTopY2) / (w - topX2).coerceAtLeast(1f)
+    val topRightEdgeY = (sTopY3 + topRightSlope * (overscan * 0.5f)).coerceIn(-overscanY, bottomBound)
 
-    val botRightSlope = (botY0 - botY1) / (w - botX1).coerceAtLeast(1f)
-    val botRightEdgeY = (botY0 + botRightSlope * (overscan * 0.5f)).coerceIn(0f, h)
-    val botLeftSlope = (botY3 - botY2) / botX2.coerceAtLeast(1f)
-    val botLeftEdgeY = (botY3 + botLeftSlope * (overscan * 0.5f)).coerceIn(0f, h)
+    val botRightSlope = (sBotY0 - sBotY1) / (w - botX1).coerceAtLeast(1f)
+    val botRightEdgeY = (sBotY0 + botRightSlope * (overscan * 0.5f)).coerceIn(-overscanY, bottomBound)
+    val botLeftSlope = (sBotY3 - sBotY2) / botX2.coerceAtLeast(1f)
+    val botLeftEdgeY = (sBotY3 + botLeftSlope * (overscan * 0.5f)).coerceIn(-overscanY, bottomBound)
 
     moveTo(leftX, topLeftEdgeY)
-    quadraticTo(-overscan * 0.5f + dx, topLeftEdgeY, dx, topY0)
-    cubicTo(topX1 + dx, topY1, topX2 + dx, topY2, w + dx, topY3)
+    quadraticTo(-overscan * 0.5f + dx, topLeftEdgeY, dx, sTopY0)
+    cubicTo(topX1 + dx, sTopY1, topX2 + dx, sTopY2, w + dx, sTopY3)
     quadraticTo(w + overscan * 0.5f + dx, topRightEdgeY, rightX, topRightEdgeY)
     lineTo(rightX, botRightEdgeY)
-    quadraticTo(w + overscan * 0.5f + dx, botRightEdgeY, w + dx, botY0)
-    cubicTo(botX1 + dx, botY1, botX2 + dx, botY2, dx, botY3)
+    quadraticTo(w + overscan * 0.5f + dx, botRightEdgeY, w + dx, sBotY0)
+    cubicTo(botX1 + dx, sBotY1, botX2 + dx, sBotY2, dx, sBotY3)
     quadraticTo(-overscan * 0.5f + dx, botLeftEdgeY, leftX, botLeftEdgeY)
     close()
 }
 
-private fun potatoGradientFor(style: WallpaperStyle): List<Color> = when (style) {
-    WallpaperStyle.IVORY_MIST -> listOf(
-        Color(0xFFE9EEF2),
-        Color(0xFFF6F5F0),
-        Color(0xFFE4E9EE),
+internal data class PotatoWallpaperSpec(
+    val baseColors: List<Color>,
+    val bloomColor: Color,
+    val bloomX: Float,
+    val bloomY: Float,
+)
+
+internal fun potatoWallpaperSpecFor(style: WallpaperStyle): PotatoWallpaperSpec = when (style) {
+    WallpaperStyle.SOLAR_FLARE -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFF150624), Color(0xFF4D163C), Color(0xFF8A3FFC), Color(0xFF1C0922)),
+        bloomColor = Color(0x9EFFB347),
+        bloomX = 0.78f,
+        bloomY = 0.24f,
     )
-    WallpaperStyle.GLACIER_MORNING -> listOf(
-        Color(0xFFDCE9F3),
-        Color(0xFFF2F7FA),
-        Color(0xFFD9E6F0),
+    WallpaperStyle.MIDNIGHT_AURORA -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFF030510), Color(0xFF0C2244), Color(0xFF132D46), Color(0xFF030714)),
+        bloomColor = Color(0x8E2DD4BF),
+        bloomX = 0.72f,
+        bloomY = 0.36f,
     )
-    WallpaperStyle.NORDIC_DUNE -> listOf(
-        Color(0xFFF2EDE3),
-        Color(0xFFF7F4EC),
-        Color(0xFFE3DACA),
+    WallpaperStyle.IVORY_MIST -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFFFFFBF2), Color(0xFFFDE68A), Color(0xFFFECDD3), Color(0xFFDBEAFE)),
+        bloomColor = Color(0x80FFFFFF),
+        bloomX = 0.74f,
+        bloomY = 0.28f,
     )
-    WallpaperStyle.SLATE_HORIZON -> listOf(
-        Color(0xFF131A24),
-        Color(0xFF212E3F),
-        Color(0xFF121822),
+    WallpaperStyle.GLACIER_MORNING -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFFF0F9FF), Color(0xFFBAE6FD), Color(0xFFCFFAFE), Color(0xFFE0E7FF)),
+        bloomColor = Color(0x8838BDF8),
+        bloomX = 0.78f,
+        bloomY = 0.24f,
     )
-    WallpaperStyle.NORDIC_PINE -> listOf(
-        Color(0xFF07110F),
-        Color(0xFF0F241F),
-        Color(0xFF081411),
+    WallpaperStyle.NORDIC_DUNE -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFFFFF8EE), Color(0xFFFED7AA), Color(0xFFFECDD3), Color(0xFFFEF3C7)),
+        bloomColor = Color(0x90FDBA74),
+        bloomX = 0.78f,
+        bloomY = 0.24f,
     )
-    WallpaperStyle.OBSIDIAN_EMBER -> listOf(
-        Color(0xFF0E0C10),
-        Color(0xFF21171B),
-        Color(0xFF0C0A0E),
+    WallpaperStyle.PASTEL_SILK -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFFF8FAFF), Color(0xFFBAE6FD), Color(0xFFFBCFE8), Color(0xFFD1FAE5)),
+        bloomColor = Color(0x8CF9A8D4),
+        bloomX = 0.78f,
+        bloomY = 0.38f,
     )
-    WallpaperStyle.AURA_FLOW -> listOf(
-        Color(0xFF060913),
-        Color(0xFF101C30),
-        Color(0xFF080C16),
+    WallpaperStyle.SLATE_HORIZON -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFF071024), Color(0xFF1D3B73), Color(0xFF3B82F6), Color(0xFF091227)),
+        bloomColor = Color(0x8A818CF8),
+        bloomX = 0.76f,
+        bloomY = 0.36f,
     )
-    WallpaperStyle.IRIDESCENT_STRATA -> listOf(
-        Color(0xFF080C14),
-        Color(0xFF101D2D),
-        Color(0xFF090D18),
+    WallpaperStyle.NORDIC_PINE -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFF041310), Color(0xFF0D3D35), Color(0xFF10B981), Color(0xFF051613)),
+        bloomColor = Color(0x846EE7B7),
+        bloomX = 0.76f,
+        bloomY = 0.40f,
+    )
+    WallpaperStyle.OBSIDIAN_EMBER -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFF12080B), Color(0xFF421520), Color(0xFF8B3D7B), Color(0xFF10070A)),
+        bloomColor = Color(0x98FF9A3C),
+        bloomX = 0.66f,
+        bloomY = 0.60f,
+    )
+    WallpaperStyle.AURA_FLOW -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFF080924), Color(0xFF3B1A6E), Color(0xFF6B1E5C), Color(0xFF0A102B)),
+        bloomColor = Color(0x9238BDF8),
+        bloomX = 0.26f,
+        bloomY = 0.76f,
+    )
+    WallpaperStyle.IRIDESCENT_STRATA -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFF060B1E), Color(0xFF153459), Color(0xFF3A1D5C), Color(0xFF080D1F)),
+        bloomColor = Color(0x8C22D3EE),
+        bloomX = 0.24f,
+        bloomY = 0.26f,
     )
     WallpaperStyle.BOREALIS_TWILIGHT,
     WallpaperStyle.CUSTOM_IMAGE,
     WallpaperStyle.SYSTEM_WALLPAPER,
-    -> listOf(
-        Color(0xFF090E16),
-        Color(0xFF0F1A28),
-        Color(0xFF0B121B),
+    -> PotatoWallpaperSpec(
+        baseColors = listOf(Color(0xFF040A1A), Color(0xFF0C2E4C), Color(0xFF143C66), Color(0xFF071128)),
+        bloomColor = Color(0x961AD6E8),
+        bloomX = 0.78f,
+        bloomY = 0.24f,
     )
 }
 

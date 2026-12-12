@@ -28,6 +28,8 @@ enum class GlassTier {
 @Serializable
 enum class WallpaperStyle(val isLightBackdrop: Boolean) {
     BOREALIS_TWILIGHT(isLightBackdrop = false),
+    SOLAR_FLARE(isLightBackdrop = false),
+    MIDNIGHT_AURORA(isLightBackdrop = false),
     IVORY_MIST(isLightBackdrop = true),
     SLATE_HORIZON(isLightBackdrop = false),
     AURA_FLOW(isLightBackdrop = false),
@@ -36,22 +38,47 @@ enum class WallpaperStyle(val isLightBackdrop: Boolean) {
     OBSIDIAN_EMBER(isLightBackdrop = false),
     GLACIER_MORNING(isLightBackdrop = true),
     NORDIC_DUNE(isLightBackdrop = true),
+    PASTEL_SILK(isLightBackdrop = true),
     SYSTEM_WALLPAPER(isLightBackdrop = false),
     CUSTOM_IMAGE(isLightBackdrop = false);
 
     companion object {
         val curatedPresets: List<WallpaperStyle> = listOf(
             BOREALIS_TWILIGHT,
+            SOLAR_FLARE,
             IVORY_MIST,
-            SLATE_HORIZON,
-            GLACIER_MORNING,
-            NORDIC_PINE,
-            NORDIC_DUNE,
-            OBSIDIAN_EMBER,
             AURA_FLOW,
+            MIDNIGHT_AURORA,
+            GLACIER_MORNING,
             IRIDESCENT_STRATA,
+            OBSIDIAN_EMBER,
+            NORDIC_DUNE,
+            NORDIC_PINE,
+            SLATE_HORIZON,
+            PASTEL_SILK,
         )
     }
+}
+
+@Serializable
+enum class HomeLayoutStyle {
+    CLASSIC_GRID,
+    THUMB_REACH,
+    FOCUS_LIST,
+}
+
+@Serializable
+enum class IconVisualStyle {
+    ORIGINAL,
+    MONOCHROME,
+    LIQUID_GLASS,
+}
+
+@Serializable
+enum class FolderCoverStyle {
+    GRID_3X3,
+    LARGE_2X2,
+    COVER_FIRST_APP,
 }
 
 @Serializable
@@ -152,6 +179,8 @@ data class LauncherSettings(
     val wallpaperDimAlpha: Float = 0f,
     val customWallpaperIsLight: Boolean = false,
     val wallpaperParallaxEnabled: Boolean = true,
+    val depthEffectEnabled: Boolean = true,
+    val depthTiltParallaxEnabled: Boolean = true,
     val contextualRecommendationsEnabled: Boolean = true,
     val perAppSwipeUpActions: Map<String, PerAppSwipeAction> = emptyMap(),
     val swipeDownAction: SwipeDownAction? = null,
@@ -161,7 +190,15 @@ data class LauncherSettings(
     val autoAddNewAppsToHome: Boolean = true,
     val defaultHomePageId: Long? = null,
     val customAppLabels: Map<String, String> = emptyMap(),
+    val homeLayoutStyle: HomeLayoutStyle = HomeLayoutStyle.CLASSIC_GRID,
+    val iconVisualStyle: IconVisualStyle? = null,
+    val folderCoverStyle: FolderCoverStyle = FolderCoverStyle.GRID_3X3,
+    val showBottomSearchPill: Boolean = false,
+    val wallpaperAdaptiveAccent: Boolean = true,
 ) {
+    fun effectiveIconVisualStyle(): IconVisualStyle =
+        iconVisualStyle ?: if (monochromeIcons) IconVisualStyle.MONOCHROME else IconVisualStyle.ORIGINAL
+
     fun effectiveSwipeDownAction(): SwipeDownAction =
         swipeDownAction ?: if (swipeDownSpotlightEnabled) SwipeDownAction.SPOTLIGHT else SwipeDownAction.NONE
 

@@ -4,13 +4,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
@@ -18,31 +18,46 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -54,10 +69,95 @@ import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
+import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.auroraFocusRing
 import app.aurora.launcher.core.model.GridPreset
+import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.ThemeMode
+import app.aurora.launcher.core.model.ViewportClassifier
+import app.aurora.launcher.core.model.WallpaperStyle
+
+internal val ONBOARDING_FEATURED_WALLPAPERS: List<WallpaperStyle> = listOf(
+    WallpaperStyle.BOREALIS_TWILIGHT,
+    WallpaperStyle.SOLAR_FLARE,
+    WallpaperStyle.AURA_FLOW,
+    WallpaperStyle.MIDNIGHT_AURORA,
+    WallpaperStyle.IVORY_MIST,
+    WallpaperStyle.GLACIER_MORNING,
+)
+
+internal data class OnboardingLayoutMetrics(
+    val isCompactLandscape: Boolean,
+    val isTablet: Boolean,
+    val maxContentWidthDp: Int,
+    val useHorizontalActionBar: Boolean,
+    val horizontalPaddingDp: Int,
+    val topPaddingDp: Int,
+    val sectionSpacingDp: Int,
+    val wallpaperCardWidthDp: Int,
+    val wallpaperCardHeightDp: Int,
+)
+
+internal fun computeOnboardingLayoutMetrics(
+    screenWidthDp: Int,
+    screenHeightDp: Int,
+): OnboardingLayoutMetrics {
+    val isCompactLandscape = ViewportClassifier.isLandscapeCompactHeight(screenWidthDp, screenHeightDp)
+    val isTablet = !isCompactLandscape && screenWidthDp >= 840
+    return OnboardingLayoutMetrics(
+        isCompactLandscape = isCompactLandscape,
+        isTablet = isTablet,
+        maxContentWidthDp = when {
+            isTablet -> 760
+            isCompactLandscape -> 720
+            else -> 560
+        },
+        useHorizontalActionBar = isCompactLandscape || isTablet,
+        horizontalPaddingDp = if (isCompactLandscape) 20 else 24,
+        topPaddingDp = if (isCompactLandscape) 10 else 20,
+        sectionSpacingDp = if (isCompactLandscape) 10 else 16,
+        wallpaperCardWidthDp = when {
+            isCompactLandscape -> 88
+            isTablet -> 112
+            else -> 100
+        },
+        wallpaperCardHeightDp = when {
+            isCompactLandscape -> 104
+            isTablet -> 144
+            else -> 128
+        },
+    )
+}
+
+internal fun onboardingHomeLayoutLabelRes(style: HomeLayoutStyle): Int = when (style) {
+    HomeLayoutStyle.CLASSIC_GRID -> R.string.settings_home_layout_classic
+    HomeLayoutStyle.THUMB_REACH -> R.string.settings_home_layout_thumb_reach
+    HomeLayoutStyle.FOCUS_LIST -> R.string.settings_home_layout_focus_list
+}
+
+internal fun onboardingHomeLayoutDescRes(style: HomeLayoutStyle): Int = when (style) {
+    HomeLayoutStyle.CLASSIC_GRID -> R.string.settings_home_layout_classic_desc
+    HomeLayoutStyle.THUMB_REACH -> R.string.settings_home_layout_thumb_reach_desc
+    HomeLayoutStyle.FOCUS_LIST -> R.string.settings_home_layout_focus_list_desc
+}
+
+internal fun onboardingWallpaperLabelRes(style: WallpaperStyle): Int = when (style) {
+    WallpaperStyle.BOREALIS_TWILIGHT -> R.string.settings_wallpaper_borealis
+    WallpaperStyle.IVORY_MIST -> R.string.settings_wallpaper_ivory
+    WallpaperStyle.SLATE_HORIZON -> R.string.settings_wallpaper_slate
+    WallpaperStyle.AURA_FLOW -> R.string.settings_wallpaper_aura_flow
+    WallpaperStyle.IRIDESCENT_STRATA -> R.string.settings_wallpaper_iridescent_strata
+    WallpaperStyle.NORDIC_PINE -> R.string.settings_wallpaper_nordic_pine
+    WallpaperStyle.OBSIDIAN_EMBER -> R.string.settings_wallpaper_obsidian_ember
+    WallpaperStyle.GLACIER_MORNING -> R.string.settings_wallpaper_glacier_morning
+    WallpaperStyle.NORDIC_DUNE -> R.string.settings_wallpaper_nordic_dune
+    WallpaperStyle.SOLAR_FLARE -> R.string.wallpaper_style_solar_flare
+    WallpaperStyle.MIDNIGHT_AURORA -> R.string.wallpaper_style_midnight_aurora
+    WallpaperStyle.PASTEL_SILK -> R.string.wallpaper_style_pastel_silk
+    WallpaperStyle.SYSTEM_WALLPAPER -> R.string.settings_wallpaper_system
+    WallpaperStyle.CUSTOM_IMAGE -> R.string.settings_wallpaper_pick_photo
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -68,6 +168,13 @@ fun OnboardingScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
     val lifecycleOwner = LocalLifecycleOwner.current
+    val configuration = LocalConfiguration.current
+    val layoutMetrics = remember(configuration.screenWidthDp, configuration.screenHeightDp) {
+        computeOnboardingLayoutMetrics(
+            screenWidthDp = configuration.screenWidthDp,
+            screenHeightDp = configuration.screenHeightDp,
+        )
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -85,6 +192,16 @@ fun OnboardingScreen(
         viewModel.completeOnboarding(onFinished)
     }
 
+    val launchSetDefault: () -> Unit = {
+        val intent = viewModel.buildRequestRoleIntent()
+        if (intent != null) {
+            runCatching { roleLauncher.launch(intent) }
+                .onFailure { viewModel.completeOnboarding(onFinished) }
+        } else {
+            viewModel.completeOnboarding(onFinished)
+        }
+    }
+
     Box(
         contentAlignment = Alignment.TopCenter,
         modifier = Modifier
@@ -94,22 +211,28 @@ fun OnboardingScreen(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 560.dp)
-                .fillMaxSize()
-                .padding(horizontal = AuroraSpacing.lg, vertical = AuroraSpacing.lg),
-            verticalArrangement = Arrangement.SpaceBetween,
+                .widthIn(max = layoutMetrics.maxContentWidthDp.dp)
+                .fillMaxSize(),
         ) {
+            // Scrollable configuration content keeps the sticky bottom CTA bar visible across all heights.
             Column(
                 modifier = Modifier
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = layoutMetrics.horizontalPaddingDp.dp,
+                        end = layoutMetrics.horizontalPaddingDp.dp,
+                        top = layoutMetrics.topPaddingDp.dp,
+                        bottom = AuroraSpacing.md,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(layoutMetrics.sectionSpacingDp.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                 ) {
-                    AuroraIsometricLogo(size = 44.dp)
+                    AuroraIsometricLogo(size = if (layoutMetrics.isCompactLandscape) 36.dp else 44.dp)
                     Text(
                         text = stringResource(R.string.aurora_app_name),
                         style = AuroraTypography.titleMedium,
@@ -117,14 +240,24 @@ fun OnboardingScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
+
                 Text(
                     text = stringResource(R.string.onboarding_headline),
-                    style = AuroraTypography.headlineMedium,
+                    style = if (layoutMetrics.isCompactLandscape) {
+                        AuroraTypography.titleLarge
+                    } else {
+                        AuroraTypography.headlineMedium
+                    },
                     color = palette.onBackground,
                 )
+
                 Text(
                     text = stringResource(R.string.onboarding_subtitle),
-                    style = AuroraTypography.bodyLarge,
+                    style = if (layoutMetrics.isCompactLandscape) {
+                        AuroraTypography.bodyMedium
+                    } else {
+                        AuroraTypography.bodyLarge
+                    },
                     color = palette.onSurfaceSecondary,
                 )
 
@@ -136,7 +269,10 @@ fun OnboardingScreen(
                         .clip(RoundedCornerShape(AuroraRadii.card))
                         .background(palette.surface)
                         .border(1.dp, palette.outline.copy(alpha = 0.35f), RoundedCornerShape(AuroraRadii.card))
-                        .padding(AuroraSpacing.md),
+                        .padding(
+                            horizontal = AuroraSpacing.md,
+                            vertical = if (layoutMetrics.isCompactLandscape) AuroraSpacing.sm else AuroraSpacing.md,
+                        ),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Lock,
@@ -150,64 +286,133 @@ fun OnboardingScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(AuroraSpacing.xs))
-
-                Text(
-                    text = stringResource(R.string.onboarding_theme_label),
-                    style = AuroraTypography.titleMedium,
-                    color = palette.onBackground,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                ) {
-                    val themes = listOf(
-                        ThemeMode.SYSTEM to R.string.settings_theme_system,
-                        ThemeMode.LIGHT to R.string.settings_theme_light,
-                        ThemeMode.DARK to R.string.settings_theme_dark,
+                // Home Layout Style selector (Classic Grid, Thumb-Reach, Focus List)
+                Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs)) {
+                    Text(
+                        text = stringResource(R.string.settings_home_layout_title),
+                        style = AuroraTypography.titleMedium,
+                        color = palette.onBackground,
                     )
-                    themes.forEach { (mode, labelRes) ->
-                        SelectableOptionChip(
-                            label = stringResource(labelRes),
-                            selected = state.settings.themeMode == mode,
-                            onClick = { viewModel.selectTheme(mode) },
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    ) {
+                        val layouts = listOf(
+                            HomeLayoutStyle.CLASSIC_GRID to Icons.Outlined.GridView,
+                            HomeLayoutStyle.THUMB_REACH to Icons.Outlined.Smartphone,
+                            HomeLayoutStyle.FOCUS_LIST to Icons.AutoMirrored.Outlined.ViewList,
                         )
+                        layouts.forEach { (layoutStyle, icon) ->
+                            SelectableOptionChip(
+                                label = stringResource(onboardingHomeLayoutLabelRes(layoutStyle)),
+                                selected = state.settings.homeLayoutStyle == layoutStyle,
+                                leadingIcon = icon,
+                                onClick = { viewModel.selectHomeLayoutStyle(layoutStyle) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(onboardingHomeLayoutDescRes(state.settings.homeLayoutStyle)),
+                        style = AuroraTypography.bodySmall,
+                        color = palette.onSurfaceSecondary,
+                    )
+                }
+
+                // Live miniature procedural mesh wallpaper preview cards
+                Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+                    Text(
+                        text = stringResource(R.string.settings_wallpaper_label),
+                        style = AuroraTypography.titleMedium,
+                        color = palette.onBackground,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        ONBOARDING_FEATURED_WALLPAPERS.forEach { style ->
+                            OnboardingWallpaperCard(
+                                style = style,
+                                label = stringResource(onboardingWallpaperLabelRes(style)),
+                                selected = state.settings.wallpaperStyle == style,
+                                potatoMode = state.settings.potatoModeEnabled,
+                                width = layoutMetrics.wallpaperCardWidthDp.dp,
+                                height = layoutMetrics.wallpaperCardHeightDp.dp,
+                                onClick = { viewModel.selectWallpaperStyle(style) },
+                            )
+                        }
                     }
                 }
 
-                Text(
-                    text = stringResource(R.string.onboarding_grid_label),
-                    style = AuroraTypography.titleMedium,
-                    color = palette.onBackground,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                ) {
-                    val presets = listOf(
-                        GridPreset.GRID_4X5 to "4 x 5",
-                        GridPreset.GRID_4X6 to "4 x 6",
-                        GridPreset.GRID_5X5 to "5 x 5",
-                        GridPreset.GRID_5X6 to "5 x 6",
+                Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+                    Text(
+                        text = stringResource(R.string.onboarding_theme_label),
+                        style = AuroraTypography.titleMedium,
+                        color = palette.onBackground,
                     )
-                    presets.forEach { (preset, label) ->
-                        SelectableOptionChip(
-                            label = label,
-                            selected = state.settings.gridPreset == preset,
-                            onClick = { viewModel.selectGridPreset(preset) },
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    ) {
+                        val themes = listOf(
+                            ThemeMode.SYSTEM to R.string.settings_theme_system,
+                            ThemeMode.LIGHT to R.string.settings_theme_light,
+                            ThemeMode.DARK to R.string.settings_theme_dark,
                         )
+                        themes.forEach { (mode, labelRes) ->
+                            SelectableOptionChip(
+                                label = stringResource(labelRes),
+                                selected = state.settings.themeMode == mode,
+                                onClick = { viewModel.selectTheme(mode) },
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+                    Text(
+                        text = stringResource(R.string.onboarding_grid_label),
+                        style = AuroraTypography.titleMedium,
+                        color = palette.onBackground,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    ) {
+                        val presets = listOf(
+                            GridPreset.GRID_4X5 to "4 x 5",
+                            GridPreset.GRID_4X6 to "4 x 6",
+                            GridPreset.GRID_5X5 to "5 x 5",
+                            GridPreset.GRID_5X6 to "5 x 6",
+                        )
+                        presets.forEach { (preset, label) ->
+                            SelectableOptionChip(
+                                label = label,
+                                selected = state.settings.gridPreset == preset,
+                                onClick = { viewModel.selectGridPreset(preset) },
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(AuroraSpacing.md))
-
-            Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+            // Sticky bottom action bar so primary CTAs never clip off-screen in compact landscape.
+            HorizontalDivider(color = palette.outline.copy(alpha = 0.22f))
+            Column(
+                verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.background)
+                    .padding(
+                        horizontal = layoutMetrics.horizontalPaddingDp.dp,
+                        vertical = if (layoutMetrics.isCompactLandscape) AuroraSpacing.sm else AuroraSpacing.md,
+                    ),
+            ) {
                 if (state.isDefaultHome) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                        modifier = Modifier.padding(bottom = AuroraSpacing.xs),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.CheckCircle,
@@ -235,19 +440,54 @@ fun OnboardingScreen(
                         Text(
                             text = stringResource(R.string.onboarding_cta_enter_home),
                             style = AuroraTypography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                } else if (layoutMetrics.useHorizontalActionBar) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.completeOnboarding(onFinished) },
+                            shape = RoundedCornerShape(AuroraRadii.input),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.onboarding_cta_preview),
+                                style = AuroraTypography.titleSmall,
+                                color = palette.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Button(
+                            onClick = launchSetDefault,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accent,
+                                contentColor = palette.onAccent,
+                            ),
+                            shape = RoundedCornerShape(AuroraRadii.input),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.onboarding_cta_set_default),
+                                style = AuroraTypography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 } else {
                     Button(
-                        onClick = {
-                            val intent = viewModel.buildRequestRoleIntent()
-                            if (intent != null) {
-                                runCatching { roleLauncher.launch(intent) }
-                                    .onFailure { viewModel.completeOnboarding(onFinished) }
-                            } else {
-                                viewModel.completeOnboarding(onFinished)
-                            }
-                        },
+                        onClick = launchSetDefault,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = palette.accent,
                             contentColor = palette.onAccent,
@@ -261,6 +501,8 @@ fun OnboardingScreen(
                         Text(
                             text = stringResource(R.string.onboarding_cta_set_default),
                             style = AuroraTypography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
 
@@ -276,9 +518,105 @@ fun OnboardingScreen(
                             text = stringResource(R.string.onboarding_cta_preview),
                             style = AuroraTypography.titleMedium,
                             color = palette.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingWallpaperCard(
+    style: WallpaperStyle,
+    label: String,
+    selected: Boolean,
+    potatoMode: Boolean,
+    width: Dp,
+    height: Dp,
+    onClick: () -> Unit,
+) {
+    val palette = AuroraTheme.palette
+    val shape = RoundedCornerShape(AuroraRadii.card)
+    Box(
+        modifier = Modifier
+            .width(width)
+            .height(height)
+            .clip(shape)
+            .border(
+                width = if (selected) 2.5.dp else 1.dp,
+                color = if (selected) palette.accent else palette.outline.copy(alpha = 0.45f),
+                shape = shape,
+            )
+            .auroraFocusRing(shape)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
+    ) {
+        ProceduralWallpaperCanvas(
+            style = style,
+            customWallpaperPath = null,
+            potatoMode = potatoMode,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        if (selected) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent)
+                    .border(1.dp, palette.onAccent.copy(alpha = 0.7f), CircleShape),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = null,
+                    tint = palette.onAccent,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        ) {
+            // Subtle miniature dock capsule hint so the card reads immediately as a live home preview.
+            Box(
+                modifier = Modifier
+                    .width((width * 0.56f).coerceAtLeast(36.dp))
+                    .height(8.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = if (style.isLightBackdrop) 0.62f else 0.28f))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+            )
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xC80D131D))
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = AuroraTypography.labelSmall,
+                    color = Color(0xFFF8FAFC),
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -289,11 +627,13 @@ private fun SelectableOptionChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    leadingIcon: ImageVector? = null,
 ) {
     val palette = AuroraTheme.palette
     val shape = RoundedCornerShape(AuroraRadii.input)
-    Box(
-        contentAlignment = Alignment.Center,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
         modifier = Modifier
             .defaultMinSize(minWidth = 76.dp, minHeight = AuroraSpacing.minTouchTarget)
             .clip(shape)
@@ -311,11 +651,21 @@ private fun SelectableOptionChip(
             )
             .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
     ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = if (selected) palette.onAccent else palette.accent,
+                modifier = Modifier.size(18.dp),
+            )
+        }
         Text(
             text = label,
             style = AuroraTypography.bodyMedium,
             color = if (selected) palette.onAccent else palette.onSurface,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

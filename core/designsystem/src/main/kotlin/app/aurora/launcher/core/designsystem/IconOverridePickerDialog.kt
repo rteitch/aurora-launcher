@@ -45,13 +45,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -73,7 +76,8 @@ fun IconOverridePickerDialog(
 ) {
     val palette = AuroraTheme.palette
     val inputShape = RoundedCornerShape(AuroraRadii.input)
-    var searchQuery by remember(activeIconPackPackage) { mutableStateOf("") }
+    var searchField by remember(activeIconPackPackage) { mutableStateOf(TextFieldValue("")) }
+    val searchQuery = searchField.text
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -136,8 +140,10 @@ fun IconOverridePickerDialog(
                     )
 
                     OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
+                        value = searchField,
+                        onValueChange = { incoming ->
+                            searchField = stripLineBreaksPreservingSelection(incoming)
+                        },
                         singleLine = true,
                         shape = inputShape,
                         placeholder = {
@@ -157,7 +163,7 @@ fun IconOverridePickerDialog(
                         trailingIcon = if (searchQuery.isNotEmpty()) {
                             {
                                 IconButton(
-                                    onClick = { searchQuery = "" },
+                                    onClick = { searchField = TextFieldValue("") },
                                     modifier = Modifier
                                         .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                                         .auroraFocusRing(CircleShape),
@@ -265,6 +271,7 @@ fun IconOverridePickerDialog(
                                                     bitmap = bmp,
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
+                                                    filterQuality = FilterQuality.High,
                                                     modifier = Modifier.fillMaxSize(),
                                                 )
                                             } else {
@@ -335,5 +342,33 @@ fun IconOverridePickerDialog(
                 )
             }
         },
+    )
+}
+
+private fun stripLineBreaksPreservingSelection(incoming: TextFieldValue): TextFieldValue {
+    val text = incoming.text
+    if (text.indexOf('\n') < 0 && text.indexOf('\r') < 0) return incoming
+    val sanitized = buildString(text.length) {
+        for (ch in text) {
+            if (ch != '\n' && ch != '\r') append(ch)
+        }
+    }
+    val rawStart = incoming.selection.start.coerceIn(0, text.length)
+    val rawEnd = incoming.selection.end.coerceIn(0, text.length)
+    var removedBeforeStart = 0
+    for (i in 0 until rawStart) {
+        if (text[i] == '\n' || text[i] == '\r') removedBeforeStart++
+    }
+    var removedBeforeEnd = 0
+    for (i in 0 until rawEnd) {
+        if (text[i] == '\n' || text[i] == '\r') removedBeforeEnd++
+    }
+    return TextFieldValue(
+        text = sanitized,
+        selection = TextRange(
+            (rawStart - removedBeforeStart).coerceIn(0, sanitized.length),
+            (rawEnd - removedBeforeEnd).coerceIn(0, sanitized.length),
+        ),
+        composition = null,
     )
 }
