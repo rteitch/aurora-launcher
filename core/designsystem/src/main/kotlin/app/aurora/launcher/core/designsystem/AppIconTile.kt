@@ -38,12 +38,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
@@ -60,6 +62,12 @@ import androidx.compose.ui.unit.dp
 import app.aurora.launcher.core.model.IconShapeOption
 import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ProfileBadge
+
+enum class WallpaperLabelBackdropMode {
+    DARK_WALLPAPER_SHADOW,
+    LIGHT_WALLPAPER_SHADOW,
+    SCRIM_PILL,
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -83,6 +91,7 @@ fun AppIconTile(
     onRemoveClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     iconVisualStyle: IconVisualStyle? = null,
+    wallpaperLabelBackdropMode: WallpaperLabelBackdropMode = WallpaperLabelBackdropMode.SCRIM_PILL,
 ) {
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
@@ -213,27 +222,38 @@ fun AppIconTile(
             modifier = Modifier.graphicsLayer { rotationZ = rotationAnim?.value ?: 0f },
         ) {
             val iconSurfaceModifier = if (isLiquidGlass) {
-                val topFrost = lerp(palette.glassFill, palette.accent, 0.16f).copy(
-                    alpha = if (palette.isDark) 0.44f else 0.56f,
+                val topFrost = lerp(palette.glassFill, palette.accent, 0.22f).copy(
+                    alpha = if (palette.isDark) 0.48f else 0.62f,
                 )
-                val bottomFrost = lerp(palette.glassFill, palette.surface, 0.22f).copy(
-                    alpha = if (palette.isDark) 0.34f else 0.42f,
+                val midFrost = lerp(palette.glassFill, palette.surface, 0.18f).copy(
+                    alpha = if (palette.isDark) 0.36f else 0.48f,
                 )
-                val topRim = Color.White.copy(alpha = if (palette.isDark) 0.62f else 0.88f)
-                val midRim = lerp(Color.White, palette.accent, 0.38f).copy(
-                    alpha = if (palette.isDark) 0.34f else 0.48f,
+                val bottomFrost = lerp(palette.glassFill, palette.accent, 0.14f).copy(
+                    alpha = if (palette.isDark) 0.42f else 0.52f,
                 )
-                val bottomRim = palette.accent.copy(alpha = if (palette.isDark) 0.26f else 0.34f)
+                val topLeftRim = Color.White.copy(alpha = if (palette.isDark) 0.84f else 0.96f)
+                val midRim = lerp(Color.White, palette.accent, 0.36f).copy(
+                    alpha = if (palette.isDark) 0.42f else 0.56f,
+                )
+                val bottomRightRim = palette.accent.copy(alpha = if (palette.isDark) 0.54f else 0.48f)
                 Modifier
                     .background(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(topFrost, bottomFrost),
+                        brush = Brush.linearGradient(
+                            0f to topFrost,
+                            0.52f to midFrost,
+                            1f to bottomFrost,
+                            start = Offset.Zero,
+                            end = Offset.Infinite,
                         ),
                     )
                     .border(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(topRim, midRim, bottomRim),
+                        width = 1.25.dp,
+                        brush = Brush.linearGradient(
+                            0f to topLeftRim,
+                            0.48f to midRim,
+                            1f to bottomRightRim,
+                            start = Offset.Zero,
+                            end = Offset.Infinite,
                         ),
                         shape = resolvedShape,
                     )
@@ -263,6 +283,7 @@ fun AppIconTile(
                         Modifier
                             .fillMaxSize(0.86f)
                             .clip(resolvedShape)
+                            .alpha(0.94f)
                     } else {
                         Modifier.fillMaxSize()
                     }
@@ -292,12 +313,32 @@ fun AppIconTile(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
-                                brush = Brush.verticalGradient(
-                                    0f to Color.White.copy(alpha = if (palette.isDark) 0.24f else 0.34f),
-                                    0.42f to Color.White.copy(alpha = 0.04f),
-                                    0.60f to Color.Transparent,
-                                    1f to palette.accent.copy(alpha = if (palette.isDark) 0.10f else 0.08f),
+                                brush = Brush.linearGradient(
+                                    0f to Color.White.copy(alpha = 0.34f),
+                                    0.38f to Color.White.copy(alpha = 0.08f),
+                                    0.58f to Color.Transparent,
+                                    0.84f to palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.12f),
+                                    1f to palette.accent.copy(alpha = if (palette.isDark) 0.26f else 0.22f),
+                                    start = Offset.Zero,
+                                    end = Offset.Infinite,
                                 ),
+                            ),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(1.25.dp)
+                            .border(
+                                width = 0.85.dp,
+                                brush = Brush.linearGradient(
+                                    0f to Color.White.copy(alpha = if (palette.isDark) 0.34f else 0.46f),
+                                    0.42f to Color.Transparent,
+                                    0.72f to palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.18f),
+                                    1f to palette.accent.copy(alpha = if (palette.isDark) 0.48f else 0.40f),
+                                    start = Offset.Zero,
+                                    end = Offset.Infinite,
+                                ),
+                                shape = resolvedShape,
                             ),
                     )
                 }
@@ -383,19 +424,55 @@ fun AppIconTile(
         if (showLabel) {
             Spacer(modifier = Modifier.height(if (iconSize < 46.dp) 2.dp else 4.dp))
             if (useWallpaperScrimForLabel) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(palette.iconLabelScrim)
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                ) {
-                    Text(
-                        text = label,
-                        style = AuroraTypography.labelMedium,
-                        color = palette.iconLabelText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                when (wallpaperLabelBackdropMode) {
+                    WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW -> {
+                        Text(
+                            text = label,
+                            style = AuroraTypography.labelMedium.copy(
+                                shadow = Shadow(
+                                    color = Color(0xCC060A12),
+                                    offset = Offset(0f, 1.5f),
+                                    blurRadius = 5f,
+                                ),
+                            ),
+                            color = Color(0xFFF8FAFC),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                    }
+                    WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW -> {
+                        Text(
+                            text = label,
+                            style = AuroraTypography.labelMedium.copy(
+                                shadow = Shadow(
+                                    color = Color(0xD9FFFFFF),
+                                    offset = Offset(0f, 1f),
+                                    blurRadius = 4f,
+                                ),
+                            ),
+                            color = Color(0xFF11161F),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                    }
+                    WallpaperLabelBackdropMode.SCRIM_PILL -> {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.iconLabelScrim)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = AuroraTypography.labelMedium,
+                                color = palette.iconLabelText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             } else {
                 Text(

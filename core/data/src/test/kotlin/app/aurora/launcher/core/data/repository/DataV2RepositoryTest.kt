@@ -239,7 +239,7 @@ class DataV2RepositoryTest {
         repo.recordAppLaunch(appB.key, now)
         repo.recordAppLaunch(appB.key, now + 1_000L)
         val recs = repo.contextualRecommendedApps.first()
-        assertEquals(listOf(appB.key), recs.map { it.key })
+        assertEquals(listOf(appB.key, appA.key), recs.map { it.key })
     }
 
     @Test

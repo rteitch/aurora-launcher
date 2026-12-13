@@ -873,4 +873,157 @@ class LauncherShellViewModelTest {
         assertEquals(FolderCoverStyle.COVER_FIRST_APP, settings.folderCoverStyle)
         assertTrue(settings.showBottomSearchPill)
     }
+
+    @Test
+    fun `updateTabletViewport reflows left-skewed 4x6 phone layout symmetrically across 6 columns when unlocked`() = runTest {
+        val pageId = PageId(1L)
+        val keys = (0 until 8).map { idx ->
+            ComponentKey("app.aurora.phone$idx", "MainActivity", 0L)
+        }
+        val phoneItems = keys.mapIndexed { idx, key ->
+            WorkspaceItem.App(
+                id = ItemId(100L + idx),
+                placement = LeafPlacement.Desktop(pageId, cellX = idx % 4, cellY = 1 + idx / 4),
+                component = key,
+            )
+        }
+        val phoneSnapshot = WorkspaceSnapshot(
+            pages = listOf(WorkspacePage(id = pageId, position = 0, items = phoneItems)),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(columns = 4, rows = 6, dockSlots = 4),
+        )
+        val localWorkspace = FakeWorkspaceRepository(phoneSnapshot)
+        val reflowCalls = mutableListOf<Pair<GridSpec, GridSpec>>()
+        val spyWorkspace = object : WorkspaceRepository by localWorkspace {
+            override suspend fun reflowToGrid(
+                currentSpec: GridSpec,
+                targetSpec: GridSpec,
+                reservePage0TopRow: Boolean,
+            ) {
+                reflowCalls.add(currentSpec to targetSpec)
+                if (currentSpec == targetSpec) return
+                localWorkspace.reflowToGrid(currentSpec, targetSpec, reservePage0TopRow)
+            }
+        }
+        val localSettings = FakeSettingsRepository()
+        val localCatalog = FakeAppCatalogRepository()
+        val entries = keys.mapIndexed { i, key ->
+            AppEntry(key = key, label = "Phone $i", sortKey = "phone $i", libraryGroup = LibraryGroup.UTILITIES)
+        }
+        val gateway = object : LauncherAppsGateway() {
+            override suspend fun queryInstalledCatalog(): InstalledCatalogSnapshot {
+                return InstalledCatalogSnapshot(apps = entries, isPrivateSpaceLocked = false)
+            }
+        }
+        val vm = LauncherShellViewModel(
+            settingsRepository = localSettings,
+            appCatalogRepository = localCatalog,
+            workspaceRepository = spyWorkspace,
+            launcherAppsGateway = gateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            launchAppUseCase = LaunchAppUseCase(localCatalog, localSettings, gateway),
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManager = widgetHostManager,
+            iconLoader = iconLoader,
+            iconPackGateway = iconPackGateway,
+            controlPanelGateway = controlPanelGateway,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+        assertEquals(GridSpec(4, 6, 4), vm.uiState.value.workspace?.gridSpec)
+        assertTrue(reflowCalls.isEmpty())
+
+        // Transition from 4x6 phone -> 6x5 tablet viewport.
+        vm.updateTabletViewport(true)
+        advanceUntilIdle()
+
+        val tabletWorkspace = vm.uiState.value.workspace
+        assertEquals(GridSpec(6, 5, 5), tabletWorkspace?.gridSpec)
+        assertTrue(
+            "Expected symmetrical widening reflow from 4x6 to 6x5",
+            reflowCalls.any { (cur, target) ->
+                cur == GridSpec(4, 6, 4) && target == GridSpec(6, 5, 5)
+            },
+        )
+        val page0Cols = tabletWorkspace?.pages?.firstOrNull()?.items.orEmpty()
+            .mapNotNull { GridOccupancyEngine.itemDesktopBounds(it)?.first }
+            .toSet()
+        assertTrue("Expected columns 4 and 5 to be filled symmetrically on 6-col tablet", 4 in page0Cols && 5 in page0Cols)
+    }
+
+    @Test
+    fun `updateTabletViewport skips symmetrical widening reflow when desktopLocked is true`() = runTest {
+        val pageId = PageId(1L)
+        val keys = (0 until 8).map { idx ->
+            ComponentKey("app.aurora.locked$idx", "MainActivity", 0L)
+        }
+        val phoneItems = keys.mapIndexed { idx, key ->
+            WorkspaceItem.App(
+                id = ItemId(200L + idx),
+                placement = LeafPlacement.Desktop(pageId, cellX = idx % 4, cellY = 1 + idx / 4),
+                component = key,
+            )
+        }
+        val phoneSnapshot = WorkspaceSnapshot(
+            pages = listOf(WorkspacePage(id = pageId, position = 0, items = phoneItems)),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(columns = 4, rows = 6, dockSlots = 4),
+        )
+        val localWorkspace = FakeWorkspaceRepository(phoneSnapshot)
+        val reflowCalls = mutableListOf<Pair<GridSpec, GridSpec>>()
+        val spyWorkspace = object : WorkspaceRepository by localWorkspace {
+            override suspend fun reflowToGrid(
+                currentSpec: GridSpec,
+                targetSpec: GridSpec,
+                reservePage0TopRow: Boolean,
+            ) {
+                reflowCalls.add(currentSpec to targetSpec)
+                if (currentSpec == targetSpec) return
+                localWorkspace.reflowToGrid(currentSpec, targetSpec, reservePage0TopRow)
+            }
+        }
+        val localSettings = FakeSettingsRepository()
+        localSettings.updateSettings { it.copy(desktopLocked = true) }
+        val localCatalog = FakeAppCatalogRepository()
+        val entries = keys.mapIndexed { i, key ->
+            AppEntry(key = key, label = "Locked $i", sortKey = "locked $i", libraryGroup = LibraryGroup.UTILITIES)
+        }
+        val gateway = object : LauncherAppsGateway() {
+            override suspend fun queryInstalledCatalog(): InstalledCatalogSnapshot {
+                return InstalledCatalogSnapshot(apps = entries, isPrivateSpaceLocked = false)
+            }
+        }
+        val vm = LauncherShellViewModel(
+            settingsRepository = localSettings,
+            appCatalogRepository = localCatalog,
+            workspaceRepository = spyWorkspace,
+            launcherAppsGateway = gateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            launchAppUseCase = LaunchAppUseCase(localCatalog, localSettings, gateway),
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManager = widgetHostManager,
+            iconLoader = iconLoader,
+            iconPackGateway = iconPackGateway,
+            controlPanelGateway = controlPanelGateway,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        vm.updateTabletViewport(true)
+        advanceUntilIdle()
+
+        assertTrue("Desktop locked must block widening reflow", reflowCalls.isEmpty())
+        val maxCol = vm.uiState.value.workspace?.pages?.firstOrNull()?.items.orEmpty()
+            .mapNotNull { GridOccupancyEngine.itemDesktopBounds(it)?.first }
+            .maxOrNull() ?: -1
+        assertEquals(3, maxCol)
+    }
 }

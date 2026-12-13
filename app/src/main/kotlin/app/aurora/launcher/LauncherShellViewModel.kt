@@ -201,12 +201,16 @@ class LauncherShellViewModel @Inject constructor(
     init {
         syncCatalogAndWorkspace(uninstalledPackages = emptySet())
         viewModelScope.launch {
+            var previousSpec: GridSpec? = null
             gridSpecFlow.collect { targetSpec ->
                 val settings = settingsRepository.settings.first()
-                reflowIfOutOfBounds(
+                reflowForGridSpecChange(
+                    previousSpec = previousSpec,
                     targetSpec = targetSpec,
                     reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    desktopLocked = settings.desktopLocked,
                 )
+                previousSpec = targetSpec
             }
         }
         viewModelScope.launch {
@@ -239,6 +243,58 @@ class LauncherShellViewModel @Inject constructor(
         )
     }
 
+    internal fun isLeftSkewedWiderGridLayout(
+        snapshot: WorkspaceSnapshot,
+        previousSpec: GridSpec?,
+        targetSpec: GridSpec,
+    ): Boolean {
+        if (previousSpec == null || targetSpec.columns <= previousSpec.columns) return false
+        val orderedPages = snapshot.pages.sortedBy { it.position }
+        val page0 = orderedPages.firstOrNull() ?: return false
+        val page0RightEdges = page0.items.mapNotNull { item ->
+            val coords = GridOccupancyEngine.itemDesktopBounds(item) ?: return@mapNotNull null
+            val (sx, _) = GridOccupancyEngine.itemSpan(item)
+            coords.first + sx
+        }
+        if (page0RightEdges.isEmpty()) return false
+        if (page0RightEdges.max() > previousSpec.columns) return false
+        val totalDesktopItems = orderedPages.sumOf { page ->
+            page.items.count { GridOccupancyEngine.itemDesktopBounds(it) != null }
+        }
+        val minItemsForSymmetricalReflow = maxOf(6, targetSpec.columns)
+        return page0RightEdges.size >= minItemsForSymmetricalReflow ||
+            (orderedPages.size > 1 && totalDesktopItems >= minItemsForSymmetricalReflow)
+    }
+
+    private suspend fun reflowForGridSpecChange(
+        previousSpec: GridSpec?,
+        targetSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+        desktopLocked: Boolean,
+    ) {
+        reflowMutex.withLock {
+            val existing = workspaceRepository.observeWorkspace(MutableStateFlow(targetSpec)).first()
+            val requiredSpec = computeRequiredBoundingSpec(existing, targetSpec)
+            if (requiredSpec != targetSpec) {
+                workspaceRepository.reflowToGrid(
+                    currentSpec = requiredSpec,
+                    targetSpec = targetSpec,
+                    reservePage0TopRow = reservePage0TopRow,
+                )
+            } else if (
+                !desktopLocked &&
+                previousSpec != null &&
+                isLeftSkewedWiderGridLayout(existing, previousSpec, targetSpec)
+            ) {
+                workspaceRepository.reflowToGrid(
+                    currentSpec = previousSpec,
+                    targetSpec = targetSpec,
+                    reservePage0TopRow = reservePage0TopRow,
+                )
+            }
+        }
+    }
+
     private suspend fun reflowIfOutOfBounds(
         targetSpec: GridSpec,
         reservePage0TopRow: Boolean,
@@ -263,8 +319,8 @@ class LauncherShellViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             val settings = settingsRepository.settings.first()
-            val targetSpec = overrideSpec ?: settings.effectiveGridSpec(isTabletFlow.value)
             val catalog = launcherAppsGateway.queryInstalledCatalog()
+            val currentTargetSpec = overrideSpec ?: settings.effectiveGridSpec(isTabletFlow.value)
             val profileEnv = ProfileEnvironmentState(
                 hasWorkProfile = catalog.hasWorkProfile,
                 workProfileUserSerial = catalog.workProfileUserSerial,
@@ -283,12 +339,12 @@ class LauncherShellViewModel @Inject constructor(
             }
             workspaceRepository.seedInitialWorkspaceIfEmpty(
                 installedApps = catalog.apps,
-                gridSpec = targetSpec,
+                gridSpec = currentTargetSpec,
                 reservePage0TopRow = settings.showSmartHeaderOnPage1,
             )
             if (reflowIfMismatch) {
                 reflowIfOutOfBounds(
-                    targetSpec = targetSpec,
+                    targetSpec = currentTargetSpec,
                     reservePage0TopRow = settings.showSmartHeaderOnPage1,
                 )
             }
@@ -301,7 +357,7 @@ class LauncherShellViewModel @Inject constructor(
                 newlyInstalled.forEach { key ->
                     workspaceRepository.addAppToHome(
                         component = key,
-                        gridSpec = targetSpec,
+                        gridSpec = currentTargetSpec,
                         reservePage0TopRow = settings.showSmartHeaderOnPage1,
                     )
                 }

@@ -9,6 +9,7 @@ import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
+import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.ContactSearchResult as PlatformContactSearchResult
 import app.aurora.launcher.core.platform.ContactsAndSettingsSearchGateway
@@ -443,7 +444,7 @@ class SpotlightViewModelTest {
         val now = System.currentTimeMillis()
         appCatalog.recordAppLaunch(app2.key, now)
         advanceUntilIdle()
-        assertEquals(listOf(app2.key), viewModel.uiState.value.contextualRecommended.map { it.key })
+        assertEquals(listOf(app2.key, app1.key), viewModel.uiState.value.contextualRecommended.map { it.key })
 
         val spec = IconOverrideSpec(component = app1.key, customImagePath = "/tmp/spot.png")
         viewModel.setIconOverride(spec)
@@ -628,6 +629,71 @@ class SpotlightViewModelTest {
         advanceTimeBy(1L)
         assertEquals("", viewModel.uiState.value.results.query)
         assertEquals(2, viewModel.uiState.value.results.suggestedApps.size)
+    }
+
+    @Test
+    fun `contextualRecommended fills balanced 8-app grid with zero or one launch and excludes hidden or private apps`() = runTest(testDispatcher) {
+        val catalog = (1..10).map { idx ->
+            val label = "App ${('A' + idx - 1)}"
+            AppEntry(
+                key = ComponentKey("com.sample.app$idx", "MainActivity", 0L),
+                label = label,
+                sortKey = label.lowercase(),
+                libraryGroup = LibraryGroup.UTILITIES,
+            )
+        } + listOf(
+            AppEntry(
+                key = ComponentKey("com.sample.hidden", "MainActivity", 0L),
+                label = "Hidden",
+                sortKey = "a_hidden",
+                isHidden = true,
+            ),
+            AppEntry(
+                key = ComponentKey("com.sample.private", "MainActivity", 20L),
+                label = "Private",
+                sortKey = "a_private",
+                profileBadge = ProfileBadge.PRIVATE,
+            ),
+        )
+        val appCatalog = FakeAppCatalogRepository(catalog)
+        val viewModel = SpotlightViewModel(
+            appCatalogRepository = appCatalog,
+            settingsRepository = FakeSettingsRepository(),
+            searchHistoryRepository = FakeSearchHistoryRepository(),
+            contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(),
+            iconLoader = IconCacheAndLoader(),
+            dispatchers = auroraDispatchers,
+            workspaceRepository = FakeWorkspaceRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // Zero launches -> full 8-app balanced grid, excluding hidden and private apps
+        val initialRecs = viewModel.uiState.value.contextualRecommended
+        assertEquals(8, initialRecs.size)
+        assertTrue(initialRecs.none { it.isHidden || it.profileBadge == ProfileBadge.PRIVATE })
+        assertEquals(8, selectBalancedRecommendationGrid(initialRecs, columns = 4).size)
+        assertEquals(6, selectBalancedRecommendationGrid(initialRecs, columns = 6).size)
+
+        // Single launch -> launched app ranks #1, still topped up to full 8-app grid
+        val target = catalog[9] // App J
+        appCatalog.recordAppLaunch(target.key, System.currentTimeMillis())
+        advanceUntilIdle()
+
+        val afterOneLaunch = viewModel.uiState.value.contextualRecommended
+        assertEquals(8, afterOneLaunch.size)
+        assertEquals(target.key, afterOneLaunch.first().key)
+        assertEquals(8, selectBalancedRecommendationGrid(afterOneLaunch, columns = 4).size)
+
+        // Fewer than 8 eligible apps (e.g. 5) trims to clean 4-app row so there is no lonely 1-icon row
+        assertEquals(4, selectBalancedRecommendationGrid(catalog.take(5), columns = 4).size)
+        assertEquals(3, selectBalancedRecommendationGrid(catalog.take(3), columns = 4).size)
     }
 }
 

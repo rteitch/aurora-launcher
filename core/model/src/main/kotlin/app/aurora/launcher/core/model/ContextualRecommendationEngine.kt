@@ -55,13 +55,20 @@ object ContextualRecommendationEngine {
     ): List<AppEntry> {
         if (limit <= 0 || apps.isEmpty()) return emptyList()
 
-        val signalsByKey = slotSignals.groupBy { it.key }
+        val eligible = apps.filter { !it.isHidden && it.profileBadge != ProfileBadge.PRIVATE }
+        if (eligible.isEmpty()) return emptyList()
 
-        return apps
-            .asSequence()
-            .filter { !it.isHidden }
+        val targetCount = minOf(limit, eligible.size)
+        val signalsByKey = slotSignals.groupBy { it.key }
+        val result = ArrayList<AppEntry>(targetCount)
+        val selectedKeys = HashSet<ComponentKey>(targetCount)
+
+        // (a) Scored apps with usage signals in the current time bucket first.
+        val bucketScored = eligible
             .mapNotNull { app ->
                 val signals = signalsByKey[app.key].orEmpty()
+                val hasCurrentBucketSignal = signals.any { it.timeBucket == currentBucket && it.launchCount > 0 }
+                if (!hasCurrentBucketSignal) return@mapNotNull null
                 val score = scoreApp(
                     app = app,
                     signals = signals,
@@ -73,11 +80,71 @@ object ContextualRecommendationEngine {
             .sortedWith(
                 compareByDescending<Pair<AppEntry, Double>> { it.second }
                     .thenByDescending { it.first.launchCount }
-                    .thenBy { it.first.sortKey },
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.first.sortKey.ifBlank { it.first.label } }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.first.label },
             )
-            .take(limit)
-            .map { it.first }
-            .toList()
+
+        for ((app, _) in bucketScored) {
+            if (result.size >= targetCount) break
+            if (selectedKeys.add(app.key)) {
+                result.add(app)
+            }
+        }
+
+        // (b) Overall frequent apps (launchCount > 0 or recorded usage signals in other buckets).
+        if (result.size < targetCount) {
+            val frequentFallback = eligible
+                .asSequence()
+                .filter { it.key !in selectedKeys }
+                .mapNotNull { app ->
+                    val signals = signalsByKey[app.key].orEmpty()
+                    val totalSlotLaunches = signals.sumOf { it.launchCount.coerceAtLeast(0) }
+                    val latestSlotLaunchMs = signals.maxOfOrNull { it.lastLaunchEpochMs } ?: 0L
+                    val overallLaunches = maxOf(app.launchCount.coerceAtLeast(0), totalSlotLaunches)
+                    val overallLastLaunchMs = maxOf(app.lastLaunchEpochMs ?: 0L, latestSlotLaunchMs)
+                    if (overallLaunches > 0 || overallLastLaunchMs > 0L) {
+                        Triple(app, overallLaunches, overallLastLaunchMs)
+                    } else {
+                        null
+                    }
+                }
+                .sortedWith(
+                    compareByDescending<Triple<AppEntry, Int, Long>> { it.second }
+                        .thenByDescending { it.third }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.first.sortKey.ifBlank { it.first.label } }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.first.label },
+                )
+                .toList()
+
+            for ((app, _, _) in frequentFallback) {
+                if (result.size >= targetCount) break
+                if (selectedKeys.add(app.key)) {
+                    result.add(app)
+                }
+            }
+        }
+
+        // (c) Remaining eligible non-hidden, non-private apps sorted by sortKey / label.
+        if (result.size < targetCount) {
+            val remainingSorted = eligible
+                .asSequence()
+                .filter { it.key !in selectedKeys }
+                .sortedWith(
+                    compareBy<AppEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.sortKey.ifBlank { it.label } }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label }
+                        .thenBy { it.key.asCompactKey() },
+                )
+                .toList()
+
+            for (app in remainingSorted) {
+                if (result.size >= targetCount) break
+                if (selectedKeys.add(app.key)) {
+                    result.add(app)
+                }
+            }
+        }
+
+        return result
     }
 
     internal fun scoreApp(

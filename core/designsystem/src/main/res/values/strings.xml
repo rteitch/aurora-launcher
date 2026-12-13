@@ -504,4 +504,23 @@
     <string name="settings_folder_style_grid_3x3">3x3 Grid</string>
     <string name="settings_folder_style_large_2x2">2x2 Bento</string>
     <string name="settings_folder_style_cover">Minimal Cover</string>
+
+    <!-- v2.4 Settings Search, Live Preview & Quick Home Customize -->
+    <string name="settings_search_placeholder">Search settings</string>
+    <string name="settings_search_no_results">No matching settings found.</string>
+    <string name="settings_preview_title">Live Home Preview</string>
+    <string name="settings_jump_appearance">Appearance</string>
+    <string name="settings_jump_grid">Grid &amp; Dock</string>
+    <string name="settings_jump_icons">Icons</string>
+    <string name="settings_jump_gestures">Gestures</string>
+    <string name="settings_jump_privacy">Privacy</string>
+    <string name="settings_jump_backup">Backup</string>
+    <string name="settings_jump_advanced">Advanced</string>
+    <string name="settings_jump_about">About</string>
+    <string name="home_wallpaper_sheet_title">Customize Home Screen</string>
+    <string name="home_quick_wallpapers">Wallpapers &amp; Style</string>
+    <string name="home_quick_edit_layout">Edit Home Layout</string>
+    <string name="home_quick_widgets">Add Widgets</string>
+    <string name="home_quick_settings">Launcher Settings</string>
+    <string name="wallpaper_sheet_title">Wallpapers &amp; Style</string>
 </resources>

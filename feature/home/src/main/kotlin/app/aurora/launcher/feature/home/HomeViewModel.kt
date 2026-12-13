@@ -13,8 +13,10 @@ import app.aurora.launcher.core.model.DropResolution
 import app.aurora.launcher.core.model.DropTarget
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.HomeUiMode
 import app.aurora.launcher.core.model.IconOverrideSpec
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
@@ -592,6 +594,38 @@ class HomeViewModel @Inject constructor(
                     updated[compactKey] = action
                 }
                 cur.copy(perAppSwipeUpActions = updated)
+            }
+        }
+    }
+
+    fun setWallpaperStyle(style: WallpaperStyle) {
+        viewModelScope.launch {
+            settingsRepository.updateSettings { cur ->
+                if (cur.wallpaperStyle == style) cur else cur.copy(wallpaperStyle = style)
+            }
+        }
+    }
+
+    fun setHomeLayoutStyle(style: HomeLayoutStyle) {
+        viewModelScope.launch {
+            settingsRepository.updateSettings { cur ->
+                if (cur.homeLayoutStyle == style) cur else cur.copy(homeLayoutStyle = style)
+            }
+        }
+    }
+
+    fun setIconVisualStyle(style: IconVisualStyle) {
+        viewModelScope.launch {
+            settingsRepository.updateSettings { cur ->
+                val mono = style == IconVisualStyle.MONOCHROME
+                if (cur.iconVisualStyle == style && cur.monochromeIcons == mono) {
+                    cur
+                } else {
+                    cur.copy(
+                        iconVisualStyle = style,
+                        monochromeIcons = mono,
+                    )
+                }
             }
         }
     }

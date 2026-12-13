@@ -504,4 +504,23 @@
     <string name="settings_folder_style_grid_3x3">Grid 3x3</string>
     <string name="settings_folder_style_large_2x2">Bento 2x2</string>
     <string name="settings_folder_style_cover">Sampul Minimal</string>
+
+    <!-- v2.4 Pencarian Pengaturan, Pratinjau Langsung & Kustomisasi Beranda Cepat -->
+    <string name="settings_search_placeholder">Cari pengaturan</string>
+    <string name="settings_search_no_results">Pengaturan yang cocok tidak ditemukan.</string>
+    <string name="settings_preview_title">Pratinjau Beranda Langsung</string>
+    <string name="settings_jump_appearance">Tampilan</string>
+    <string name="settings_jump_grid">Grid &amp; Dock</string>
+    <string name="settings_jump_icons">Ikon</string>
+    <string name="settings_jump_gestures">Gestur</string>
+    <string name="settings_jump_privacy">Privasi</string>
+    <string name="settings_jump_backup">Cadangan</string>
+    <string name="settings_jump_advanced">Lanjutan</string>
+    <string name="settings_jump_about">Tentang</string>
+    <string name="home_wallpaper_sheet_title">Kustomisasi Layar Utama</string>
+    <string name="home_quick_wallpapers">Wallpaper &amp; Gaya</string>
+    <string name="home_quick_edit_layout">Edit Tata Letak</string>
+    <string name="home_quick_widgets">Tambah Widget</string>
+    <string name="home_quick_settings">Pengaturan Launcher</string>
+    <string name="wallpaper_sheet_title">Wallpaper &amp; Gaya</string>
 </resources>

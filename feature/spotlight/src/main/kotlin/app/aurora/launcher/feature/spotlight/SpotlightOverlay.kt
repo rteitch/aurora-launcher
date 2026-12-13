@@ -161,6 +161,7 @@ import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.IconShapeOption
 import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.QuickSettingAction
 import app.aurora.launcher.core.model.ShortcutSearchResult
 import app.aurora.launcher.core.model.SpotlightResults
@@ -217,6 +218,19 @@ internal fun computeSpotlightLayoutMetrics(
         suggestedColumns = if (isCompactLandscape) 6 else 4,
         maxSuggestedIconDp = if (isCompactLandscape) 44 else 64,
     )
+}
+
+internal fun selectBalancedRecommendationGrid(
+    apps: List<AppEntry>,
+    columns: Int,
+): List<AppEntry> {
+    if (apps.isEmpty() || columns <= 0) return emptyList()
+    val twoRows = columns * 2
+    return when {
+        apps.size >= twoRows -> apps.take(twoRows)
+        apps.size >= columns -> apps.take(columns)
+        else -> apps
+    }
 }
 
 internal fun formatCalculationCardSubtitle(calculation: CalculationResult): String {
@@ -336,6 +350,33 @@ class SpotlightViewModel @Inject constructor(
             customLabels = settings.customAppLabels,
         )
 
+        val resolvedContextual = buildList {
+            val seen = HashSet<ComponentKey>(8)
+            for (app in contextualRecommended) {
+                if (size >= 8) break
+                if (!app.isHidden && app.profileBadge != ProfileBadge.PRIVATE && seen.add(app.key)) {
+                    add(app)
+                }
+            }
+            if (size < 8) {
+                val fallback = apps
+                    .asSequence()
+                    .filter { !it.isHidden && it.profileBadge != ProfileBadge.PRIVATE && it.key !in seen }
+                    .sortedWith(
+                        compareByDescending<AppEntry> { it.launchCount }
+                            .thenByDescending { it.lastLaunchEpochMs ?: 0L }
+                            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.sortKey.ifBlank { it.label } }
+                            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label },
+                    )
+                    .take(8 - size)
+                for (app in fallback) {
+                    if (seen.add(app.key)) {
+                        add(app)
+                    }
+                }
+            }
+        }
+
         SpotlightUiState(
             rawQuery = rawQuery,
             results = searchResults,
@@ -344,7 +385,7 @@ class SpotlightViewModel @Inject constructor(
             isContactsSupported = contactsSupported,
             hasContactsPermission = hasPerm,
             iconOverrides = iconOverrides,
-            contextualRecommended = contextualRecommended.filter { !it.isHidden }.take(8),
+            contextualRecommended = resolvedContextual,
         )
     }.flowOn(dispatchers.io)
      .stateIn(
@@ -921,7 +962,8 @@ fun SpotlightOverlay(
                                 }
                                 item(key = "grid_suggested") {
                                     val cols = spotlightLayout.suggestedColumns
-                                    val chunked = headerApps.chunked(cols)
+                                    val balancedApps = selectBalancedRecommendationGrid(headerApps, cols)
+                                    val chunked = balancedApps.chunked(cols)
                                     Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
                                         chunked.forEach { rowApps ->
                                             Row(

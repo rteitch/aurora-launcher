@@ -81,11 +81,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -121,6 +123,7 @@ import app.aurora.launcher.core.designsystem.GlassSurface
 import app.aurora.launcher.core.designsystem.IconOverridePickerDialog
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.RenameAppDialog
+import app.aurora.launcher.core.designsystem.WallpaperLabelBackdropMode
 import app.aurora.launcher.core.designsystem.auroraFocusRing
 import app.aurora.launcher.core.designsystem.resolveIconShape
 import app.aurora.launcher.core.model.AppEntry
@@ -255,6 +258,7 @@ fun FolderTilePreview(
     iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
     folderCoverStyle: FolderCoverStyle = FolderCoverStyle.GRID_3X3,
     iconVisualStyle: IconVisualStyle? = null,
+    wallpaperLabelBackdropMode: WallpaperLabelBackdropMode = WallpaperLabelBackdropMode.SCRIM_PILL,
 ) {
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
@@ -296,13 +300,14 @@ fun FolderTilePreview(
             ),
         )
     }
-    val glassSheenBrush = remember(palette.isDark) {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.24f),
-                Color.Transparent,
-                Color.Transparent,
-            ),
+    val glassSheenBrush = remember(palette.isDark, palette.accent) {
+        Brush.linearGradient(
+            0f to Color.White.copy(alpha = if (palette.isDark) 0.30f else 0.36f),
+            0.38f to Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.10f),
+            0.58f to Color.Transparent,
+            1f to palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f),
+            start = Offset.Zero,
+            end = Offset.Infinite,
         )
     }
     val standardBorderColor = if (palette.isDark) {
@@ -694,19 +699,55 @@ fun FolderTilePreview(
         if (showLabel) {
             Spacer(modifier = Modifier.height(if (iconSize < 46.dp) 2.dp else 4.dp))
             if (useWallpaperScrimForLabel) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(palette.iconLabelScrim)
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                ) {
-                    Text(
-                        text = displayTitle,
-                        style = AuroraTypography.labelMedium,
-                        color = palette.iconLabelText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                when (wallpaperLabelBackdropMode) {
+                    WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW -> {
+                        Text(
+                            text = displayTitle,
+                            style = AuroraTypography.labelMedium.copy(
+                                shadow = Shadow(
+                                    color = Color(0xCC060A12),
+                                    offset = Offset(0f, 1.5f),
+                                    blurRadius = 5f,
+                                ),
+                            ),
+                            color = Color(0xFFF8FAFC),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                    }
+                    WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW -> {
+                        Text(
+                            text = displayTitle,
+                            style = AuroraTypography.labelMedium.copy(
+                                shadow = Shadow(
+                                    color = Color(0xD9FFFFFF),
+                                    offset = Offset(0f, 1f),
+                                    blurRadius = 4f,
+                                ),
+                            ),
+                            color = Color(0xFF11161F),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
+                    }
+                    WallpaperLabelBackdropMode.SCRIM_PILL -> {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.iconLabelScrim)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = displayTitle,
+                                style = AuroraTypography.labelMedium,
+                                color = palette.iconLabelText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             } else {
                 Text(

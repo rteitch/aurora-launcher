@@ -342,7 +342,7 @@ class AppLibraryViewModelTest {
         val now = System.currentTimeMillis()
         appCatalog.recordAppLaunch(appB.key, now)
         advanceUntilIdle()
-        assertEquals(listOf(appB.key), viewModel.uiState.value.contextualRecommended.map { it.key })
+        assertEquals(listOf(appB.key, appA.key), viewModel.uiState.value.contextualRecommended.map { it.key })
 
         val spec = IconOverrideSpec(component = appA.key, iconPackPackage = "com.pack", drawableName = "ic_alpha")
         viewModel.setIconOverride(spec)

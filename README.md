@@ -3,9 +3,9 @@
   <h1>Aurora Launcher</h1>
   <p>A fast, zero-telemetry native Android home launcher built with Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.2.0/aurora-launcher-v2.2.0.apk"><strong>Download APK v2.2.0 (GitHub Release)</strong></a>
+    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.3.0/aurora-launcher-v2.3.0.apk"><strong>Download APK v2.3.0 (GitHub Release)</strong></a>
     &nbsp;&middot;&nbsp;
-    <a href="releases/aurora-launcher-v2.2.0.apk"><strong>Repository APK Mirror</strong></a>
+    <a href="releases/aurora-launcher-v2.3.0.apk"><strong>Repository APK Mirror</strong></a>
     &nbsp;&middot;&nbsp;
     <a href="DESIGN.md"><strong>Design System</strong></a>
     &nbsp;&middot;&nbsp;
@@ -21,18 +21,62 @@ Aurora Launcher organizes installed Android apps into a calm spatial grid with c
 
 ## Release Package
 
-Download and install the signed `v2.2.0` (`versionCode = 16`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
+Download and install the signed `v2.3.0` (`versionCode = 17`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
 
 | Edition | Download Asset | Size and SHA-256 (measured) | Play Protect Sideload Compatibility |
 | :--- | :--- | :--- | :--- |
-| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.2.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.2.0/aurora-launcher-v2.2.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.2.0.apk) | `2.93 MB` (`3,071,676` bytes)<br />`34428fbe984f20f7e3a540d3a83b7671883c2d5cbeca59382d9224540568841f` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
-| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.2.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.2.0/aurora-launcher-v2.2.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.2.0-full.apk) | `2.93 MB` (`3,071,836` bytes)<br />`936e7393e038742ddb864283d5f354e681565b6fc60111cedd76ff7d479c426c` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.2.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
+| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.3.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.3.0/aurora-launcher-v2.3.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.3.0.apk) | `2.97 MB` (`3,111,788` bytes)<br />`f42f665c9b5eff8de6447d3c88ab1f03ebb9bd922aa4ab2c01aaace226e1744e` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
+| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.3.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.3.0/aurora-launcher-v2.3.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.3.0-full.apk) | `2.97 MB` (`3,111,948` bytes)<br />`56266bd41432231dd61624529a859acc08872184e777f8d3fbc88ad3b09f80fc` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.3.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
 
 On first installation from GitHub, Android Play Protect may show a standard unrecognized-developer prompt because the open-source signing key is distributed outside Google Play. Tap **More details** and choose **Install anyway** to finish installing. Devices upgrading from debug-signed `v1.1.0` must uninstall `v1.1.0` once before installing release-signed versions.
 
 ## Application Screenshots
 
 All screenshots below were captured from the running application on an Android 17 (`ps16k`, `16,384` byte page size) device image (measured).
+
+### v2.3.0 Highlights: Floating Labels, Airy Focus List, Quick Wallpaper Sheet, Live Preview & Symmetric Tablet Grid
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/47_v23_floating_labels_dark.png" width="195" alt="Borealis Twilight Home with clean floating shadow labels and single bottom search pill" /><br />
+      <sub><strong>Floating Shadow Labels</strong><br />Sticker-free typography and clean Clock & Date Smart Glance.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/50_v23_thumb_depth_liquid_glass.png" width="195" alt="Solar Flare Thumb-Reach with prominent Depth Clock overlap and sculpted Liquid Glass icons" /><br />
+      <sub><strong>Depth Clock & Liquid Glass</strong><br />Prominent ridge overlap, floating date, and diagonal glass sheen.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/51_v23_airy_focus_list_fade.png" width="195" alt="Airy Niagara-style Focus List floating directly over Aura Flow mesh with edge fade" /><br />
+      <sub><strong>Airy Focus List</strong><br />Box-free floating rows with smooth top/bottom edge fade.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/49_v23_quick_wallpaper_sheet.png" width="195" alt="Quick Wallpaper & Style live bottom sheet opened directly on Home" /><br />
+      <sub><strong>Quick Wallpaper Sheet</strong><br />Long-press Home to switch wallpapers, layouts, and icons live.</sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/53_v23_settings_search_preview.png" width="190" alt="Launcher Settings featuring search bar, category jump pills, and 176dp Live Home Preview" /><br />
+      <sub><strong>Settings Search & Live Preview</strong><br />Instant EN/ID search, 1-tap category pills, and live miniature Home.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/52_v23_spotlight_balanced_recs.png" width="190" alt="Spotlight Recommended for Now displaying a balanced 2x4 eight-app grid" /><br />
+      <sub><strong>Balanced Spotlight Recs</strong><br />Contextual top-up ensures full 4 or 8 app suggestion grids.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/48_v23_pastel_silk_floating_light.png" width="190" alt="Daylight Pastel Silk Home with dark floating ink labels and uncluttered Smart Glance" /><br />
+      <sub><strong>Daylight Floating Ink</strong><br />Crisp dark floating labels over Pastel Silk with single search bar.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/54_v23_tablet_symmetric_6x5.png" width="250" alt="1280x800 160dpi tablet Home with symmetric 6-column grid reflow" /><br />
+      <sub><strong>Symmetric 6x5 Tablet Grid</strong><br />Auto-reflow balances icons across all 6 columns on 1280x800 tablets.</sub>
+    </td>
+  </tr>
+</table>
 
 ### v2.2.0 Highlights: Luminous Mesh Wallpapers, Depth Layering, 2026 Trending Layouts, Liquid Glass Icons & Crisp Tablet UI
 
@@ -278,6 +322,7 @@ All screenshots below were captured from the running application on an Android 1
 
 ## Core Capabilities
 
+- **Floating Shadow Typography, Airy Focus List & Quick Wallpaper Sheet (v2.3).** Replaces heavy dark label sticker pills on procedural wallpapers with crisp contrast-aware floating shadow text, lightens `Focus List` into floating Niagara-style rows with `BlendMode.DstIn` edge fade, adds a live long-press `Wallpapers & Style` bottom sheet directly on Home, deduplicates top/bottom search bars in `Classic Grid`, strengthens `Liquid Glass` diagonal sheen and `EditorialDepthClockHeader` ridge overlap, tops up Spotlight recommendations into balanced 4 or 8 app grids, adds Settings search + jump pills + `Live Home Preview`, and symmetrically reflows `4x6` layouts into `6x5` tablet grids (measured).
 - **12 Luminous Multi-Stop Mesh Wallpapers & Wallpaper-Adaptive Accent (v2.2).** Upgrades all 9 existing presets and adds `Solar Flare`, `Midnight Aurora`, and `Pastel Silk` using off-axis radial blooms, sweeping silk folds, and specular highlight crests, paired with WCAG-AA-verified (`>= 5.47:1`) adaptive accent colors and glass tinting (measured).
 - **Depth Effect, Tilt Layering & Spatial Modal Recession (v2.2).** Layers `ProceduralWallpaperForegroundDepthLayer` along the Smart Glance card rim, adds lifecycle-safe `DepthTiltSensor` (`TYPE_ROTATION_VECTOR` / `TYPE_GRAVITY`) 2D plane motion with automatic `ON_PAUSE` unregister, and recesses Home smoothly (`0.955f`) behind blurred modal overlays (measured).
 - **2026 Trending Layouts, Liquid Glass Icons, Bottom Search Pill & Cover Folders (v2.2).** Adds selectable `Classic Grid`, `Thumb-Reach` (Editorial Depth Clock + bottom thumb-zone apps and search), and `Focus List` (calm minimalist favorites list) home layouts, `Liquid Glass` frosted icon styling, R-10-compliant `HomeBottomSearchPill`, `2x2 Bento` and `Minimal Cover` folder previews, and an upgraded Onboarding with live mesh previews (measured).
@@ -302,7 +347,7 @@ All screenshots below were captured from the running application on an Android 1
 - **Edge Gesture Isolation During Drag.** Workspace edge drag zones apply dynamic 200dp `Modifier.systemGestureExclusion()` bounds. Prevents accidental Android back navigation gestures during icon reordering (verified).
 - **Folder Child Extraction & Auto-Dissolution.** Moving an item out of a folder safely relocates it to the nearest available desktop slot. When a folder reaches a single remaining item, it automatically dissolves back into a clean desktop item without orphan entries (verified).
 - **Resilient Notification Badge Auto-Rebind.** Automatically invokes `requestRebind` when the listener disconnects or the launcher resumes from background, keeping unread notification count badges synchronized (verified).
-- **Comprehensive Automated Test Coverage.** Full unit test coverage across 14 module suites with 276 unique unit tests (297 test executions across `fullDebug` and `sideloadDebug` variants) validating engines, WCAG contrast, Room v1 to v2 migration, depth tilt/icon crispness, layout metrics, repositories, viewmodels, and platform gateways (measured).
+- **Comprehensive Automated Test Coverage.** Full unit test coverage across 14 module suites with 285 unique unit tests (308 test executions across `fullDebug` and `sideloadDebug` variants) validating engines, WCAG contrast, Room v1 to v2 migration, depth tilt/icon crispness, layout metrics, Settings search, repositories, viewmodels, and platform gateways (measured).
 - **Cross-Page Drag & Drop with Edge Dwell Paging.** Holding a dragged icon within 48dp of the screen edge for 400ms automatically flips to the adjacent page with haptic feedback. Dwelling at the right edge of the last page for 550ms dynamically creates and flips to a brand-new page.
 - **Smart Glance Header Deletion & Restoration.** The primary Page 1 Smart Glance Header includes a circular red minus button during Edit Mode to delete it cleanly. The header can be restored at any time as a first-party widget from the widget gallery.
 - **Workspace Undo & Redo History.** Edit Mode features dedicated Undo and Redo toolbar buttons. Every drag-drop move, tidy reflow, widget resize, and page mutation can be stepped backward or forward with atomic workspace snapshots.
@@ -369,7 +414,7 @@ All figures below were measured on an Android 17 (`ps16k`, `16,384` byte page si
 
 | Metric | Target Budget | Measured Value | Status |
 | :--- | :--- | :--- | :--- |
-| Minified Release APK Size | `<= 15.0 MB` | `2.93 MB` (`3,071,676` bytes `sideload`, `3,071,836` bytes `full`) | Pass |
+| Minified Release APK Size | `<= 15.0 MB` | `2.97 MB` (`3,111,788` bytes `sideload`, `3,111,948` bytes `full`) | Pass |
 | Cold Start (`am start -W`, median of 5) | `< 700 ms` | `672 ms` | Pass |
 | Warm Resume (`KEYCODE_HOME`, median of 5) | `< 150 ms` | `98.5 ms` | Pass |
 | Idle Resident Memory (`dumpsys meminfo` Total PSS) | `< 110 MB` | `52.13 MB` | Pass |

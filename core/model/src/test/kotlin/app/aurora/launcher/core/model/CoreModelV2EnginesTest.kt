@@ -85,24 +85,34 @@ class CoreModelV2EnginesTest {
             launchCount = 0,
         )
 
+        val privateTop = AppEntry(
+            key = ComponentKey("com.private.vault", "Main", 20L),
+            label = "Private Vault",
+            sortKey = "private vault",
+            profileBadge = ProfileBadge.PRIVATE,
+            launchCount = 50,
+            lastLaunchEpochMs = nowMs,
+        )
+
         val signals = listOf(
             UsageSlotSignal(morningNews.key, DayTimeBucket.MORNING, launchCount = 5, lastLaunchEpochMs = oneHourAgo),
             UsageSlotSignal(nightGame.key, DayTimeBucket.NIGHT, launchCount = 20, lastLaunchEpochMs = oneHourAgo),
             UsageSlotSignal(staleMorning.key, DayTimeBucket.MORNING, launchCount = 5, lastLaunchEpochMs = tenDaysAgo),
             UsageSlotSignal(hiddenTop.key, DayTimeBucket.MORNING, launchCount = 100, lastLaunchEpochMs = nowMs),
+            UsageSlotSignal(privateTop.key, DayTimeBucket.MORNING, launchCount = 50, lastLaunchEpochMs = nowMs),
         )
 
         val rankedMorning = ContextualRecommendationEngine.rankRecommendations(
-            apps = listOf(unusedApp, nightGame, staleMorning, morningNews, hiddenTop),
+            apps = listOf(unusedApp, nightGame, staleMorning, morningNews, hiddenTop, privateTop),
             slotSignals = signals,
             currentBucket = DayTimeBucket.MORNING,
             nowEpochMs = nowMs,
             limit = 8,
         )
 
-        assertEquals(listOf(morningNews, staleMorning, nightGame), rankedMorning)
+        assertEquals(listOf(morningNews, staleMorning, nightGame, unusedApp), rankedMorning)
         assertFalse(rankedMorning.any { it.isHidden })
-        assertFalse(rankedMorning.contains(unusedApp))
+        assertFalse(rankedMorning.any { it.profileBadge == ProfileBadge.PRIVATE })
 
         val rankedNight = ContextualRecommendationEngine.rankRecommendations(
             apps = listOf(morningNews, nightGame, staleMorning),
@@ -112,7 +122,75 @@ class CoreModelV2EnginesTest {
             limit = 2,
         )
         assertEquals(2, rankedNight.size)
-        assertEquals(nightGame, rankedNight.first())
+        assertEquals(listOf(nightGame, morningNews), rankedNight)
+    }
+
+    @Test
+    fun `ContextualRecommendationEngine tops up to full balanced grid with zero or one usage slot`() {
+        val nowMs = 1_780_000_000_000L
+        val catalog = (1..10).map { idx ->
+            val name = "App ${('A' + idx - 1)}"
+            AppEntry(
+                key = ComponentKey("com.example.app$idx", "Main", 0L),
+                label = name,
+                sortKey = name.lowercase(),
+                launchCount = if (idx == 9) 12 else if (idx == 8) 6 else 0,
+                lastLaunchEpochMs = if (idx == 9) nowMs - 7_200_000L else if (idx == 8) nowMs - 3_600_000L else null,
+            )
+        } + listOf(
+            AppEntry(
+                key = ComponentKey("com.example.hidden", "Main", 0L),
+                label = "Hidden",
+                sortKey = "a_hidden",
+                isHidden = true,
+                launchCount = 99,
+            ),
+            AppEntry(
+                key = ComponentKey("com.example.private", "Main", 20L),
+                label = "Private",
+                sortKey = "a_private",
+                profileBadge = ProfileBadge.PRIVATE,
+                launchCount = 99,
+            ),
+        )
+
+        // 0 usage slots -> frequent apps first (App I, App H), then remaining eligible alphabetically up to 8
+        val zeroSlotRecs = ContextualRecommendationEngine.rankRecommendations(
+            apps = catalog,
+            slotSignals = emptyList(),
+            currentBucket = DayTimeBucket.AFTERNOON,
+            nowEpochMs = nowMs,
+            limit = 8,
+        )
+        assertEquals(8, zeroSlotRecs.size)
+        assertEquals("App I", zeroSlotRecs[0].label)
+        assertEquals("App H", zeroSlotRecs[1].label)
+        assertEquals("App A", zeroSlotRecs[2].label)
+        assertEquals("App F", zeroSlotRecs[7].label)
+        assertTrue(zeroSlotRecs.none { it.isHidden || it.profileBadge == ProfileBadge.PRIVATE })
+
+        // 1 usage slot -> current-bucket app first, then overall frequent, then remaining eligible up to 8
+        val oneSlotSignal = listOf(
+            UsageSlotSignal(
+                key = ComponentKey("com.example.app10", "Main", 0L),
+                timeBucket = DayTimeBucket.AFTERNOON,
+                launchCount = 1,
+                lastLaunchEpochMs = nowMs - 60_000L,
+            ),
+        )
+        val oneSlotRecs = ContextualRecommendationEngine.rankRecommendations(
+            apps = catalog,
+            slotSignals = oneSlotSignal,
+            currentBucket = DayTimeBucket.AFTERNOON,
+            nowEpochMs = nowMs,
+            limit = 8,
+        )
+        assertEquals(8, oneSlotRecs.size)
+        assertEquals("App J", oneSlotRecs[0].label)
+        assertEquals("App I", oneSlotRecs[1].label)
+        assertEquals("App H", oneSlotRecs[2].label)
+        assertEquals("App A", oneSlotRecs[3].label)
+        assertEquals(8, oneSlotRecs.map { it.key }.toSet().size)
     }
 
     @Test

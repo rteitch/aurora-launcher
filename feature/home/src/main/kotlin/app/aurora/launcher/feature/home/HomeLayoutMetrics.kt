@@ -1,11 +1,13 @@
 package app.aurora.launcher.feature.home
 
+import app.aurora.launcher.core.designsystem.WallpaperLabelBackdropMode
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LeafPlacement
+import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import kotlin.math.min
 
@@ -299,6 +301,36 @@ object HomeLayoutMetricsCalculator {
             topBreathingOffsetDp = topBreathingOffset,
             cellMetrics = cellMetrics,
         )
+    }
+
+    fun resolveWallpaperLabelBackdropMode(
+        style: WallpaperStyle,
+        dimAlpha: Float = 0f,
+    ): WallpaperLabelBackdropMode = when {
+        style == WallpaperStyle.SYSTEM_WALLPAPER || style == WallpaperStyle.CUSTOM_IMAGE ->
+            WallpaperLabelBackdropMode.SCRIM_PILL
+        style.isLightBackdrop && dimAlpha.coerceIn(0f, 0.55f) < 0.45f ->
+            WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW
+        else ->
+            WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW
+    }
+
+    fun compactOccupiedRowMapping(
+        rowRanges: List<IntRange>,
+    ): Pair<Map<Int, Int>, Int> {
+        if (rowRanges.isEmpty()) return emptyMap<Int, Int>() to 1
+        val occupiedRows = sortedSetOf<Int>()
+        for (range in rowRanges) {
+            for (r in range) {
+                if (r >= 0) occupiedRows.add(r)
+            }
+        }
+        if (occupiedRows.isEmpty()) return emptyMap<Int, Int>() to 1
+        val mapping = LinkedHashMap<Int, Int>(occupiedRows.size)
+        occupiedRows.forEachIndexed { compactIndex, originalRow ->
+            mapping[originalRow] = compactIndex
+        }
+        return mapping to occupiedRows.size
     }
 
     fun collectFocusListItems(

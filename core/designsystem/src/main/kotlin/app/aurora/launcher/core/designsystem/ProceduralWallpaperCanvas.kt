@@ -2545,7 +2545,9 @@ internal data class ForegroundDepthCrestSpec(
 internal fun foregroundDepthCrestSpecFor(
     style: WallpaperStyle,
     isDarkPalette: Boolean,
-): ForegroundDepthCrestSpec = when (style) {
+    prominent: Boolean = false,
+): ForegroundDepthCrestSpec {
+    val base = when (style) {
     WallpaperStyle.BOREALIS_TWILIGHT -> ForegroundDepthCrestSpec(
         topColor = Color(0x52091E3A),
         bottomColor = Color(0x18040A1A),
@@ -2719,13 +2721,39 @@ internal fun foregroundDepthCrestSpecFor(
             y3 = 0.82f,
         )
     }
+    }
+    if (!prominent) return base
+    val isUserOrSystem = style == WallpaperStyle.CUSTOM_IMAGE || style == WallpaperStyle.SYSTEM_WALLPAPER
+    return if (isUserOrSystem) {
+        base.copy(
+            topColor = base.topColor.copy(alpha = (base.topColor.alpha * 1.40f).coerceAtMost(0.38f)),
+            bottomColor = base.bottomColor.copy(alpha = (base.bottomColor.alpha * 1.50f).coerceAtMost(0.20f)),
+            rimColor = base.rimColor.copy(alpha = (base.rimColor.alpha * 1.35f).coerceAtMost(0.55f)),
+            glowColor = base.glowColor.copy(alpha = (base.glowColor.alpha * 1.45f).coerceAtMost(0.32f)),
+            y0 = (base.y0 - 0.07f).coerceIn(0.68f, 0.88f),
+            y1 = (base.y1 - 0.08f).coerceIn(0.68f, 0.76f),
+            y2 = (base.y2 - 0.07f).coerceIn(0.72f, 0.88f),
+            y3 = (base.y3 - 0.07f).coerceIn(0.68f, 0.86f),
+        )
+    } else {
+        base.copy(
+            topColor = base.topColor.copy(alpha = (base.topColor.alpha * 1.48f).coerceAtMost(0.66f)),
+            bottomColor = base.bottomColor.copy(alpha = (base.bottomColor.alpha * 1.85f).coerceAtMost(0.30f)),
+            rimColor = base.rimColor.copy(alpha = (base.rimColor.alpha * 1.24f).coerceAtMost(0.96f)),
+            glowColor = base.glowColor.copy(alpha = (base.glowColor.alpha * 1.45f).coerceAtMost(0.58f)),
+            y0 = (base.y0 - 0.08f).coerceIn(0.68f, 0.88f),
+            y1 = (base.y1 - 0.09f).coerceIn(0.68f, 0.74f),
+            y2 = (base.y2 - 0.08f).coerceIn(0.72f, 0.88f),
+            y3 = (base.y3 - 0.08f).coerceIn(0.68f, 0.86f),
+        )
+    }
 }
 
 /**
- * Translucent luminous atmospheric foreground ridge anchored strictly within the bottom 28%
- * of its bounds so it layers cleanly across the lower atmospheric rim of the Page 1 Depth Clock
- * and Smart Glance header without reducing text legibility. No-op for [WallpaperStyle.SYSTEM_WALLPAPER]
- * or when [potatoMode] is enabled.
+ * Translucent luminous atmospheric foreground ridge anchored within the bottom 28% (or bottom ~32%
+ * when [prominentDepthCrest] is enabled) of its bounds so it layers cleanly across the lower
+ * atmospheric rim of the Page 1 Depth Clock and Smart Glance header while preserving crisp text
+ * legibility. No-op for [WallpaperStyle.SYSTEM_WALLPAPER] or when [potatoMode] is enabled.
  */
 @Composable
 fun ProceduralWallpaperForegroundDepthLayer(
@@ -2735,6 +2763,7 @@ fun ProceduralWallpaperForegroundDepthLayer(
     tiltX: Float = 0f,
     tiltY: Float = 0f,
     modifier: Modifier = Modifier,
+    prominentDepthCrest: Boolean = false,
 ) {
     if (potatoMode || style == WallpaperStyle.SYSTEM_WALLPAPER) {
         return
@@ -2742,8 +2771,12 @@ fun ProceduralWallpaperForegroundDepthLayer(
 
     val reduceMotion = AuroraTheme.reduceMotion
     val isDarkPalette = AuroraTheme.palette.isDark
-    val spec = remember(style, isDarkPalette) {
-        foregroundDepthCrestSpecFor(style, isDarkPalette)
+    val spec = remember(style, isDarkPalette, prominentDepthCrest) {
+        foregroundDepthCrestSpecFor(
+            style = style,
+            isDarkPalette = isDarkPalette,
+            prominent = prominentDepthCrest,
+        )
     }
     val ridgePath = remember { Path() }
     val crestRimPath = remember { Path() }
@@ -2788,8 +2821,9 @@ fun ProceduralWallpaperForegroundDepthLayer(
             DepthPlaneOffsets.Zero
         }
 
-        // Clamp vertical motion so the foreground crest stays strictly inside the bottom 28% band.
-        val clampedDy = depth.foregroundY.coerceIn(-h * 0.035f, h * 0.035f)
+        // Clamp vertical motion so the foreground crest stays strictly inside its bottom atmospheric band.
+        val maxDyRatio = if (prominentDepthCrest) 0.042f else 0.035f
+        val clampedDy = depth.foregroundY.coerceIn(-h * maxDyRatio, h * maxDyRatio)
         val y0 = h * spec.y0
         val x1 = w * spec.x1
         val y1 = h * spec.y1
@@ -2811,11 +2845,21 @@ fun ProceduralWallpaperForegroundDepthLayer(
             dy = clampedDy,
             overscanY = depth.overscanY,
         )
+        val gradientStartY = h * if (prominentDepthCrest) 0.66f else 0.72f
+        val ridgeFillColors = if (prominentDepthCrest) {
+            listOf(
+                spec.topColor,
+                spec.topColor.copy(alpha = (spec.topColor.alpha * 0.64f).coerceAtLeast(spec.bottomColor.alpha)),
+                spec.bottomColor,
+            )
+        } else {
+            listOf(spec.topColor, spec.bottomColor)
+        }
         drawPath(
             path = ridgePath,
             brush = Brush.verticalGradient(
-                colors = listOf(spec.topColor, spec.bottomColor),
-                startY = h * 0.72f,
+                colors = ridgeFillColors,
+                startY = gradientStartY,
                 endY = h,
             ),
         )
@@ -2836,6 +2880,22 @@ fun ProceduralWallpaperForegroundDepthLayer(
         )
         val startX = -depth.overscanX + depth.foregroundX
         val endX = w + depth.overscanX + depth.foregroundX
+        if (prominentDepthCrest) {
+            drawPath(
+                path = crestRimPath,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        spec.glowColor.copy(alpha = spec.glowColor.alpha * 0.55f),
+                        spec.glowColor.copy(alpha = spec.glowColor.alpha * 0.55f),
+                        Color.Transparent,
+                    ),
+                    startX = startX,
+                    endX = endX,
+                ),
+                style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round),
+            )
+        }
         drawPath(
             path = crestRimPath,
             brush = Brush.horizontalGradient(
@@ -2852,7 +2912,10 @@ fun ProceduralWallpaperForegroundDepthLayer(
                 startX = startX,
                 endX = endX,
             ),
-            style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round),
+            style = Stroke(
+                width = (if (prominentDepthCrest) 1.5f else 1.4f).dp.toPx(),
+                cap = StrokeCap.Round,
+            ),
         )
     }
 }

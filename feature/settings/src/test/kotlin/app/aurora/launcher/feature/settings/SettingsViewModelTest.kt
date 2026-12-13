@@ -579,5 +579,36 @@ class SettingsViewModelTest {
             assertTrue("Expected valid label res for $style", wallpaperLabelRes(style) != 0)
         }
     }
+
+    @Test
+    fun `filterSettingsSections matches English and Indonesian keywords across all 8 sections`() {
+        assertEquals(SettingsSection.entries, filterSettingsSections(""))
+        assertEquals(SettingsSection.entries, filterSettingsSections("   "))
+        assertEquals(8, SettingsSection.entries.size)
+        assertTrue(SettingsSection.entries.all { it.jumpLabelRes != 0 })
+
+        // English queries
+        assertTrue(SettingsSection.APPEARANCE in filterSettingsSections("wallpaper"))
+        assertTrue(SettingsSection.GRID in filterSettingsSections("dock"))
+        assertEquals(listOf(SettingsSection.ICONS), filterSettingsSections("liquid glass"))
+        assertTrue(SettingsSection.GESTURES in filterSettingsSections("double tap"))
+        assertTrue(SettingsSection.PRIVACY in filterSettingsSections("biometric"))
+        assertTrue(SettingsSection.BACKUP in filterSettingsSections("snapshot"))
+        assertTrue(SettingsSection.ADVANCED in filterSettingsSections("potato"))
+        assertTrue(SettingsSection.ABOUT in filterSettingsSections("licenses"))
+
+        // Indonesian queries
+        assertTrue(SettingsSection.APPEARANCE in filterSettingsSections("paralaks"))
+        assertTrue(SettingsSection.GRID in filterSettingsSections("daftar fokus"))
+        assertTrue(SettingsSection.ICONS in filterSettingsSections("monokrom"))
+        assertTrue(SettingsSection.GESTURES in filterSettingsSections("ketuk dua kali"))
+        assertTrue(SettingsSection.PRIVACY in filterSettingsSections("tersembunyi"))
+        assertTrue(SettingsSection.BACKUP in filterSettingsSections("cadangan"))
+        assertTrue(SettingsSection.ADVANCED in filterSettingsSections("baterai"))
+        assertTrue(SettingsSection.ABOUT in filterSettingsSections("lisensi"))
+
+        // Non-matching query returns empty list
+        assertTrue(filterSettingsSections("nonexistent_xyz_setting").isEmpty())
+    }
 }
 

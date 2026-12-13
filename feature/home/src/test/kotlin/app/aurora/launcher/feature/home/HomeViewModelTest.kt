@@ -6,8 +6,10 @@ import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.DropTarget
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.HomeUiMode
 import app.aurora.launcher.core.model.IconOverrideSpec
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
@@ -612,6 +614,48 @@ class HomeViewModelTest {
         WallpaperStyle.entries.forEach { style ->
             assertTrue("Expected valid string res for $style", wallpaperStyleLabelRes(style) != 0)
         }
+    }
+
+    @Test
+    fun `setWallpaperStyle setHomeLayoutStyle and setIconVisualStyle persist live quick gallery selections`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository()
+        val viewModel = createViewModel(settingsRepo = settingsRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.setWallpaperStyle(WallpaperStyle.SOLAR_FLARE)
+        advanceUntilIdle()
+        assertEquals(WallpaperStyle.SOLAR_FLARE, settingsRepo.currentSettings.wallpaperStyle)
+        assertEquals(WallpaperStyle.SOLAR_FLARE, viewModel.uiState.value.settings.wallpaperStyle)
+
+        viewModel.setWallpaperStyle(WallpaperStyle.SYSTEM_WALLPAPER)
+        advanceUntilIdle()
+        assertEquals(WallpaperStyle.SYSTEM_WALLPAPER, settingsRepo.currentSettings.wallpaperStyle)
+
+        viewModel.setHomeLayoutStyle(HomeLayoutStyle.THUMB_REACH)
+        advanceUntilIdle()
+        assertEquals(HomeLayoutStyle.THUMB_REACH, settingsRepo.currentSettings.homeLayoutStyle)
+
+        viewModel.setHomeLayoutStyle(HomeLayoutStyle.FOCUS_LIST)
+        advanceUntilIdle()
+        assertEquals(HomeLayoutStyle.FOCUS_LIST, viewModel.uiState.value.settings.homeLayoutStyle)
+
+        viewModel.setIconVisualStyle(IconVisualStyle.LIQUID_GLASS)
+        advanceUntilIdle()
+        assertEquals(IconVisualStyle.LIQUID_GLASS, settingsRepo.currentSettings.effectiveIconVisualStyle())
+        assertFalse(settingsRepo.currentSettings.monochromeIcons)
+
+        viewModel.setIconVisualStyle(IconVisualStyle.MONOCHROME)
+        advanceUntilIdle()
+        assertEquals(IconVisualStyle.MONOCHROME, settingsRepo.currentSettings.effectiveIconVisualStyle())
+        assertTrue(settingsRepo.currentSettings.monochromeIcons)
+
+        viewModel.setIconVisualStyle(IconVisualStyle.ORIGINAL)
+        advanceUntilIdle()
+        assertEquals(IconVisualStyle.ORIGINAL, settingsRepo.currentSettings.effectiveIconVisualStyle())
+        assertFalse(settingsRepo.currentSettings.monochromeIcons)
     }
 }
 

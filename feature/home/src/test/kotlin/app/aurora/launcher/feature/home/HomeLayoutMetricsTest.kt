@@ -1,5 +1,6 @@
 package app.aurora.launcher.feature.home
 
+import app.aurora.launcher.core.designsystem.WallpaperLabelBackdropMode
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.ComponentKey
@@ -9,6 +10,7 @@ import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -473,5 +475,58 @@ class HomeLayoutMetricsTest {
             listOf(dockItem0.id, dockItem1.id, pageTop.id, pageBottom.id, pageFolder.id),
             ordered.map { it.id },
         )
+    }
+
+    @Test
+    fun `resolveWallpaperLabelBackdropMode selects shadow modes for procedural presets and scrim pill for system or custom photos`() {
+        assertEquals(
+            WallpaperLabelBackdropMode.SCRIM_PILL,
+            HomeLayoutMetricsCalculator.resolveWallpaperLabelBackdropMode(WallpaperStyle.SYSTEM_WALLPAPER),
+        )
+        assertEquals(
+            WallpaperLabelBackdropMode.SCRIM_PILL,
+            HomeLayoutMetricsCalculator.resolveWallpaperLabelBackdropMode(WallpaperStyle.CUSTOM_IMAGE),
+        )
+
+        WallpaperStyle.curatedPresets.forEach { preset ->
+            val expected = if (preset.isLightBackdrop) {
+                WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW
+            } else {
+                WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW
+            }
+            assertEquals(
+                "Preset $preset should map to $expected",
+                expected,
+                HomeLayoutMetricsCalculator.resolveWallpaperLabelBackdropMode(preset),
+            )
+        }
+
+        // Strongly dimmed light procedural preset switches cleanly to dark-wallpaper white shadow.
+        assertEquals(
+            WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW,
+            HomeLayoutMetricsCalculator.resolveWallpaperLabelBackdropMode(
+                style = WallpaperStyle.IVORY_MIST,
+                dimAlpha = 0.50f,
+            ),
+        )
+    }
+
+    @Test
+    fun `compactOccupiedRowMapping collapses empty interior rows while preserving multi-row spans`() {
+        val (emptyMap, emptySpan) = HomeLayoutMetricsCalculator.compactOccupiedRowMapping(emptyList())
+        assertTrue(emptyMap.isEmpty())
+        assertEquals(1, emptySpan)
+
+        val (sparseMap, sparseSpan) = HomeLayoutMetricsCalculator.compactOccupiedRowMapping(
+            listOf(1..1, 4..4),
+        )
+        assertEquals(mapOf(1 to 0, 4 to 1), sparseMap)
+        assertEquals(2, sparseSpan)
+
+        val (widgetMap, widgetSpan) = HomeLayoutMetricsCalculator.compactOccupiedRowMapping(
+            listOf(1..2, 4..4),
+        )
+        assertEquals(mapOf(1 to 0, 2 to 1, 4 to 2), widgetMap)
+        assertEquals(3, widgetSpan)
     }
 }

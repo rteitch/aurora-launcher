@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,17 +41,22 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -66,18 +72,25 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -85,14 +98,22 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -119,6 +140,7 @@ import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
+import app.aurora.launcher.core.designsystem.ProceduralWallpaperForegroundDepthLayer
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.auroraFocusRing
 import app.aurora.launcher.core.designsystem.evictWallpaperBitmapCache
@@ -179,6 +201,117 @@ data object PrivacyPolicyRoute
 
 @Serializable
 data object OpenSourceLicensesRoute
+
+internal enum class SettingsSection(
+    val itemKey: String,
+    val jumpLabelRes: Int,
+    val searchKeywords: List<String>,
+) {
+    APPEARANCE(
+        itemKey = "grp_appearance",
+        jumpLabelRes = R.string.settings_jump_appearance,
+        searchKeywords = listOf(
+            "appearance", "wallpaper", "theme", "color", "dark", "light", "system", "glass",
+            "blur", "tier", "accent", "adaptive", "parallax", "depth", "tilt", "dim", "dimming",
+            "photo", "custom", "status bar", "borealis", "solar", "midnight", "ivory", "pastel",
+            "glacier", "dune", "pine", "ember", "slate", "preview",
+            "tampilan", "tema", "warna", "gelap", "terang", "sistem", "kaca", "aksen", "adaptif",
+            "paralaks", "kedalaman", "miring", "redup", "foto", "bilah status", "pratinjau",
+        ),
+    ),
+    GRID(
+        itemKey = "grp_grid",
+        jumpLabelRes = R.string.settings_jump_grid,
+        searchKeywords = listOf(
+            "grid", "dock", "layout", "home", "classic", "thumb", "reach", "focus", "list",
+            "search pill", "bottom search", "lock desktop", "tablet", "reflow", "auto-fill",
+            "smart header", "glance", "clock", "icon size", "labels", "slots", "new apps",
+            "kisi", "tata letak", "beranda", "klasik", "jempol", "daftar fokus",
+            "bilah pencarian", "kunci layar utama", "rapatkan", "header cerdas", "jam",
+            "ukuran ikon", "label", "kapasitas", "aplikasi baru",
+        ),
+    ),
+    ICONS(
+        itemKey = "grp_icons",
+        jumpLabelRes = R.string.settings_jump_icons,
+        searchKeywords = listOf(
+            "icon", "icons", "pack", "shape", "mask", "squircle", "circle", "rounded",
+            "visual style", "original", "monochrome", "liquid glass", "folder", "bento",
+            "cover", "3x3", "2x2",
+            "ikon", "paket ikon", "bentuk", "bulat", "persegi", "gaya visual", "asli",
+            "monokrom", "sampul", "pratinjau folder",
+        ),
+    ),
+    GESTURES(
+        itemKey = "grp_gestures",
+        jumpLabelRes = R.string.settings_jump_gestures,
+        searchKeywords = listOf(
+            "gesture", "gestures", "search", "spotlight", "swipe", "swipe down", "swipe up",
+            "double tap", "lock screen", "notification", "control panel", "quick controls",
+            "app library", "recommended", "recommendations", "contextual", "history",
+            "contacts", "system settings",
+            "gestur", "pencarian", "geser", "geser turun", "geser atas", "ketuk dua kali",
+            "kunci layar", "notifikasi", "kontrol cepat", "rekomendasi", "kontekstual",
+            "riwayat", "kontak", "pengaturan sistem",
+        ),
+    ),
+    PRIVACY(
+        itemKey = "grp_privacy",
+        jumpLabelRes = R.string.settings_jump_privacy,
+        searchKeywords = listOf(
+            "privacy", "security", "badge", "badges", "notification", "biometric", "pin",
+            "fingerprint", "lock", "locked apps", "hidden", "hidden apps", "delete", "wipe",
+            "reset", "data",
+            "privasi", "keamanan", "lencana", "notifikasi", "biometrik", "sidik jari",
+            "kunci", "aplikasi terkunci", "tersembunyi", "aplikasi tersembunyi", "hapus data",
+        ),
+    ),
+    BACKUP(
+        itemKey = "grp_backup",
+        jumpLabelRes = R.string.settings_jump_backup,
+        searchKeywords = listOf(
+            "backup", "restore", "export", "import", "json", "password", "encrypt",
+            "snapshot", "snapshots", "default", "home app", "switch launcher",
+            "cadangan", "pulihkan", "pemulihan", "ekspor", "impor", "kata sandi", "enkripsi",
+            "launcher utama", "ganti launcher", "aplikasi default",
+        ),
+    ),
+    ADVANCED(
+        itemKey = "grp_advanced",
+        jumpLabelRes = R.string.settings_jump_advanced,
+        searchKeywords = listOf(
+            "advanced", "performance", "accessibility", "potato", "lightweight", "shader",
+            "blur", "reduce motion", "motion", "jiggle", "animation", "battery", "oem",
+            "lanjutan", "performa", "aksesibilitas", "hemat", "ringan", "gerakan",
+            "animasi", "goyangan", "baterai",
+        ),
+    ),
+    ABOUT(
+        itemKey = "grp_about",
+        jumpLabelRes = R.string.settings_jump_about,
+        searchKeywords = listOf(
+            "about", "legal", "version", "privacy policy", "license", "licenses",
+            "open source", "diagnostics", "copy", "aurora",
+            "tentang", "lisensi", "versi", "kebijakan privasi", "sumber terbuka",
+            "diagnostik", "salin",
+        ),
+    ),
+}
+
+internal fun filterSettingsSections(query: String): List<SettingsSection> {
+    val tokens = query
+        .trim()
+        .lowercase()
+        .split(Regex("\\s+"))
+        .filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return SettingsSection.entries
+    return SettingsSection.entries.filter { section ->
+        tokens.all { token ->
+            section.name.lowercase().contains(token) ||
+                section.searchKeywords.any { kw -> kw.contains(token) }
+        }
+    }
+}
 
 data class SettingsUiState(
     val settings: LauncherSettings = LauncherSettings(),
@@ -678,6 +811,31 @@ private fun SettingsMainContent(
     val resources = LocalResources.current
     val hostView = LocalView.current
     val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    var searchQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
+    val isSearching = searchQuery.text.isNotBlank()
+    val visibleSections = remember(searchQuery.text) {
+        filterSettingsSections(searchQuery.text)
+    }
+    val activeJumpSection by remember {
+        derivedStateOf {
+            SettingsSection.entries.getOrElse(listState.firstVisibleItemIndex) {
+                SettingsSection.APPEARANCE
+            }
+        }
+    }
+
+    LaunchedEffect(searchQuery.text) {
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            listState.scrollToItem(0)
+        }
+    }
 
     var showWipeConfirm by remember { mutableStateOf(false) }
     var pendingRestoreSnapshot by remember { mutableStateOf<SnapshotSummary?>(null) }
@@ -784,6 +942,7 @@ private fun SettingsMainContent(
                             }
                             pendingRestoreSnapshot != null -> pendingRestoreSnapshot = null
                             showWipeConfirm -> showWipeConfirm = false
+                            searchQuery.text.isNotEmpty() -> searchQuery = TextFieldValue("")
                             else -> onClose()
                         }
                     }
@@ -868,7 +1027,116 @@ private fun SettingsMainContent(
                 }
             }
 
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.settings_search_placeholder),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
+                        tint = palette.accent,
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.text.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchQuery = TextFieldValue("") },
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
+                                )
+                                .auroraFocusRing(CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Clear,
+                                contentDescription = stringResource(R.string.action_clear),
+                                tint = palette.onSurface,
+                            )
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        keyboardController?.hide()
+                        focusManager.clearFocus()
+                    },
+                ),
+                shape = RoundedCornerShape(AuroraRadii.input),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AuroraSpacing.md)
+                    .padding(bottom = AuroraSpacing.sm)
+                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+            )
+
+            if (!isSearching) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                    contentPadding = PaddingValues(horizontal = AuroraSpacing.md),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = AuroraSpacing.sm),
+                ) {
+                    items(
+                        items = SettingsSection.entries,
+                        key = { "jump_${it.name}" },
+                    ) { section ->
+                        val isCurrent = activeJumpSection == section
+                        val pillShape = RoundedCornerShape(AuroraRadii.input)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 44.dp)
+                                .clip(pillShape)
+                                .background(if (isCurrent) palette.accent else palette.surfaceVariant)
+                                .then(
+                                    if (isCurrent) {
+                                        Modifier
+                                    } else {
+                                        Modifier.border(
+                                            width = 1.dp,
+                                            color = palette.outline.copy(alpha = 0.28f),
+                                            shape = pillShape,
+                                        )
+                                    },
+                                )
+                                .auroraFocusRing(pillShape)
+                                .selectable(
+                                    selected = isCurrent,
+                                    role = Role.Tab,
+                                    onClick = {
+                                        scope.launch {
+                                            listState.animateScrollToItem(section.ordinal)
+                                        }
+                                    },
+                                )
+                                .padding(horizontal = 14.dp, vertical = AuroraSpacing.xs),
+                        ) {
+                            Text(
+                                text = stringResource(section.jumpLabelRes),
+                                style = AuroraTypography.bodyMedium,
+                                color = if (isCurrent) palette.onAccent else palette.onSurface,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(
                     start = AuroraSpacing.md,
                     end = AuroraSpacing.md,
@@ -877,9 +1145,48 @@ private fun SettingsMainContent(
                 verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                if (visibleSections.isEmpty()) {
+                    item(key = "settings_search_empty") {
+                        val emptyCardShape = RoundedCornerShape(AuroraRadii.card)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(emptyCardShape)
+                                .background(palette.surface)
+                                .border(1.dp, palette.outline.copy(alpha = 0.25f), emptyCardShape)
+                                .padding(AuroraSpacing.md),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_search_no_results),
+                                style = AuroraTypography.bodyLarge,
+                                color = palette.onSurfaceSecondary,
+                            )
+                            TextButton(
+                                onClick = { searchQuery = TextFieldValue("") },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.action_clear),
+                                    color = palette.accent,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // 1. Appearance & Wallpaper
+                if (SettingsSection.APPEARANCE in visibleSections) {
                 item(key = "grp_appearance") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_appearance)) {
+                        if (!isSearching) {
+                            SettingsLiveHomePreviewCard(
+                                settings = state.settings,
+                                hasValidCustomWallpaper = state.hasValidCustomWallpaper,
+                            )
+                        }
                         Text(
                             text = stringResource(R.string.settings_theme_label),
                             style = AuroraTypography.bodyMedium,
@@ -1200,8 +1507,10 @@ private fun SettingsMainContent(
                         )
                     }
                 }
+                }
 
                 // 2. Grid & Dock
+                if (SettingsSection.GRID in visibleSections) {
                 item(key = "grp_grid") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_grid)) {
                         Text(
@@ -1353,8 +1662,10 @@ private fun SettingsMainContent(
                         }
                     }
                 }
+                }
 
                 // 3. Icons & Icon Packs
+                if (SettingsSection.ICONS in visibleSections) {
                 item(key = "grp_icons") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_icons)) {
                         Text(
@@ -1455,8 +1766,10 @@ private fun SettingsMainContent(
                         }
                     }
                 }
+                }
 
                 // 4. Gestures & Search
+                if (SettingsSection.GESTURES in visibleSections) {
                 item(key = "grp_gestures") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_gestures)) {
                         Text(
@@ -1573,8 +1886,10 @@ private fun SettingsMainContent(
                         }
                     }
                 }
+                }
 
                 // 5. Privacy & App Security
+                if (SettingsSection.PRIVACY in visibleSections) {
                 item(key = "grp_privacy") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_privacy)) {
                         if (state.badgeCapability != BadgeServiceCapability.UNSUPPORTED_IN_BUILD) {
@@ -1687,8 +2002,10 @@ private fun SettingsMainContent(
                         }
                     }
                 }
+                }
 
                 // 6. Backup, Restore & Default Home (UC-18, UC-20)
+                if (SettingsSection.BACKUP in visibleSections) {
                 item(key = "grp_backup") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_backup)) {
                         Button(
@@ -1790,8 +2107,10 @@ private fun SettingsMainContent(
                         )
                     }
                 }
+                }
 
                 // 7. Performance & Accessibility
+                if (SettingsSection.ADVANCED in visibleSections) {
                 item(key = "grp_advanced") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_advanced)) {
                         SettingsSwitchRow(
@@ -1820,8 +2139,10 @@ private fun SettingsMainContent(
                         )
                     }
                 }
+                }
 
                 // 8. About & Legal
+                if (SettingsSection.ABOUT in visibleSections) {
                 item(key = "grp_about") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_about)) {
                         Row(
@@ -1884,6 +2205,7 @@ private fun SettingsMainContent(
                             Text(stringResource(R.string.settings_copy_diagnostics), color = palette.accent)
                         }
                     }
+                }
                 }
             }
         }
@@ -2060,6 +2382,674 @@ private fun SettingsMainContent(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun SettingsLiveHomePreviewCard(
+    settings: LauncherSettings,
+    hasValidCustomWallpaper: Boolean,
+) {
+    val palette = AuroraTheme.palette
+    val previewTitle = stringResource(R.string.settings_preview_title)
+    val previewShape = RoundedCornerShape(AuroraRadii.card)
+    val iconShape = remember(settings.iconShape) { resolveIconShape(settings.iconShape) }
+    val visualStyle = settings.effectiveIconVisualStyle()
+    val isLightBackdrop = settings.resolveUseDarkStatusBarIcons(
+        isLightTheme = !palette.isDark,
+        customWallpaperAvailable = hasValidCustomWallpaper,
+    )
+    val wallpaperTextColor = if (isLightBackdrop) Color(0xFF11161F) else Color(0xFFF8FAFC)
+    val wallpaperTextShadow = remember(isLightBackdrop) {
+        if (isLightBackdrop) {
+            Shadow(color = Color(0xD9FFFFFF), offset = Offset(0f, 1f), blurRadius = 3f)
+        } else {
+            Shadow(color = Color(0xCC060A12), offset = Offset(0f, 1.5f), blurRadius = 4f)
+        }
+    }
+    val sampleAppColors = remember {
+        listOf(
+            Color(0xFF2F80ED),
+            Color(0xFF27AE60),
+            Color(0xFFF2994A),
+            Color(0xFF9B51E0),
+            Color(0xFFEB5757),
+        )
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = previewTitle,
+            style = AuroraTypography.bodyMedium,
+            color = palette.onSurfaceSecondary,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(176.dp)
+                .clip(previewShape)
+                .border(1.dp, palette.outline.copy(alpha = 0.35f), previewShape)
+                .clearAndSetSemantics { contentDescription = previewTitle },
+        ) {
+            if (settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    palette.surfaceVariant,
+                                    palette.accent.copy(alpha = 0.28f),
+                                    palette.surface,
+                                ),
+                            ),
+                        ),
+                )
+                if (settings.wallpaperDimAlpha > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = settings.wallpaperDimAlpha.coerceIn(0f, 0.55f))),
+                    )
+                }
+            } else {
+                ProceduralWallpaperCanvas(
+                    style = settings.wallpaperStyle,
+                    customWallpaperPath = settings.customWallpaperPath,
+                    potatoMode = settings.potatoModeEnabled,
+                    dimAlpha = settings.wallpaperDimAlpha,
+                    maxDecodeDimension = 480,
+                    depthEffectEnabled = settings.depthEffectEnabled,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                when (settings.homeLayoutStyle) {
+                    HomeLayoutStyle.CLASSIC_GRID -> {
+                        if (settings.showSmartHeaderOnPage1) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "09:41",
+                                        style = AuroraTypography.titleMedium.copy(
+                                            fontSize = 16.sp,
+                                            lineHeight = 18.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            shadow = wallpaperTextShadow,
+                                        ),
+                                        color = wallpaperTextColor,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(42.dp)
+                                            .height(4.dp)
+                                            .clip(CircleShape)
+                                            .background(wallpaperTextColor.copy(alpha = 0.65f)),
+                                    )
+                                }
+                                if (!settings.showBottomSearchPill) {
+                                    MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            for (i in 0 until 3) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    MiniPreviewAppIcon(
+                                        accentColor = sampleAppColors[i],
+                                        iconShape = iconShape,
+                                        visualStyle = visualStyle,
+                                        isLightBackdrop = isLightBackdrop,
+                                        size = 20.dp,
+                                    )
+                                    if (settings.showIconLabels) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(16.dp)
+                                                .height(2.5.dp)
+                                                .clip(CircleShape)
+                                                .background(wallpaperTextColor.copy(alpha = 0.72f)),
+                                        )
+                                    }
+                                }
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                MiniPreviewFolderTile(
+                                    coverStyle = settings.folderCoverStyle,
+                                    iconShape = iconShape,
+                                    visualStyle = visualStyle,
+                                    isLightBackdrop = isLightBackdrop,
+                                    size = 20.dp,
+                                )
+                                if (settings.showIconLabels) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(16.dp)
+                                            .height(2.5.dp)
+                                            .clip(CircleShape)
+                                            .background(wallpaperTextColor.copy(alpha = 0.72f)),
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        if (settings.showBottomSearchPill) {
+                            MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
+                        }
+                        if (settings.showDock) {
+                            MiniPreviewDock(
+                                slots = settings.dockSlots.coerceIn(4, 5),
+                                colors = sampleAppColors,
+                                iconShape = iconShape,
+                                visualStyle = visualStyle,
+                                isLightBackdrop = isLightBackdrop,
+                            )
+                        }
+                    }
+
+                    HomeLayoutStyle.THUMB_REACH -> {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(38.dp)
+                                        .height(3.5.dp)
+                                        .clip(CircleShape)
+                                        .background(wallpaperTextColor.copy(alpha = 0.72f)),
+                                )
+                                Text(
+                                    text = "09:41",
+                                    style = AuroraTypography.headlineMedium.copy(
+                                        fontSize = 26.sp,
+                                        lineHeight = 28.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        shadow = wallpaperTextShadow,
+                                    ),
+                                    color = wallpaperTextColor,
+                                )
+                            }
+                            if (settings.depthEffectEnabled && !settings.potatoModeEnabled) {
+                                ProceduralWallpaperForegroundDepthLayer(
+                                    style = settings.wallpaperStyle,
+                                    potatoMode = false,
+                                    prominentDepthCrest = true,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            for (i in 0 until 3) {
+                                MiniPreviewAppIcon(
+                                    accentColor = sampleAppColors[i],
+                                    iconShape = iconShape,
+                                    visualStyle = visualStyle,
+                                    isLightBackdrop = isLightBackdrop,
+                                    size = 20.dp,
+                                )
+                            }
+                            MiniPreviewFolderTile(
+                                coverStyle = settings.folderCoverStyle,
+                                iconShape = iconShape,
+                                visualStyle = visualStyle,
+                                isLightBackdrop = isLightBackdrop,
+                                size = 20.dp,
+                            )
+                        }
+
+                        MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
+
+                        if (settings.showDock) {
+                            MiniPreviewDock(
+                                slots = settings.dockSlots.coerceIn(4, 5),
+                                colors = sampleAppColors,
+                                iconShape = iconShape,
+                                visualStyle = visualStyle,
+                                isLightBackdrop = isLightBackdrop,
+                            )
+                        }
+                    }
+
+                    HomeLayoutStyle.FOCUS_LIST -> {
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "09:41",
+                                    style = AuroraTypography.titleLarge.copy(
+                                        fontSize = 20.sp,
+                                        lineHeight = 22.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        shadow = wallpaperTextShadow,
+                                    ),
+                                    color = wallpaperTextColor,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(34.dp)
+                                        .height(3.5.dp)
+                                        .clip(CircleShape)
+                                        .background(wallpaperTextColor.copy(alpha = 0.70f)),
+                                )
+                            }
+                            if (settings.depthEffectEnabled && !settings.potatoModeEnabled) {
+                                ProceduralWallpaperForegroundDepthLayer(
+                                    style = settings.wallpaperStyle,
+                                    potatoMode = false,
+                                    prominentDepthCrest = true,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            listOf(78.dp to sampleAppColors[0], 64.dp to sampleAppColors[1]).forEach { (barWidth, tint) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    MiniPreviewAppIcon(
+                                        accentColor = tint,
+                                        iconShape = iconShape,
+                                        visualStyle = visualStyle,
+                                        isLightBackdrop = isLightBackdrop,
+                                        size = 16.dp,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(barWidth)
+                                            .height(4.5.dp)
+                                            .clip(CircleShape)
+                                            .background(wallpaperTextColor.copy(alpha = 0.88f)),
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MiniPreviewFolderTile(
+                                    coverStyle = settings.folderCoverStyle,
+                                    iconShape = iconShape,
+                                    visualStyle = visualStyle,
+                                    isLightBackdrop = isLightBackdrop,
+                                    size = 16.dp,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(70.dp)
+                                        .height(4.5.dp)
+                                        .clip(CircleShape)
+                                        .background(wallpaperTextColor.copy(alpha = 0.88f)),
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
+
+                        if (settings.showDock) {
+                            MiniPreviewDock(
+                                slots = settings.dockSlots.coerceIn(4, 5),
+                                colors = sampleAppColors,
+                                iconShape = iconShape,
+                                visualStyle = visualStyle,
+                                isLightBackdrop = isLightBackdrop,
+                                iconSize = 14.dp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniPreviewAppIcon(
+    accentColor: Color,
+    iconShape: Shape,
+    visualStyle: IconVisualStyle,
+    isLightBackdrop: Boolean,
+    size: Dp,
+) {
+    val palette = AuroraTheme.palette
+    val coreColor = when (visualStyle) {
+        IconVisualStyle.ORIGINAL -> accentColor
+        IconVisualStyle.MONOCHROME -> if (isLightBackdrop) Color(0xFF334155) else Color(0xFFDDE5F0)
+        IconVisualStyle.LIQUID_GLASS -> lerp(accentColor, palette.accent, 0.25f)
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size)
+            .clip(iconShape)
+            .then(
+                if (visualStyle == IconVisualStyle.LIQUID_GLASS) {
+                    Modifier
+                        .background(
+                            Brush.linearGradient(
+                                0f to lerp(palette.glassFill, palette.accent, 0.24f).copy(alpha = 0.56f),
+                                1f to lerp(palette.glassFill, palette.surface, 0.20f).copy(alpha = 0.42f),
+                                start = Offset.Zero,
+                                end = Offset.Infinite,
+                            ),
+                        )
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.linearGradient(
+                                0f to Color.White.copy(alpha = 0.88f),
+                                1f to palette.accent.copy(alpha = 0.56f),
+                                start = Offset.Zero,
+                                end = Offset.Infinite,
+                            ),
+                            shape = iconShape,
+                        )
+                } else {
+                    Modifier
+                        .background(coreColor)
+                        .border(0.5.dp, Color.White.copy(alpha = 0.28f), iconShape)
+                },
+            ),
+    ) {
+        if (visualStyle == IconVisualStyle.LIQUID_GLASS) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize(0.76f)
+                    .clip(iconShape)
+                    .background(coreColor.copy(alpha = 0.86f)),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            0f to Color.White.copy(alpha = 0.36f),
+                            0.45f to Color.White.copy(alpha = 0.08f),
+                            0.65f to Color.Transparent,
+                            1f to palette.accent.copy(alpha = 0.22f),
+                            start = Offset.Zero,
+                            end = Offset.Infinite,
+                        ),
+                    ),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize(0.42f)
+                    .clip(CircleShape)
+                    .background(
+                        if (visualStyle == IconVisualStyle.MONOCHROME) {
+                            if (isLightBackdrop) Color.White.copy(alpha = 0.82f) else Color(0xFF0F172A).copy(alpha = 0.72f)
+                        } else {
+                            Color.White.copy(alpha = 0.82f)
+                        },
+                    ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniPreviewFolderTile(
+    coverStyle: FolderCoverStyle,
+    iconShape: Shape,
+    visualStyle: IconVisualStyle,
+    isLightBackdrop: Boolean,
+    size: Dp,
+) {
+    val palette = AuroraTheme.palette
+    val isLiquidGlass = visualStyle == IconVisualStyle.LIQUID_GLASS
+    val isMonochrome = visualStyle == IconVisualStyle.MONOCHROME
+    val containerBg = when {
+        isLiquidGlass -> lerp(palette.glassFill, palette.accent, 0.20f).copy(alpha = 0.56f)
+        isLightBackdrop -> Color.White.copy(alpha = 0.68f)
+        else -> Color(0xFF161D29).copy(alpha = 0.72f)
+    }
+    val dotTintPrimary = when {
+        isMonochrome -> if (isLightBackdrop) Color(0xFF334155) else Color(0xFFDDE5F0)
+        else -> Color(0xFF38BDF8)
+    }
+    val dotTintSecondary = when {
+        isMonochrome -> if (isLightBackdrop) Color(0xFF64748B) else Color(0xFF94A3B8)
+        else -> Color(0xFFF59E0B)
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size)
+            .clip(iconShape)
+            .background(containerBg)
+            .border(
+                width = if (isLiquidGlass) 1.dp else 0.6.dp,
+                color = if (isLiquidGlass) Color.White.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.35f),
+                shape = iconShape,
+            )
+            .padding(2.5.dp),
+    ) {
+        when (coverStyle) {
+            FolderCoverStyle.GRID_3X3 -> {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    repeat(3) { r ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(1.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) {
+                            repeat(3) { c ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(if ((r + c) % 2 == 0) dotTintPrimary else dotTintSecondary),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            FolderCoverStyle.LARGE_2X2 -> {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(1.5.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    repeat(2) { r ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) {
+                            repeat(2) { c ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(if ((r + c) % 2 == 0) dotTintPrimary else dotTintSecondary),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            FolderCoverStyle.COVER_FIRST_APP -> {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth(0.75f)
+                            .height(2.5.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.65f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = 2.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(dotTintPrimary),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                    )
+                }
+            }
+        }
+        if (isLiquidGlass) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            0f to Color.White.copy(alpha = 0.30f),
+                            0.55f to Color.Transparent,
+                            1f to palette.accent.copy(alpha = 0.20f),
+                            start = Offset.Zero,
+                            end = Offset.Infinite,
+                        ),
+                    ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniPreviewSearchPill(
+    isLightBackdrop: Boolean,
+) {
+    val pillBg = if (isLightBackdrop) {
+        Color.White.copy(alpha = 0.68f)
+    } else {
+        Color(0xFF0C121D).copy(alpha = 0.56f)
+    }
+    val contentTint = if (isLightBackdrop) Color(0xFF11161F) else Color(0xFFF8FAFC)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(14.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(pillBg)
+            .border(0.6.dp, Color.White.copy(alpha = 0.32f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(contentTint.copy(alpha = 0.78f)),
+        )
+        Box(
+            modifier = Modifier
+                .width(54.dp)
+                .height(3.dp)
+                .clip(CircleShape)
+                .background(contentTint.copy(alpha = 0.42f)),
+        )
+    }
+}
+
+@Composable
+private fun MiniPreviewDock(
+    slots: Int,
+    colors: List<Color>,
+    iconShape: Shape,
+    visualStyle: IconVisualStyle,
+    isLightBackdrop: Boolean,
+    iconSize: Dp = 17.dp,
+) {
+    val dockShape = RoundedCornerShape(12.dp)
+    val dockBg = if (isLightBackdrop) {
+        Color.White.copy(alpha = 0.52f)
+    } else {
+        Color(0xFF0A0F1A).copy(alpha = 0.52f)
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(dockShape)
+            .background(dockBg)
+            .border(0.75.dp, Color.White.copy(alpha = 0.36f), dockShape)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        for (i in 0 until slots) {
+            MiniPreviewAppIcon(
+                accentColor = colors[i % colors.size],
+                iconShape = iconShape,
+                visualStyle = visualStyle,
+                isLightBackdrop = isLightBackdrop,
+                size = iconSize,
+            )
+        }
     }
 }
 

@@ -344,4 +344,30 @@ class ParallaxAndGlassTest {
             assertTrue("$preset y3 in bottom 28%", spec.y3 in 0.72f..0.95f)
         }
     }
+
+    @Test
+    fun `prominent foreground depth crest rises smoothly into bottom 32 percent with richer translucent veil for all 12 presets`() {
+        val presets = WallpaperStyle.curatedPresets
+        val prominentSpecs = presets.map {
+            foregroundDepthCrestSpecFor(it, isDarkPalette = !it.isLightBackdrop, prominent = true)
+        }
+        assertEquals(12, prominentSpecs.toSet().size)
+
+        for (preset in presets) {
+            val isDark = !preset.isLightBackdrop
+            val subtle = foregroundDepthCrestSpecFor(preset, isDarkPalette = isDark, prominent = false)
+            val prominent = foregroundDepthCrestSpecFor(preset, isDarkPalette = isDark, prominent = true)
+
+            assertTrue("$preset prominent peak should rise above subtle crest", prominent.y1 < subtle.y1)
+            assertTrue("$preset prominent y0 should rise above subtle y0", prominent.y0 < subtle.y0)
+            assertTrue("$preset prominent peak stays inside bottom ~32%", prominent.y1 in 0.67f..0.74f)
+            assertTrue("$preset prominent ridge stays inside bottom ~32%", prominent.y0 in 0.68f..0.88f)
+            assertTrue("$preset prominent ridge stays inside bottom ~32%", prominent.y2 in 0.72f..0.88f)
+            assertTrue("$preset prominent ridge stays inside bottom ~32%", prominent.y3 in 0.68f..0.86f)
+            assertTrue("$preset prominent fill richer than subtle", prominent.topColor.alpha > subtle.topColor.alpha)
+            assertTrue("$preset prominent fill keeps clock legible", prominent.topColor.alpha <= 0.70f)
+            assertTrue("$preset prominent rim luminous", prominent.rimColor.alpha >= subtle.rimColor.alpha)
+            assertTrue("$preset prominent glow richer", prominent.glowColor.alpha > subtle.glowColor.alpha)
+        }
+    }
 }

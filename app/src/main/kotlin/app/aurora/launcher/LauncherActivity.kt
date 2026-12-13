@@ -74,6 +74,7 @@ import app.aurora.launcher.feature.applibrary.AppLibraryPage
 import app.aurora.launcher.feature.controlpanel.ControlPanelOverlay
 import app.aurora.launcher.feature.folder.FolderOverlayModal
 import app.aurora.launcher.feature.folder.FolderTilePreview
+import app.aurora.launcher.feature.home.HomeLayoutMetricsCalculator
 import app.aurora.launcher.feature.home.HomeScreen
 import app.aurora.launcher.feature.onboarding.OnboardingScreen
 import app.aurora.launcher.feature.settings.SettingsOverlay
@@ -505,6 +506,10 @@ private fun LauncherShell(
                                 iconShape = state.settings.iconShape,
                                 isEditMode = isEditMode,
                                 useWallpaperScrimForLabel = scrim,
+                                wallpaperLabelBackdropMode = HomeLayoutMetricsCalculator.resolveWallpaperLabelBackdropMode(
+                                    style = state.settings.wallpaperStyle,
+                                    dimAlpha = state.settings.wallpaperDimAlpha,
+                                ),
                                 iconLoader = viewModel.iconLoader,
                                 iconPackPackage = state.settings.selectedIconPackPackage,
                                 monochromeIcons = state.settings.monochromeIcons,
@@ -691,7 +696,7 @@ private fun LauncherShell(
                 runCatching {
                     @Suppress("DEPRECATION")
                     activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
-                }.getOrNull() ?: "2.2.0"
+                }.getOrNull() ?: "2.3.0"
             }
 
             SettingsOverlay(
