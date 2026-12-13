@@ -2,16 +2,21 @@ package app.aurora.launcher.core.designsystem
 
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,6 +73,15 @@ enum class WallpaperLabelBackdropMode {
     LIGHT_WALLPAPER_SHADOW,
     SCRIM_PILL,
 }
+
+internal const val APP_ICON_PRESSED_SCALE = 0.93f
+
+internal fun resolveAppIconPressScale(
+    isPressed: Boolean,
+    enabled: Boolean,
+    isEditMode: Boolean,
+    reduceMotion: Boolean,
+): Float = if (isPressed && enabled && !isEditMode && !reduceMotion) APP_ICON_PRESSED_SCALE else 1f
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -135,14 +149,33 @@ fun AppIconTile(
         label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "A"
     }
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = resolveAppIconPressScale(
+            isPressed = isPressed,
+            enabled = enabled,
+            isEditMode = isEditMode,
+            reduceMotion = reduceMotion,
+        ),
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 550f),
+        label = "iconPressScale",
+    )
+
     val tileClickModifier = when {
         !enabled -> Modifier
         isEditMode -> Modifier.focusable()
         onLongClick != null -> Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = LocalIndication.current,
             onClick = onClick,
             onLongClick = onLongClick,
         )
-        else -> Modifier.clickable(onClick = onClick)
+        else -> Modifier.clickable(
+            interactionSource = interactionSource,
+            indication = LocalIndication.current,
+            onClick = onClick,
+        )
     }
 
     val workSuffix = stringResource(R.string.a11y_badge_work)
@@ -219,7 +252,11 @@ fun AppIconTile(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.graphicsLayer { rotationZ = rotationAnim?.value ?: 0f },
+            modifier = Modifier.graphicsLayer {
+                rotationZ = rotationAnim?.value ?: 0f
+                scaleX = pressScale
+                scaleY = pressScale
+            },
         ) {
             val iconSurfaceModifier = if (isLiquidGlass) {
                 val topFrost = lerp(palette.glassFill, palette.accent, 0.22f).copy(

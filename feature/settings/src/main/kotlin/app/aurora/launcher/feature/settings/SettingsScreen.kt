@@ -2385,6 +2385,35 @@ private fun SettingsMainContent(
     }
 }
 
+internal fun shouldShowPreviewDock(settings: LauncherSettings): Boolean =
+    settings.showDock && settings.homeLayoutStyle != HomeLayoutStyle.FOCUS_LIST
+
+internal fun shouldShowPreviewBottomSearchPill(settings: LauncherSettings): Boolean =
+    when (settings.homeLayoutStyle) {
+        HomeLayoutStyle.CLASSIC_GRID -> settings.showBottomSearchPill
+        HomeLayoutStyle.THUMB_REACH,
+        HomeLayoutStyle.FOCUS_LIST,
+        -> true
+    }
+
+internal fun homeLayoutLabelRes(style: HomeLayoutStyle): Int = when (style) {
+    HomeLayoutStyle.CLASSIC_GRID -> R.string.settings_home_layout_classic
+    HomeLayoutStyle.THUMB_REACH -> R.string.settings_home_layout_thumb_reach
+    HomeLayoutStyle.FOCUS_LIST -> R.string.settings_home_layout_focus_list
+}
+
+internal fun iconVisualStyleLabelRes(style: IconVisualStyle): Int = when (style) {
+    IconVisualStyle.ORIGINAL -> R.string.settings_icon_style_original
+    IconVisualStyle.MONOCHROME -> R.string.settings_icon_style_monochrome
+    IconVisualStyle.LIQUID_GLASS -> R.string.settings_icon_style_liquid_glass
+}
+
+internal fun folderCoverStyleLabelRes(style: FolderCoverStyle): Int = when (style) {
+    FolderCoverStyle.GRID_3X3 -> R.string.settings_folder_style_grid_3x3
+    FolderCoverStyle.LARGE_2X2 -> R.string.settings_folder_style_large_2x2
+    FolderCoverStyle.COVER_FIRST_APP -> R.string.settings_folder_style_cover
+}
+
 @Composable
 private fun SettingsLiveHomePreviewCard(
     settings: LauncherSettings,
@@ -2392,14 +2421,24 @@ private fun SettingsLiveHomePreviewCard(
 ) {
     val palette = AuroraTheme.palette
     val previewTitle = stringResource(R.string.settings_preview_title)
-    val previewShape = RoundedCornerShape(AuroraRadii.card)
+    val containerShape = RoundedCornerShape(AuroraRadii.card)
+    val phoneShape = RoundedCornerShape(20.dp)
     val iconShape = remember(settings.iconShape) { resolveIconShape(settings.iconShape) }
     val visualStyle = settings.effectiveIconVisualStyle()
+    val showPreviewDock = shouldShowPreviewDock(settings)
+    val showBottomSearchPill = shouldShowPreviewBottomSearchPill(settings)
+    val dockSlots = settings.dockSlots.coerceIn(4, 5)
+    val dockIconSize = if (dockSlots >= 5) 13.dp else 14.5.dp
     val isLightBackdrop = settings.resolveUseDarkStatusBarIcons(
         isLightTheme = !palette.isDark,
         customWallpaperAvailable = hasValidCustomWallpaper,
     )
     val wallpaperTextColor = if (isLightBackdrop) Color(0xFF11161F) else Color(0xFFF8FAFC)
+    val statusPillColor = if (isLightBackdrop) {
+        Color(0xFF11161F).copy(alpha = 0.28f)
+    } else {
+        Color.White.copy(alpha = 0.34f)
+    }
     val wallpaperTextShadow = remember(isLightBackdrop) {
         if (isLightBackdrop) {
             Shadow(color = Color(0xD9FFFFFF), offset = Offset(0f, 1f), blurRadius = 3f)
@@ -2418,7 +2457,7 @@ private fun SettingsLiveHomePreviewCard(
     }
 
     Column(
-        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
@@ -2426,334 +2465,453 @@ private fun SettingsLiveHomePreviewCard(
             style = AuroraTypography.bodyMedium,
             color = palette.onSurfaceSecondary,
         )
-        Box(
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(176.dp)
-                .clip(previewShape)
-                .border(1.dp, palette.outline.copy(alpha = 0.35f), previewShape)
-                .clearAndSetSemantics { contentDescription = previewTitle },
+                .clip(containerShape)
+                .background(palette.surfaceVariant.copy(alpha = 0.45f))
+                .border(1.dp, palette.outline.copy(alpha = 0.22f), containerShape)
+                .padding(10.dp),
         ) {
-            if (settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    palette.surfaceVariant,
-                                    palette.accent.copy(alpha = 0.28f),
-                                    palette.surface,
-                                ),
-                            ),
-                        ),
-                )
-                if (settings.wallpaperDimAlpha > 0f) {
+            Box(
+                modifier = Modifier
+                    .width(114.dp)
+                    .height(204.dp)
+                    .clip(phoneShape)
+                    .border(
+                        width = 1.5.dp,
+                        color = palette.outline.copy(alpha = if (palette.isDark) 0.58f else 0.48f),
+                        shape = phoneShape,
+                    )
+                    .clearAndSetSemantics { contentDescription = previewTitle },
+            ) {
+                if (settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = settings.wallpaperDimAlpha.coerceIn(0f, 0.55f))),
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        palette.surfaceVariant,
+                                        palette.accent.copy(alpha = 0.28f),
+                                        palette.surface,
+                                    ),
+                                ),
+                            ),
+                    )
+                    if (settings.wallpaperDimAlpha > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = settings.wallpaperDimAlpha.coerceIn(0f, 0.55f))),
+                        )
+                    }
+                } else {
+                    ProceduralWallpaperCanvas(
+                        style = settings.wallpaperStyle,
+                        customWallpaperPath = settings.customWallpaperPath,
+                        potatoMode = settings.potatoModeEnabled,
+                        dimAlpha = settings.wallpaperDimAlpha,
+                        maxDecodeDimension = 480,
+                        depthEffectEnabled = settings.depthEffectEnabled,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
-            } else {
-                ProceduralWallpaperCanvas(
-                    style = settings.wallpaperStyle,
-                    customWallpaperPath = settings.customWallpaperPath,
-                    potatoMode = settings.potatoModeEnabled,
-                    dimAlpha = settings.wallpaperDimAlpha,
-                    maxDecodeDimension = 480,
-                    depthEffectEnabled = settings.depthEffectEnabled,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
 
-            Column(
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            ) {
-                when (settings.homeLayoutStyle) {
-                    HomeLayoutStyle.CLASSIC_GRID -> {
-                        if (settings.showSmartHeaderOnPage1) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(24.dp)
+                            .height(3.5.dp)
+                            .clip(CircleShape)
+                            .background(statusPillColor),
+                    )
+
+                    when (settings.homeLayoutStyle) {
+                        HomeLayoutStyle.CLASSIC_GRID -> {
+                            if (settings.showSmartHeaderOnPage1) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = "09:41",
+                                            style = AuroraTypography.titleSmall.copy(
+                                                fontSize = 13.sp,
+                                                lineHeight = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                shadow = wallpaperTextShadow,
+                                            ),
+                                            color = wallpaperTextColor,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .width(26.dp)
+                                                .height(2.5.dp)
+                                                .clip(CircleShape)
+                                                .background(wallpaperTextColor.copy(alpha = 0.65f)),
+                                        )
+                                    }
+                                    if (!showBottomSearchPill) {
+                                        MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
+                                    }
+                                }
+                            }
+
+                            MiniPreviewIconGridRow(
+                                colors = sampleAppColors,
+                                startIndex = 0,
+                                includeFolderAtEnd = false,
+                                coverStyle = settings.folderCoverStyle,
+                                iconShape = iconShape,
+                                visualStyle = visualStyle,
+                                isLightBackdrop = isLightBackdrop,
+                                showLabels = settings.showIconLabels,
+                                wallpaperTextColor = wallpaperTextColor,
+                                iconSize = 16.dp,
+                            )
+                            MiniPreviewIconGridRow(
+                                colors = sampleAppColors,
+                                startIndex = 2,
+                                includeFolderAtEnd = true,
+                                coverStyle = settings.folderCoverStyle,
+                                iconShape = iconShape,
+                                visualStyle = visualStyle,
+                                isLightBackdrop = isLightBackdrop,
+                                showLabels = settings.showIconLabels,
+                                wallpaperTextColor = wallpaperTextColor,
+                                iconSize = 16.dp,
+                            )
+
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            if (showBottomSearchPill) {
+                                MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
+                            }
+                            if (showPreviewDock) {
+                                MiniPreviewDock(
+                                    slots = dockSlots,
+                                    colors = sampleAppColors,
+                                    iconShape = iconShape,
+                                    visualStyle = visualStyle,
+                                    isLightBackdrop = isLightBackdrop,
+                                    iconSize = dockIconSize,
+                                )
+                            }
+                        }
+
+                        HomeLayoutStyle.THUMB_REACH -> {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp),
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(28.dp)
+                                            .height(2.5.dp)
+                                            .clip(CircleShape)
+                                            .background(wallpaperTextColor.copy(alpha = 0.72f)),
+                                    )
                                     Text(
                                         text = "09:41",
-                                        style = AuroraTypography.titleMedium.copy(
-                                            fontSize = 16.sp,
-                                            lineHeight = 18.sp,
+                                        style = AuroraTypography.headlineMedium.copy(
+                                            fontSize = 22.sp,
+                                            lineHeight = 24.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             shadow = wallpaperTextShadow,
                                         ),
                                         color = wallpaperTextColor,
                                     )
-                                    Box(
-                                        modifier = Modifier
-                                            .width(42.dp)
-                                            .height(4.dp)
-                                            .clip(CircleShape)
-                                            .background(wallpaperTextColor.copy(alpha = 0.65f)),
-                                    )
                                 }
-                                if (!settings.showBottomSearchPill) {
-                                    MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            for (i in 0 until 3) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    MiniPreviewAppIcon(
-                                        accentColor = sampleAppColors[i],
-                                        iconShape = iconShape,
-                                        visualStyle = visualStyle,
-                                        isLightBackdrop = isLightBackdrop,
-                                        size = 20.dp,
-                                    )
-                                    if (settings.showIconLabels) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(16.dp)
-                                                .height(2.5.dp)
-                                                .clip(CircleShape)
-                                                .background(wallpaperTextColor.copy(alpha = 0.72f)),
-                                        )
-                                    }
-                                }
-                            }
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                MiniPreviewFolderTile(
-                                    coverStyle = settings.folderCoverStyle,
-                                    iconShape = iconShape,
-                                    visualStyle = visualStyle,
-                                    isLightBackdrop = isLightBackdrop,
-                                    size = 20.dp,
-                                )
-                                if (settings.showIconLabels) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(16.dp)
-                                            .height(2.5.dp)
-                                            .clip(CircleShape)
-                                            .background(wallpaperTextColor.copy(alpha = 0.72f)),
+                                if (settings.depthEffectEnabled && !settings.potatoModeEnabled) {
+                                    ProceduralWallpaperForegroundDepthLayer(
+                                        style = settings.wallpaperStyle,
+                                        potatoMode = false,
+                                        prominentDepthCrest = true,
+                                        modifier = Modifier.fillMaxSize(),
                                     )
                                 }
                             }
-                        }
 
-                        Spacer(modifier = Modifier.weight(1f))
+                            Spacer(modifier = Modifier.weight(1f))
 
-                        if (settings.showBottomSearchPill) {
-                            MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
-                        }
-                        if (settings.showDock) {
-                            MiniPreviewDock(
-                                slots = settings.dockSlots.coerceIn(4, 5),
+                            MiniPreviewIconGridRow(
                                 colors = sampleAppColors,
-                                iconShape = iconShape,
-                                visualStyle = visualStyle,
-                                isLightBackdrop = isLightBackdrop,
-                            )
-                        }
-                    }
-
-                    HomeLayoutStyle.THUMB_REACH -> {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(54.dp)
-                                .clip(RoundedCornerShape(10.dp)),
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(38.dp)
-                                        .height(3.5.dp)
-                                        .clip(CircleShape)
-                                        .background(wallpaperTextColor.copy(alpha = 0.72f)),
-                                )
-                                Text(
-                                    text = "09:41",
-                                    style = AuroraTypography.headlineMedium.copy(
-                                        fontSize = 26.sp,
-                                        lineHeight = 28.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        shadow = wallpaperTextShadow,
-                                    ),
-                                    color = wallpaperTextColor,
-                                )
-                            }
-                            if (settings.depthEffectEnabled && !settings.potatoModeEnabled) {
-                                ProceduralWallpaperForegroundDepthLayer(
-                                    style = settings.wallpaperStyle,
-                                    potatoMode = false,
-                                    prominentDepthCrest = true,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            for (i in 0 until 3) {
-                                MiniPreviewAppIcon(
-                                    accentColor = sampleAppColors[i],
-                                    iconShape = iconShape,
-                                    visualStyle = visualStyle,
-                                    isLightBackdrop = isLightBackdrop,
-                                    size = 20.dp,
-                                )
-                            }
-                            MiniPreviewFolderTile(
+                                startIndex = 0,
+                                includeFolderAtEnd = false,
                                 coverStyle = settings.folderCoverStyle,
                                 iconShape = iconShape,
                                 visualStyle = visualStyle,
                                 isLightBackdrop = isLightBackdrop,
-                                size = 20.dp,
+                                showLabels = settings.showIconLabels,
+                                wallpaperTextColor = wallpaperTextColor,
+                                iconSize = 15.dp,
                             )
-                        }
-
-                        MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
-
-                        if (settings.showDock) {
-                            MiniPreviewDock(
-                                slots = settings.dockSlots.coerceIn(4, 5),
+                            MiniPreviewIconGridRow(
                                 colors = sampleAppColors,
+                                startIndex = 2,
+                                includeFolderAtEnd = true,
+                                coverStyle = settings.folderCoverStyle,
                                 iconShape = iconShape,
                                 visualStyle = visualStyle,
                                 isLightBackdrop = isLightBackdrop,
+                                showLabels = settings.showIconLabels,
+                                wallpaperTextColor = wallpaperTextColor,
+                                iconSize = 15.dp,
                             )
-                        }
-                    }
 
-                    HomeLayoutStyle.FOCUS_LIST -> {
-                        Box(
-                            contentAlignment = Alignment.CenterStart,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
+
+                            if (showPreviewDock) {
+                                MiniPreviewDock(
+                                    slots = dockSlots,
+                                    colors = sampleAppColors,
+                                    iconShape = iconShape,
+                                    visualStyle = visualStyle,
+                                    isLightBackdrop = isLightBackdrop,
+                                    iconSize = dockIconSize,
+                                )
+                            }
+                        }
+
+                        HomeLayoutStyle.FOCUS_LIST -> {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(42.dp),
                             ) {
-                                Text(
-                                    text = "09:41",
-                                    style = AuroraTypography.titleLarge.copy(
-                                        fontSize = 20.sp,
-                                        lineHeight = 22.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        shadow = wallpaperTextShadow,
-                                    ),
-                                    color = wallpaperTextColor,
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(34.dp)
-                                        .height(3.5.dp)
-                                        .clip(CircleShape)
-                                        .background(wallpaperTextColor.copy(alpha = 0.70f)),
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(24.dp)
+                                            .height(2.5.dp)
+                                            .clip(CircleShape)
+                                            .background(wallpaperTextColor.copy(alpha = 0.70f)),
+                                    )
+                                    Text(
+                                        text = "09:41",
+                                        style = AuroraTypography.titleLarge.copy(
+                                            fontSize = 18.sp,
+                                            lineHeight = 20.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            shadow = wallpaperTextShadow,
+                                        ),
+                                        color = wallpaperTextColor,
+                                    )
+                                }
+                                if (settings.depthEffectEnabled && !settings.potatoModeEnabled) {
+                                    ProceduralWallpaperForegroundDepthLayer(
+                                        style = settings.wallpaperStyle,
+                                        potatoMode = false,
+                                        prominentDepthCrest = true,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
                             }
-                            if (settings.depthEffectEnabled && !settings.potatoModeEnabled) {
-                                ProceduralWallpaperForegroundDepthLayer(
-                                    style = settings.wallpaperStyle,
-                                    potatoMode = false,
-                                    prominentDepthCrest = true,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        }
 
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            listOf(78.dp to sampleAppColors[0], 64.dp to sampleAppColors[1]).forEach { (barWidth, tint) ->
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                listOf(
+                                    48.dp to sampleAppColors[0],
+                                    58.dp to sampleAppColors[1],
+                                    42.dp to sampleAppColors[2],
+                                ).forEach { (barWidth, tint) ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        MiniPreviewAppIcon(
+                                            accentColor = tint,
+                                            iconShape = iconShape,
+                                            visualStyle = visualStyle,
+                                            isLightBackdrop = isLightBackdrop,
+                                            size = 14.dp,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .width(barWidth)
+                                                .height(3.5.dp)
+                                                .clip(CircleShape)
+                                                .background(wallpaperTextColor.copy(alpha = 0.88f)),
+                                        )
+                                    }
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    MiniPreviewAppIcon(
-                                        accentColor = tint,
+                                    MiniPreviewFolderTile(
+                                        coverStyle = settings.folderCoverStyle,
                                         iconShape = iconShape,
                                         visualStyle = visualStyle,
                                         isLightBackdrop = isLightBackdrop,
-                                        size = 16.dp,
+                                        size = 14.dp,
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .width(barWidth)
-                                            .height(4.5.dp)
+                                            .width(50.dp)
+                                            .height(3.5.dp)
                                             .clip(CircleShape)
                                             .background(wallpaperTextColor.copy(alpha = 0.88f)),
                                     )
                                 }
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                MiniPreviewFolderTile(
-                                    coverStyle = settings.folderCoverStyle,
-                                    iconShape = iconShape,
-                                    visualStyle = visualStyle,
-                                    isLightBackdrop = isLightBackdrop,
-                                    size = 16.dp,
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(70.dp)
-                                        .height(4.5.dp)
-                                        .clip(CircleShape)
-                                        .background(wallpaperTextColor.copy(alpha = 0.88f)),
-                                )
-                            }
-                        }
 
-                        Spacer(modifier = Modifier.weight(1f))
+                            Spacer(modifier = Modifier.weight(1f))
 
-                        MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
-
-                        if (settings.showDock) {
-                            MiniPreviewDock(
-                                slots = settings.dockSlots.coerceIn(4, 5),
-                                colors = sampleAppColors,
-                                iconShape = iconShape,
-                                visualStyle = visualStyle,
-                                isLightBackdrop = isLightBackdrop,
-                                iconSize = 14.dp,
-                            )
+                            MiniPreviewSearchPill(isLightBackdrop = isLightBackdrop)
                         }
                     }
+
+                    Box(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(wallpaperTextColor.copy(alpha = 0.45f)),
+                    )
+                }
+            }
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                LivePreviewSummaryItem(
+                    label = stringResource(R.string.settings_wallpaper_label),
+                    value = stringResource(wallpaperLabelRes(settings.wallpaperStyle)),
+                )
+                LivePreviewSummaryItem(
+                    label = stringResource(R.string.settings_home_layout_title),
+                    value = stringResource(homeLayoutLabelRes(settings.homeLayoutStyle)),
+                )
+                LivePreviewSummaryItem(
+                    label = stringResource(R.string.settings_icon_style_title),
+                    value = stringResource(iconVisualStyleLabelRes(visualStyle)),
+                )
+                LivePreviewSummaryItem(
+                    label = stringResource(R.string.settings_folder_style_title),
+                    value = stringResource(folderCoverStyleLabelRes(settings.folderCoverStyle)),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LivePreviewSummaryItem(
+    label: String,
+    value: String,
+) {
+    val palette = AuroraTheme.palette
+    Column(
+        verticalArrangement = Arrangement.spacedBy(1.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = label,
+            style = AuroraTypography.labelSmall,
+            color = palette.onSurfaceSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = value,
+            style = AuroraTypography.titleSmall,
+            color = palette.onSurface,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun MiniPreviewIconGridRow(
+    colors: List<Color>,
+    startIndex: Int,
+    includeFolderAtEnd: Boolean,
+    coverStyle: FolderCoverStyle,
+    iconShape: Shape,
+    visualStyle: IconVisualStyle,
+    isLightBackdrop: Boolean,
+    showLabels: Boolean,
+    wallpaperTextColor: Color,
+    iconSize: Dp,
+) {
+    val appCount = if (includeFolderAtEnd) 3 else 4
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        for (i in 0 until appCount) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                MiniPreviewAppIcon(
+                    accentColor = colors[(startIndex + i) % colors.size],
+                    iconShape = iconShape,
+                    visualStyle = visualStyle,
+                    isLightBackdrop = isLightBackdrop,
+                    size = iconSize,
+                )
+                if (showLabels) {
+                    Box(
+                        modifier = Modifier
+                            .width(12.dp)
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(wallpaperTextColor.copy(alpha = 0.72f)),
+                    )
+                }
+            }
+        }
+        if (includeFolderAtEnd) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                MiniPreviewFolderTile(
+                    coverStyle = coverStyle,
+                    iconShape = iconShape,
+                    visualStyle = visualStyle,
+                    isLightBackdrop = isLightBackdrop,
+                    size = iconSize,
+                )
+                if (showLabels) {
+                    Box(
+                        modifier = Modifier
+                            .width(12.dp)
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(wallpaperTextColor.copy(alpha = 0.72f)),
+                    )
                 }
             }
         }
@@ -2984,34 +3142,35 @@ private fun MiniPreviewSearchPill(
     isLightBackdrop: Boolean,
 ) {
     val pillBg = if (isLightBackdrop) {
-        Color.White.copy(alpha = 0.68f)
+        Color(0xE6F6F5F0)
     } else {
-        Color(0xFF0C121D).copy(alpha = 0.56f)
+        Color(0xCC141C2B)
     }
     val contentTint = if (isLightBackdrop) Color(0xFF11161F) else Color(0xFFF8FAFC)
+    val pillShape = RoundedCornerShape(6.dp)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .height(14.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .height(11.dp)
+            .clip(pillShape)
             .background(pillBg)
-            .border(0.6.dp, Color.White.copy(alpha = 0.32f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 6.dp),
+            .border(0.6.dp, Color.White.copy(alpha = 0.34f), pillShape)
+            .padding(horizontal = 5.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(5.dp)
+                .size(4.dp)
                 .clip(CircleShape)
                 .background(contentTint.copy(alpha = 0.78f)),
         )
         Box(
             modifier = Modifier
-                .width(54.dp)
-                .height(3.dp)
+                .width(38.dp)
+                .height(2.5.dp)
                 .clip(CircleShape)
-                .background(contentTint.copy(alpha = 0.42f)),
+                .background(contentTint.copy(alpha = 0.44f)),
         )
     }
 }
@@ -3023,13 +3182,13 @@ private fun MiniPreviewDock(
     iconShape: Shape,
     visualStyle: IconVisualStyle,
     isLightBackdrop: Boolean,
-    iconSize: Dp = 17.dp,
+    iconSize: Dp = 14.5.dp,
 ) {
-    val dockShape = RoundedCornerShape(12.dp)
+    val dockShape = RoundedCornerShape(10.dp)
     val dockBg = if (isLightBackdrop) {
-        Color.White.copy(alpha = 0.52f)
+        Color(0xCCF6F5F0)
     } else {
-        Color(0xFF0A0F1A).copy(alpha = 0.52f)
+        Color(0xB8141C2B)
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -3039,7 +3198,7 @@ private fun MiniPreviewDock(
             .clip(dockShape)
             .background(dockBg)
             .border(0.75.dp, Color.White.copy(alpha = 0.36f), dockShape)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 3.5.dp),
     ) {
         for (i in 0 until slots) {
             MiniPreviewAppIcon(

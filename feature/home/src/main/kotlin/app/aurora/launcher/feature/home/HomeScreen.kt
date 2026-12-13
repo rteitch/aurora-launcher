@@ -3,9 +3,12 @@ package app.aurora.launcher.feature.home
 import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Resources
 import android.net.Uri
+import android.os.BatteryManager
 import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.speech.RecognizerIntent
 import android.text.format.DateFormat as AndroidDateFormat
 import androidx.activity.compose.BackHandler
@@ -21,6 +24,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -124,6 +128,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -144,6 +149,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -154,6 +161,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -195,6 +203,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.aurora.launcher.core.designsystem.AppIconTile
 import app.aurora.launcher.core.designsystem.AuroraDarkPalette
+import app.aurora.launcher.core.designsystem.AuroraLightPalette
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraRemoveBadge
 import app.aurora.launcher.core.designsystem.AuroraSpacing
@@ -202,9 +211,11 @@ import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.GlassSurface
 import app.aurora.launcher.core.designsystem.IconOverridePickerDialog
+import app.aurora.launcher.core.designsystem.LocalAuroraPalette
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperForegroundDepthLayer
 import app.aurora.launcher.core.designsystem.RenameAppDialog
+import app.aurora.launcher.core.designsystem.resolveWallpaperAdaptivePalette
 import app.aurora.launcher.core.data.usecase.LaunchTarget
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.SquircleShape
@@ -238,6 +249,7 @@ import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.platform.IconCacheAndLoader
+import app.aurora.launcher.core.platform.WallpaperGateway
 import app.aurora.launcher.core.platform.rememberAppIcon
 import app.aurora.launcher.core.platform.rememberShortcutIcon
 import kotlinx.coroutines.Job
@@ -829,10 +841,38 @@ fun HomeScreen(
             !customWallpaperPath.isNullOrBlank() &&
                 runCatching { File(customWallpaperPath).isFile }.getOrDefault(false)
         }
-        val isLightWallpaperBackdrop = state.settings.resolveUseDarkStatusBarIcons(
-            isLightTheme = !palette.isDark,
-            customWallpaperAvailable = customWallpaperValid,
-        )
+        val systemWallpaperIsLight = remember(homeContext, state.settings.wallpaperStyle, palette.isDark) {
+            if (state.settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER) {
+                WallpaperGateway(context = homeContext).readSystemWallpaperIsLight() ?: !palette.isDark
+            } else {
+                false
+            }
+        }
+        val isLightHomeChrome = remember(
+            state.settings.wallpaperStyle,
+            state.settings.wallpaperDimAlpha,
+            state.settings.customWallpaperIsLight,
+            customWallpaperValid,
+            systemWallpaperIsLight,
+        ) {
+            HomeLayoutMetricsCalculator.resolveHomeChromeIsLight(
+                settings = state.settings,
+                customWallpaperAvailable = customWallpaperValid,
+                systemWallpaperIsLight = systemWallpaperIsLight,
+            )
+        }
+        val homeChromePalette = remember(
+            isLightHomeChrome,
+            state.settings.wallpaperStyle,
+            state.settings.wallpaperAdaptiveAccent,
+        ) {
+            resolveWallpaperAdaptivePalette(
+                base = if (isLightHomeChrome) AuroraLightPalette else AuroraDarkPalette,
+                style = state.settings.wallpaperStyle,
+                enabled = state.settings.wallpaperAdaptiveAccent,
+            )
+        }
+        val isLightWallpaperBackdrop = isLightHomeChrome
         val wallpaperLabelBackdropMode = remember(state.settings.wallpaperStyle, state.settings.wallpaperDimAlpha) {
             HomeLayoutMetricsCalculator.resolveWallpaperLabelBackdropMode(
                 style = state.settings.wallpaperStyle,
@@ -1291,6 +1331,8 @@ fun HomeScreen(
                                 iconLoader = viewModel.iconLoader,
                                 iconOverrides = effectiveIconOverrides,
                                 wallpaperLabelBackdropMode = wallpaperLabelBackdropMode,
+                                isLightHomeChrome = isLightHomeChrome,
+                                chromeAccent = homeChromePalette.accent,
                                 parallaxFraction = if (state.settings.wallpaperParallaxEnabled) currentParallaxFraction else 0f,
                                 depthTiltX = depthTiltX,
                                 depthTiltY = depthTiltY,
@@ -1850,6 +1892,9 @@ fun HomeScreen(
                                                 layoutMode = cellMetrics.smartGlanceMode,
                                                 availableWidthDp = smartGlanceWidthDp,
                                                 wallpaperStyle = state.settings.wallpaperStyle,
+                                                wallpaperLabelBackdropMode = wallpaperLabelBackdropMode,
+                                                isLightHomeChrome = isLightHomeChrome,
+                                                chromeAccent = homeChromePalette.accent,
                                                 depthEffectEnabled = state.settings.depthEffectEnabled,
                                                 potatoMode = state.settings.potatoModeEnabled,
                                                 parallaxFraction = if (state.settings.wallpaperParallaxEnabled) currentParallaxFraction else 0f,
@@ -2274,51 +2319,56 @@ fun HomeScreen(
                         isEditMode = isEditMode,
                         onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
                         onOpenPageManager = { showPageManagement = true },
+                        isLightHomeChrome = isLightHomeChrome,
                     )
                 }
 
                 if (showDock) {
-                    // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10.
-                    GlassSurface(
-                        tier = glassTier,
-                        cornerRadius = AuroraRadii.dock,
-                        blurRadiusDp = dockBlurRadiusDp,
-                        backdropContent = dockBackdropContent,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .windowInsetsPadding(safeAreaInsets)
-                            .padding(
-                                end = AuroraSpacing.sm,
-                                top = AuroraSpacing.xs,
-                                bottom = AuroraSpacing.xs,
-                            )
-                            .fillMaxHeight()
-                            .onGloballyPositioned { coords ->
-                                val b = coords.boundsInWindow()
-                                dockBoundsInWindow = b
-                                dockOriginInRoot = Offset(
-                                    x = b.left - homeRootOriginInWindow.x,
-                                    y = b.top - homeRootOriginInWindow.y,
-                                )
-                            }
-                            .graphicsLayer {
-                                translationX = dockParallaxTxPx
-                                translationY = dockParallaxTyPx
-                            }
-                            .then(dockSwipeUpModifier),
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.SpaceEvenly,
+                    // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10, harmonized with wallpaper polarity.
+                    CompositionLocalProvider(LocalAuroraPalette provides homeChromePalette) {
+                        GlassSurface(
+                            tier = glassTier,
+                            cornerRadius = AuroraRadii.dock,
+                            blurRadiusDp = dockBlurRadiusDp,
+                            backdropContent = dockBackdropContent,
                             modifier = Modifier
-                                .fillMaxHeight()
+                                .align(Alignment.CenterEnd)
+                                .windowInsetsPadding(safeAreaInsets)
                                 .padding(
-                                    horizontal = dockMetrics.containerPaddingHorizontalDp.dp,
-                                    vertical = dockMetrics.containerPaddingVerticalDp.dp,
-                                ),
+                                    end = AuroraSpacing.sm,
+                                    top = AuroraSpacing.xs,
+                                    bottom = AuroraSpacing.xs,
+                                )
+                                .fillMaxHeight()
+                                .onGloballyPositioned { coords ->
+                                    val b = coords.boundsInWindow()
+                                    dockBoundsInWindow = b
+                                    dockOriginInRoot = Offset(
+                                        x = b.left - homeRootOriginInWindow.x,
+                                        y = b.top - homeRootOriginInWindow.y,
+                                    )
+                                }
+                                .graphicsLayer {
+                                    translationX = dockParallaxTxPx
+                                    translationY = dockParallaxTyPx
+                                }
+                                .then(dockSwipeUpModifier),
                         ) {
-                            for (slotIdx in 0 until slots) {
-                                renderDockSlot(slotIdx, Modifier.weight(1f))
+                            CompositionLocalProvider(LocalAuroraPalette provides palette) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.SpaceEvenly,
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .padding(
+                                            horizontal = dockMetrics.containerPaddingHorizontalDp.dp,
+                                            vertical = dockMetrics.containerPaddingVerticalDp.dp,
+                                        ),
+                                ) {
+                                    for (slotIdx in 0 until slots) {
+                                        renderDockSlot(slotIdx, Modifier.weight(1f))
+                                    }
+                                }
                             }
                         }
                     }
@@ -2340,10 +2390,13 @@ fun HomeScreen(
                         isEditMode = isEditMode,
                         onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
                         onOpenPageManager = { showPageManagement = true },
+                        isLightHomeChrome = isLightHomeChrome,
                     )
 
                     if (showBottomSearchPill) {
                         HomeBottomSearchPill(
+                            isLightHomeChrome = isLightHomeChrome,
+                            accentColor = homeChromePalette.accent,
                             onOpenSpotlight = { launchSpotlight() },
                             onVoiceSearch = {
                                 launchVoiceSearchOrFallback(
@@ -2355,47 +2408,51 @@ fun HomeScreen(
                     }
 
                     if (showDockOnCurrentPage) {
-                        // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10.
-                        GlassSurface(
-                            tier = glassTier,
-                            cornerRadius = AuroraRadii.dock,
-                            blurRadiusDp = dockBlurRadiusDp,
-                            backdropContent = dockBackdropContent,
-                            modifier = Modifier
-                                .then(
-                                    if (isTabletViewport) {
-                                        Modifier
-                                            .widthIn(max = HomeLayoutMetricsCalculator.TABLET_DOCK_MAX_WIDTH_DP.dp)
-                                            .fillMaxWidth()
-                                    } else {
-                                        Modifier.fillMaxWidth()
-                                    },
-                                )
-                                .onGloballyPositioned { coords ->
-                                    val b = coords.boundsInWindow()
-                                    dockBoundsInWindow = b
-                                    dockOriginInRoot = Offset(
-                                        x = b.left - homeRootOriginInWindow.x,
-                                        y = b.top - homeRootOriginInWindow.y,
-                                    )
-                                }
-                                .graphicsLayer {
-                                    translationX = dockParallaxTxPx
-                                    translationY = dockParallaxTyPx
-                                },
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceEvenly,
+                        // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10, harmonized with wallpaper polarity.
+                        CompositionLocalProvider(LocalAuroraPalette provides homeChromePalette) {
+                            GlassSurface(
+                                tier = glassTier,
+                                cornerRadius = AuroraRadii.dock,
+                                blurRadiusDp = dockBlurRadiusDp,
+                                backdropContent = dockBackdropContent,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(
-                                        horizontal = dockMetrics.containerPaddingHorizontalDp.dp,
-                                        vertical = dockMetrics.containerPaddingVerticalDp.dp,
-                                    ),
+                                    .then(
+                                        if (isTabletViewport) {
+                                            Modifier
+                                                .widthIn(max = HomeLayoutMetricsCalculator.TABLET_DOCK_MAX_WIDTH_DP.dp)
+                                                .fillMaxWidth()
+                                        } else {
+                                            Modifier.fillMaxWidth()
+                                        },
+                                    )
+                                    .onGloballyPositioned { coords ->
+                                        val b = coords.boundsInWindow()
+                                        dockBoundsInWindow = b
+                                        dockOriginInRoot = Offset(
+                                            x = b.left - homeRootOriginInWindow.x,
+                                            y = b.top - homeRootOriginInWindow.y,
+                                        )
+                                    }
+                                    .graphicsLayer {
+                                        translationX = dockParallaxTxPx
+                                        translationY = dockParallaxTyPx
+                                    },
                             ) {
-                                for (slotIdx in 0 until slots) {
-                                    renderDockSlot(slotIdx, Modifier.weight(1f))
+                                CompositionLocalProvider(LocalAuroraPalette provides palette) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                horizontal = dockMetrics.containerPaddingHorizontalDp.dp,
+                                                vertical = dockMetrics.containerPaddingVerticalDp.dp,
+                                            ),
+                                    ) {
+                                        for (slotIdx in 0 until slots) {
+                                            renderDockSlot(slotIdx, Modifier.weight(1f))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3403,10 +3460,15 @@ private fun PageIndicatorRow(
     isEditMode: Boolean,
     onSelectPage: (Int) -> Unit,
     onOpenPageManager: () -> Unit,
+    isLightHomeChrome: Boolean = false,
 ) {
-    val palette = AuroraTheme.palette
     val total = workspacePageCount + if (hasAppLibrary) 1 else 0
     if (total <= 1 && !isEditMode) return
+
+    val capsuleFill = if (isLightHomeChrome) Color(0xCCEAE8E0) else Color(0x99141C2B)
+    val capsuleBorder = if (isLightHomeChrome) Color(0x3311161F) else Color(0x29FFFFFF)
+    val activeDotColor = if (isLightHomeChrome) Color(0xFF11161F) else Color(0xFFF8FAFC)
+    val inactiveDotColor = if (isLightHomeChrome) Color(0xFF5B677A) else Color(0xFFF8FAFC).copy(alpha = 0.56f)
 
     val editPagesCd = stringResource(R.string.edit_bar_pages)
     val rowModifier = if (isEditMode) {
@@ -3429,7 +3491,8 @@ private fun PageIndicatorRow(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier
                 .clip(CircleShape)
-                .background(palette.iconLabelScrim)
+                .background(capsuleFill)
+                .border(0.75.dp, capsuleBorder, CircleShape)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
             for (idx in 0 until total) {
@@ -3461,13 +3524,7 @@ private fun PageIndicatorRow(
                         modifier = Modifier
                             .size(width = if (selected) 16.dp else 7.dp, height = 7.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (selected) {
-                                    palette.iconLabelText
-                                } else {
-                                    palette.iconLabelText.copy(alpha = 0.62f)
-                                },
-                            ),
+                            .background(if (selected) activeDotColor else inactiveDotColor),
                     )
                 }
             }
@@ -3861,11 +3918,110 @@ private fun desktopCoords(item: WorkspaceItem): Quad? = when (item) {
     is WorkspaceItem.WidgetStack -> Quad(item.cellX, item.cellY, item.spanX, item.spanY)
 }
 
+private fun readBatteryPercentSafe(context: Context): Int? = runCatching {
+    val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        ?: return@runCatching null
+    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+    if (level < 0 || scale <= 0) return@runCatching null
+    ((level * 100f) / scale.toFloat()).roundToInt().coerceIn(0, 100)
+}.getOrNull()
+
+private fun openCalendarApp(context: Context) {
+    val selectorIntent = Intent.makeMainSelectorActivity(
+        Intent.ACTION_MAIN,
+        Intent.CATEGORY_APP_CALENDAR,
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val launched = runCatching {
+        context.startActivity(selectorIntent)
+        true
+    }.getOrDefault(false)
+    if (!launched) {
+        val fallbackIntent = Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(fallbackIntent) }
+    }
+}
+
+@Composable
+private fun SmartGlanceBatteryBadge(
+    percent: Int,
+    isLightHomeChrome: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val fill = if (isLightHomeChrome) Color(0xCCEAE8E0) else Color(0x8C141C2B)
+    val border = if (isLightHomeChrome) Color(0x2E11161F) else Color(0x33FFFFFF)
+    val contentColor = if (isLightHomeChrome) Color(0xFF11161F) else Color(0xFFF8FAFC)
+    val clampedFraction = percent.coerceIn(0, 100) / 100f
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
+            .clip(CircleShape)
+            .background(fill)
+            .border(0.75.dp, border, CircleShape)
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        Canvas(modifier = Modifier.size(width = 16.dp, height = 9.dp)) {
+            val strokePx = 1.2.dp.toPx()
+            val capW = 1.6.dp.toPx()
+            val capGap = 1.dp.toPx()
+            val bodyW = (size.width - capW - capGap).coerceAtLeast(4f)
+            val bodyH = size.height
+            val radius = 2.dp.toPx()
+            drawRoundRect(
+                color = contentColor.copy(alpha = 0.85f),
+                topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                size = Size(bodyW - strokePx, bodyH - strokePx),
+                cornerRadius = CornerRadius(radius, radius),
+                style = Stroke(width = strokePx),
+            )
+            val innerInset = strokePx + 1.dp.toPx()
+            val maxFillW = (bodyW - innerInset * 2f).coerceAtLeast(0f)
+            val fillW = (maxFillW * clampedFraction).coerceAtLeast(if (percent > 0) 1.5f else 0f)
+            val innerH = (bodyH - innerInset * 2f).coerceAtLeast(1f)
+            if (fillW > 0f) {
+                drawRoundRect(
+                    color = contentColor,
+                    topLeft = Offset(innerInset, innerInset),
+                    size = Size(fillW, innerH),
+                    cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+                )
+            }
+            val capH = bodyH * 0.44f
+            drawRoundRect(
+                color = contentColor.copy(alpha = 0.80f),
+                topLeft = Offset(bodyW + capGap, (bodyH - capH) / 2f),
+                size = Size(capW, capH),
+                cornerRadius = CornerRadius(0.8.dp.toPx(), 0.8.dp.toPx()),
+            )
+        }
+        Text(
+            text = "$percent%",
+            style = AuroraTypography.labelMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
+            ),
+            color = contentColor,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
 @Composable
 private fun SmartGlanceHeader(
     layoutMode: SmartGlanceLayoutMode = SmartGlanceLayoutMode.STACKED,
     availableWidthDp: Float = 440f,
     wallpaperStyle: WallpaperStyle = WallpaperStyle.BOREALIS_TWILIGHT,
+    wallpaperLabelBackdropMode: WallpaperLabelBackdropMode = WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW,
+    isLightHomeChrome: Boolean = false,
+    chromeAccent: Color = if (isLightHomeChrome) AuroraLightPalette.accent else AuroraDarkPalette.accent,
     depthEffectEnabled: Boolean = false,
     potatoMode: Boolean = false,
     parallaxFraction: Float = 0f,
@@ -3879,7 +4035,6 @@ private fun SmartGlanceHeader(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val palette = AuroraTheme.palette
     val isCompact = layoutMode == SmartGlanceLayoutMode.COMPACT_ROW
     val dateSkeleton = remember(availableWidthDp, isCompact, showInlineSearchBar) {
         if (!showInlineSearchBar && !isCompact) {
@@ -3893,9 +4048,11 @@ private fun SmartGlanceHeader(
     }
     var timeText by remember { mutableStateOf("") }
     var dateText by remember { mutableStateOf("") }
+    var batteryPercent by remember { mutableStateOf<Int?>(null) }
     val searchHint = stringResource(R.string.smart_glance_search_hint)
 
-    LaunchedEffect(configuration, dateSkeleton) {
+    LaunchedEffect(configuration, dateSkeleton, showInlineSearchBar) {
+        var tick = 0
         while (true) {
             val now = Date()
             val locale = Locale.getDefault()
@@ -3904,55 +4061,259 @@ private fun SmartGlanceHeader(
             val datePattern = AndroidDateFormat.getBestDateTimePattern(locale, dateSkeleton)
             timeText = SimpleDateFormat(timePattern, locale).format(now)
             dateText = SimpleDateFormat(datePattern, locale).format(now)
-            kotlinx.coroutines.delay(1000L)
+            if (!showInlineSearchBar && tick % 30 == 0) {
+                batteryPercent = readBatteryPercentSafe(context)
+            }
+            tick++
+            delay(1000L)
         }
     }
 
     val openAlarms: () -> Unit = {
         if (!isEditMode) {
-            val clockIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS)
-            clockIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val clockIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             runCatching { context.startActivity(clockIntent) }
         }
+    }
+    val openCalendar: () -> Unit = {
+        if (!isEditMode) {
+            openCalendarApp(context)
+        }
+    }
+
+    if (!showInlineSearchBar) {
+        val isLightTextMode = when (wallpaperLabelBackdropMode) {
+            WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW -> true
+            WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW -> false
+            WallpaperLabelBackdropMode.SCRIM_PILL -> isLightHomeChrome
+        }
+        val useCompactScrim = wallpaperLabelBackdropMode == WallpaperLabelBackdropMode.SCRIM_PILL
+        val primaryColor = if (isLightTextMode) Color(0xFF11161F) else Color(0xFFF8FAFC)
+        val secondaryColor = if (isLightTextMode) Color(0xFF222D3C) else Color(0xFFE6EDF7)
+        val primaryShadow = when (wallpaperLabelBackdropMode) {
+            WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW ->
+                Shadow(color = Color(0xE6FFFFFF), offset = Offset(0f, 1f), blurRadius = 8f)
+            WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW ->
+                Shadow(color = Color(0xCC060A12), offset = Offset(0f, 1.5f), blurRadius = 10f)
+            WallpaperLabelBackdropMode.SCRIM_PILL -> null
+        }
+        val secondaryShadow = when (wallpaperLabelBackdropMode) {
+            WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW ->
+                Shadow(color = Color(0xE6FFFFFF), offset = Offset(0f, 1f), blurRadius = 6f)
+            WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW ->
+                Shadow(color = Color(0xCC060A12), offset = Offset(0f, 1f), blurRadius = 7f)
+            WallpaperLabelBackdropMode.SCRIM_PILL -> null
+        }
+        val textClusterModifier = if (useCompactScrim) {
+            val scrimShape = RoundedCornerShape(14.dp)
+            val scrimFill = if (isLightTextMode) Color(0xCCF6F5F0) else Color(0x8A121824)
+            val scrimBorder = if (isLightTextMode) Color(0x2B11161F) else Color(0x2EFFFFFF)
+            Modifier
+                .clip(scrimShape)
+                .background(scrimFill)
+                .border(0.75.dp, scrimBorder, scrimShape)
+                .padding(horizontal = 10.dp, vertical = 2.dp)
+        } else {
+            Modifier
+        }
+
+        Box(modifier = modifier) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .then(textClusterModifier),
+                ) {
+                    if (isCompact) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .auroraFocusRing(RoundedCornerShape(8.dp))
+                                    .clickable(role = Role.Button, onClick = openAlarms)
+                                    .padding(horizontal = 4.dp),
+                            ) {
+                                Text(
+                                    text = timeText.ifEmpty { "00:00" },
+                                    style = AuroraTypography.titleLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                        shadow = primaryShadow,
+                                    ),
+                                    color = primaryColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (dateText.isNotEmpty()) {
+                                Text(
+                                    text = "•",
+                                    style = AuroraTypography.labelMedium.copy(shadow = secondaryShadow),
+                                    color = secondaryColor,
+                                    maxLines = 1,
+                                )
+                                Box(
+                                    contentAlignment = Alignment.CenterStart,
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .auroraFocusRing(RoundedCornerShape(8.dp))
+                                        .clickable(role = Role.Button, onClick = openCalendar)
+                                        .padding(horizontal = 4.dp),
+                                ) {
+                                    Text(
+                                        text = dateText,
+                                        style = AuroraTypography.labelMedium.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            shadow = secondaryShadow,
+                                        ),
+                                        color = secondaryColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.Center) {
+                            Box(
+                                contentAlignment = Alignment.BottomStart,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .auroraFocusRing(RoundedCornerShape(8.dp))
+                                    .clickable(role = Role.Button, onClick = openAlarms)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = timeText.ifEmpty { "00:00" },
+                                    style = AuroraTypography.headlineMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                        shadow = primaryShadow,
+                                    ),
+                                    color = primaryColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (dateText.isNotEmpty()) {
+                                Box(
+                                    contentAlignment = Alignment.TopStart,
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .auroraFocusRing(RoundedCornerShape(8.dp))
+                                        .clickable(role = Role.Button, onClick = openCalendar)
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = dateText,
+                                        style = AuroraTypography.titleSmall.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            shadow = secondaryShadow,
+                                        ),
+                                        color = secondaryColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val currentBattery = batteryPercent
+                if (currentBattery != null) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    SmartGlanceBatteryBadge(
+                        percent = currentBattery,
+                        isLightHomeChrome = isLightHomeChrome,
+                    )
+                }
+            }
+
+            if (isEditMode) {
+                AuroraRemoveBadge(
+                    contentDescription = stringResource(R.string.smart_glance_delete_cd),
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .align(if (isCompact) Alignment.CenterStart else Alignment.TopStart)
+                        .offset(x = if (isCompact) (-4).dp else (-10).dp, y = if (isCompact) 0.dp else (-10).dp),
+                )
+            }
+        }
+        return
     }
 
     val showDepthLayering = depthEffectEnabled &&
         !potatoMode &&
         wallpaperStyle != WallpaperStyle.SYSTEM_WALLPAPER
     val cardShape = RoundedCornerShape(AuroraRadii.card)
+    val cardPrimaryText = if (isLightHomeChrome) Color(0xFF11161F) else Color(0xFFF8FAFC)
+    val cardSecondaryText = if (isLightHomeChrome) Color(0xFF434E5E) else Color(0xFFD1DAE6)
+    val searchPillBg = if (isLightHomeChrome) Color(0xB8E5E3DA) else Color(0x731E293B)
+    val searchPillBorder = if (isLightHomeChrome) Color(0x2611161F) else Color(0x2EFFFFFF)
+    val searchPillText = if (isLightHomeChrome) Color(0xFF11161F) else Color(0xFFF2F4F8)
+
     val cardBackgroundModifier = if (showDepthLayering) {
         Modifier.background(
             Brush.verticalGradient(
-                colors = if (palette.isDark) {
+                colors = if (isLightHomeChrome) {
                     listOf(
-                        palette.surface.copy(alpha = 0.88f),
-                        palette.background.copy(alpha = 0.80f),
+                        Color(0xE0F6F5F0),
+                        Color(0xD1ECEAE3),
                     )
                 } else {
                     listOf(
-                        palette.surface.copy(alpha = 0.91f),
-                        palette.background.copy(alpha = 0.84f),
+                        Color(0xC7121824),
+                        Color(0xB80E1420),
                     )
                 },
             ),
         )
     } else {
-        Modifier.background(palette.surface.copy(alpha = 0.85f))
+        Modifier.background(if (isLightHomeChrome) Color(0xD9F6F5F0) else Color(0xBF121824))
     }
     val cardBorderModifier = if (showDepthLayering) {
         Modifier.border(
             width = 1.dp,
             brush = Brush.verticalGradient(
-                colors = listOf(
-                    palette.glassHairline.copy(alpha = if (palette.isDark) 0.45f else 0.72f),
-                    palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.18f),
-                    palette.outline.copy(alpha = 0.20f),
-                ),
+                colors = if (isLightHomeChrome) {
+                    listOf(
+                        Color(0xB8FFFFFF),
+                        chromeAccent.copy(alpha = 0.20f),
+                        Color(0x2911161F),
+                    )
+                } else {
+                    listOf(
+                        Color(0x47FFFFFF),
+                        chromeAccent.copy(alpha = 0.24f),
+                        Color(0x1EFFFFFF),
+                    )
+                },
             ),
             shape = cardShape,
         )
     } else {
-        Modifier.border(0.75.dp, palette.glassHairline.copy(alpha = 0.25f), cardShape)
+        Modifier.border(
+            width = 0.75.dp,
+            color = if (isLightHomeChrome) Color(0x2B11161F) else Color(0x30FFFFFF),
+            shape = cardShape,
+        )
     }
 
     Box(modifier = modifier) {
@@ -3977,164 +4338,198 @@ private fun SmartGlanceHeader(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (showInlineSearchBar) Arrangement.SpaceBetween else Arrangement.Start,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
-                        start = if (isEditMode && isCompact) 34.dp else if (isCompact) 12.dp else 14.dp,
-                        end = if (isCompact) 12.dp else 14.dp,
-                        top = if (isCompact) 4.dp else 6.dp,
-                        bottom = if (isCompact) 4.dp else if (showDepthLayering) 8.dp else 6.dp,
+                        start = if (isEditMode && isCompact) 34.dp else if (isCompact) 10.dp else 14.dp,
+                        end = if (isCompact) 10.dp else 14.dp,
+                        top = 2.dp,
+                        bottom = 2.dp,
                     ),
             ) {
                 if (isCompact) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clip(RoundedCornerShape(8.dp))
-                            .auroraFocusRing(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button, onClick = openAlarms)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.weight(1f, fill = false),
                     ) {
-                        Text(
-                            text = timeText.ifEmpty { "00:00" },
-                            style = AuroraTypography.titleMedium,
-                            color = palette.onSurface,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .auroraFocusRing(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button, onClick = openAlarms)
+                                .padding(horizontal = 4.dp),
+                        ) {
+                            Text(
+                                text = timeText.ifEmpty { "00:00" },
+                                style = AuroraTypography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = cardPrimaryText,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                         if (dateText.isNotEmpty()) {
                             Text(
                                 text = "•",
                                 style = AuroraTypography.labelMedium,
-                                color = palette.onSurfaceSecondary,
+                                color = cardSecondaryText,
                                 maxLines = 1,
                             )
-                            Text(
-                                text = dateText,
-                                style = AuroraTypography.labelMedium,
-                                color = palette.onSurfaceSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .auroraFocusRing(RoundedCornerShape(8.dp))
+                                    .clickable(role = Role.Button, onClick = openCalendar)
+                                    .padding(horizontal = 4.dp),
+                            ) {
+                                Text(
+                                    text = dateText,
+                                    style = AuroraTypography.labelMedium,
+                                    color = cardSecondaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 } else {
                     Column(
                         verticalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .weight(1f, fill = !showInlineSearchBar)
-                            .defaultMinSize(minHeight = 44.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .auroraFocusRing(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button, onClick = openAlarms)
-                            .padding(4.dp),
+                        modifier = Modifier.weight(1f, fill = false),
                     ) {
-                        Text(
-                            text = timeText.ifEmpty { "00:00" },
-                            style = AuroraTypography.titleLarge,
-                            color = palette.onSurface,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        Text(
-                            text = dateText,
-                            style = if (!showInlineSearchBar || availableWidthDp >= 600f) AuroraTypography.labelMedium else AuroraTypography.labelSmall,
-                            color = palette.onSurfaceSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Box(
+                            contentAlignment = Alignment.BottomStart,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .auroraFocusRing(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button, onClick = openAlarms)
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = timeText.ifEmpty { "00:00" },
+                                style = AuroraTypography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = cardPrimaryText,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        if (dateText.isNotEmpty()) {
+                            Box(
+                                contentAlignment = Alignment.TopStart,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .auroraFocusRing(RoundedCornerShape(8.dp))
+                                    .clickable(role = Role.Button, onClick = openCalendar)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = dateText,
+                                    style = if (availableWidthDp >= 600f) AuroraTypography.labelMedium else AuroraTypography.labelSmall,
+                                    color = cardSecondaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
 
-                if (showInlineSearchBar) {
-                    Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(8.dp))
 
-                    val launchGoogleWebSearch: () -> Unit = {
-                        val searchIntent = Intent(Intent.ACTION_WEB_SEARCH).apply {
-                            putExtra(SearchManager.QUERY, "")
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        val launched = runCatching {
-                            context.startActivity(searchIntent)
-                            true
-                        }.getOrDefault(false)
+                val launchGoogleWebSearch: () -> Unit = {
+                    val searchIntent = Intent(Intent.ACTION_WEB_SEARCH).apply {
+                        putExtra(SearchManager.QUERY, "")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    val launched = runCatching {
+                        context.startActivity(searchIntent)
+                        true
+                    }.getOrDefault(false)
 
-                        if (!launched) {
-                            val googleAppIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.googlequicksearchbox")
-                            if (googleAppIntent != null) {
-                                googleAppIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                runCatching { context.startActivity(googleAppIntent) }
-                            } else {
-                                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                runCatching { context.startActivity(browserIntent) }.onFailure { onOpenSearch() }
+                    if (!launched) {
+                        val googleAppIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.googlequicksearchbox")
+                        if (googleAppIntent != null) {
+                            googleAppIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(googleAppIntent) }
+                        } else {
+                            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
+                            runCatching { context.startActivity(browserIntent) }.onFailure { onOpenSearch() }
                         }
                     }
+                }
 
-                    val launchGoogleVoiceSearch: () -> Unit = {
-                        launchVoiceSearchOrFallback(
-                            context = context,
-                            onFallback = launchGoogleWebSearch,
-                        )
-                    }
+                val launchGoogleVoiceSearch: () -> Unit = {
+                    launchVoiceSearchOrFallback(
+                        context = context,
+                        onFallback = launchGoogleWebSearch,
+                    )
+                }
 
-                    val searchShape = RoundedCornerShape(AuroraRadii.input)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 6.dp),
+                val searchShape = RoundedCornerShape(AuroraRadii.input)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 6.dp),
+                    modifier = Modifier
+                        .widthIn(max = if (isCompact) 180.dp else 210.dp)
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(searchShape)
+                        .background(searchPillBg)
+                        .border(0.75.dp, searchPillBorder, searchShape)
+                        .auroraFocusRing(searchShape)
+                        .semantics { contentDescription = searchHint }
+                        .clickable(role = Role.Button) {
+                            if (isEditMode) return@clickable
+                            launchGoogleWebSearch()
+                        }
+                        .padding(
+                            start = if (isCompact) 10.dp else 12.dp,
+                            end = 2.dp,
+                        ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = null,
+                        tint = chromeAccent,
+                        modifier = Modifier.size(if (isCompact) 16.dp else 18.dp),
+                    )
+                    Text(
+                        text = searchHint,
+                        style = AuroraTypography.labelMedium,
+                        color = searchPillText,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    IconButton(
+                        onClick = {
+                            if (!isEditMode) launchGoogleVoiceSearch()
+                        },
                         modifier = Modifier
-                            .widthIn(max = if (isCompact) 180.dp else 210.dp)
-                            .defaultMinSize(minHeight = if (isCompact) 36.dp else 44.dp)
-                            .clip(searchShape)
-                            .background(palette.surfaceVariant)
-                            .auroraFocusRing(searchShape)
-                            .semantics { contentDescription = searchHint }
-                            .clickable(role = Role.Button) {
-                                if (isEditMode) return@clickable
-                                launchGoogleWebSearch()
-                            }
-                            .padding(
-                                start = if (isCompact) 10.dp else 12.dp,
-                                end = 2.dp,
-                            ),
+                            .size(44.dp)
+                            .auroraFocusRing(CircleShape),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = null,
-                            tint = palette.accent,
+                            imageVector = Icons.Outlined.Mic,
+                            contentDescription = stringResource(R.string.spotlight_voice_cd),
+                            tint = chromeAccent,
                             modifier = Modifier.size(if (isCompact) 16.dp else 18.dp),
                         )
-                        Text(
-                            text = searchHint,
-                            style = AuroraTypography.labelMedium,
-                            color = palette.onSurface,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        IconButton(
-                            onClick = {
-                                if (!isEditMode) launchGoogleVoiceSearch()
-                            },
-                            modifier = Modifier
-                                .size(if (isCompact) 36.dp else 44.dp)
-                                .auroraFocusRing(CircleShape),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Mic,
-                                contentDescription = stringResource(R.string.spotlight_voice_cd),
-                                tint = palette.accent,
-                                modifier = Modifier.size(if (isCompact) 16.dp else 18.dp),
-                            )
-                        }
                     }
                 }
             }
@@ -4727,6 +5122,7 @@ private fun EditorialDepthClockHeader(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
+            .fillMaxWidth()
             .defaultMinSize(minHeight = if (compact) 104.dp else 128.dp),
     ) {
         Column(
@@ -4782,53 +5178,36 @@ private fun EditorialDepthClockHeader(
                 }
             }
 
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = timeText.ifEmpty { "00:00" },
-                    style = TextStyle(
-                        fontFamily = FontFamily.SansSerif,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = adaptiveClockSp,
-                        lineHeight = adaptiveLineHeightSp,
-                        letterSpacing = (-1.4).sp,
-                        fontFeatureSettings = "tnum",
-                        shadow = clockShadow,
-                    ),
-                    color = clockColor,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(bottom = if (compact) 4.dp else 8.dp),
-                )
+            Text(
+                text = timeText.ifEmpty { "00:00" },
+                style = TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = adaptiveClockSp,
+                    lineHeight = adaptiveLineHeightSp,
+                    letterSpacing = (-1.4).sp,
+                    fontFeatureSettings = "tnum",
+                    shadow = clockShadow,
+                ),
+                color = clockColor,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(bottom = if (compact) 4.dp else 8.dp),
+            )
+        }
 
-                if (showDepthRidge) {
-                    ProceduralWallpaperForegroundDepthLayer(
-                        style = wallpaperStyle,
-                        potatoMode = potatoMode,
-                        parallaxFraction = parallaxFraction,
-                        tiltX = depthTiltX,
-                        tiltY = depthTiltY,
-                        prominentDepthCrest = true,
-                        modifier = Modifier
-                            .matchParentSize()
-                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        0f to Color.Black,
-                                        0.78f to Color.Black,
-                                        1f to Color.Transparent,
-                                    ),
-                                    blendMode = BlendMode.DstIn,
-                                )
-                            },
-                    )
-                }
-            }
+        if (showDepthRidge) {
+            // Span full header width without inner padding or corner clipping so horizontal feathering melts seamlessly.
+            ProceduralWallpaperForegroundDepthLayer(
+                style = wallpaperStyle,
+                potatoMode = potatoMode,
+                parallaxFraction = parallaxFraction,
+                tiltX = depthTiltX,
+                tiltY = depthTiltY,
+                prominentDepthCrest = true,
+                modifier = Modifier.matchParentSize(),
+            )
         }
     }
 }
@@ -4844,6 +5223,8 @@ private fun FocusListPageContent(
     iconLoader: IconCacheAndLoader,
     iconOverrides: Map<ComponentKey, IconOverrideSpec>,
     wallpaperLabelBackdropMode: WallpaperLabelBackdropMode,
+    isLightHomeChrome: Boolean = false,
+    chromeAccent: Color = if (isLightHomeChrome) AuroraLightPalette.accent else AuroraDarkPalette.accent,
     parallaxFraction: Float,
     depthTiltX: Float,
     depthTiltY: Float,
@@ -4867,11 +5248,13 @@ private fun FocusListPageContent(
     ) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
     val listState = rememberLazyListState()
     val rowShape = RoundedCornerShape(AuroraRadii.card)
-    val footerBorder = palette.glassHairline.copy(alpha = if (palette.isDark) 0.28f else 0.52f)
+    val footerFill = if (isLightHomeChrome) Color(0xE6F6F5F0) else Color(0xD4141C2B)
+    val footerText = if (isLightHomeChrome) Color(0xFF11161F) else Color(0xFFF2F4F8)
+    val footerSecondaryText = if (isLightHomeChrome) Color(0xFF434E5E) else Color(0xFFD1DAE6)
+    val footerBorder = if (isLightHomeChrome) Color(0x3311161F) else Color(0x38FFFFFF)
     val rowPressWash = when (wallpaperLabelBackdropMode) {
         WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW -> Color(0xFF11161F).copy(alpha = 0.08f)
         WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW,
@@ -4948,14 +5331,14 @@ private fun FocusListPageContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(rowShape)
-                            .background(palette.surface.copy(alpha = if (palette.isDark) 0.84f else 0.90f))
+                            .background(footerFill)
                             .border(1.dp, footerBorder, rowShape)
                             .padding(AuroraSpacing.md),
                     ) {
                         Text(
                             text = stringResource(R.string.home_focus_list_empty_hint),
                             style = AuroraTypography.bodyMedium,
-                            color = palette.onSurfaceSecondary,
+                            color = footerSecondaryText,
                         )
                     }
                 }
@@ -5206,8 +5589,8 @@ private fun FocusListPageContent(
                             .weight(1f)
                             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
                             .clip(rowShape)
-                            .background(palette.surface.copy(alpha = if (palette.isDark) 0.86f else 0.90f))
-                            .border(1.dp, palette.accent.copy(alpha = 0.45f), rowShape)
+                            .background(footerFill)
+                            .border(1.dp, chromeAccent.copy(alpha = 0.45f), rowShape)
                             .auroraFocusRing(rowShape)
                             .semantics { contentDescription = allAppsLabel }
                             .clickable(role = Role.Button, onClick = onOpenAllApps)
@@ -5216,14 +5599,14 @@ private fun FocusListPageContent(
                         Icon(
                             imageVector = Icons.Outlined.Apps,
                             contentDescription = null,
-                            tint = palette.accent,
+                            tint = chromeAccent,
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = allAppsLabel,
                             style = AuroraTypography.labelLarge,
-                            color = palette.onSurface,
+                            color = footerText,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -5236,7 +5619,7 @@ private fun FocusListPageContent(
                         modifier = Modifier
                             .size(AuroraSpacing.minTouchTarget)
                             .clip(rowShape)
-                            .background(palette.surface.copy(alpha = if (palette.isDark) 0.86f else 0.90f))
+                            .background(footerFill)
                             .border(1.dp, footerBorder, rowShape)
                             .auroraFocusRing(rowShape)
                             .semantics { contentDescription = editCd }
@@ -5245,7 +5628,7 @@ private fun FocusListPageContent(
                         Icon(
                             imageVector = Icons.Outlined.Edit,
                             contentDescription = null,
-                            tint = palette.onSurface,
+                            tint = footerText,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -5376,20 +5759,29 @@ private fun FocusListUnreadBadge(count: Int) {
  */
 @Composable
 private fun HomeBottomSearchPill(
+    isLightHomeChrome: Boolean,
+    accentColor: Color,
     onOpenSpotlight: () -> Unit,
     onVoiceSearch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val palette = AuroraTheme.palette
     val pillShape = CircleShape
     val placeholder = stringResource(R.string.home_bottom_search_placeholder)
     val voiceCd = stringResource(R.string.spotlight_voice_cd)
-    val capsuleFill = palette.surface.copy(alpha = if (palette.isDark) 0.84f else 0.90f)
+    val capsuleFill = if (isLightHomeChrome) Color(0xE6F6F5F0) else Color(0xD4141C2B)
+    val textColor = if (isLightHomeChrome) Color(0xFF11161F) else Color(0xFFF2F4F8)
     val hairlineBrush = Brush.verticalGradient(
-        colors = listOf(
-            palette.glassHairline.copy(alpha = if (palette.isDark) 0.38f else 0.72f),
-            palette.outline.copy(alpha = 0.28f),
-        ),
+        colors = if (isLightHomeChrome) {
+            listOf(
+                Color(0xC7FFFFFF),
+                Color(0x3311161F),
+            )
+        } else {
+            listOf(
+                Color(0x4DFFFFFF),
+                Color(0x26FFFFFF),
+            )
+        },
     )
 
     Row(
@@ -5410,13 +5802,13 @@ private fun HomeBottomSearchPill(
         Icon(
             imageVector = Icons.Outlined.Search,
             contentDescription = null,
-            tint = palette.accent,
+            tint = accentColor,
             modifier = Modifier.size(20.dp),
         )
         Text(
             text = placeholder,
             style = AuroraTypography.bodyMedium,
-            color = palette.onSurfaceSecondary,
+            color = textColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -5430,7 +5822,7 @@ private fun HomeBottomSearchPill(
             Icon(
                 imageVector = Icons.Outlined.Mic,
                 contentDescription = voiceCd,
-                tint = palette.accent,
+                tint = accentColor,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -5517,9 +5909,19 @@ private fun HomeQuickCustomizeSheet(
                 .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
+                .shadow(
+                    elevation = 16.dp,
+                    shape = sheetShape,
+                    ambientColor = Color.Black.copy(alpha = 0.32f),
+                    spotColor = Color.Black.copy(alpha = 0.36f),
+                )
                 .clip(sheetShape)
-                .background(palette.surface.copy(alpha = 0.97f))
-                .border(1.dp, palette.outline.copy(alpha = 0.30f), sheetShape)
+                .background(palette.surface.copy(alpha = 1f))
+                .border(
+                    width = 1.dp,
+                    color = palette.outline.copy(alpha = if (palette.isDark) 0.42f else 0.34f),
+                    shape = sheetShape,
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -5607,8 +6009,8 @@ private fun HomeQuickCustomizeActionRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 52.dp)
             .clip(rowShape)
-            .background(palette.surfaceVariant.copy(alpha = 0.72f))
-            .border(0.75.dp, palette.outline.copy(alpha = 0.22f), rowShape)
+            .background(palette.surfaceVariant)
+            .border(0.75.dp, palette.outline.copy(alpha = 0.25f), rowShape)
             .auroraFocusRing(rowShape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = AuroraSpacing.sm, vertical = 8.dp),
@@ -5703,9 +6105,19 @@ private fun HomeQuickWallpaperSheet(
                 .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
                 .widthIn(max = 560.dp)
                 .fillMaxWidth()
+                .shadow(
+                    elevation = 16.dp,
+                    shape = sheetShape,
+                    ambientColor = Color.Black.copy(alpha = 0.32f),
+                    spotColor = Color.Black.copy(alpha = 0.36f),
+                )
                 .clip(sheetShape)
-                .background(palette.surface.copy(alpha = 0.96f))
-                .border(1.dp, palette.outline.copy(alpha = 0.32f), sheetShape)
+                .background(palette.surface.copy(alpha = 1f))
+                .border(
+                    width = 1.dp,
+                    color = palette.outline.copy(alpha = if (palette.isDark) 0.42f else 0.34f),
+                    shape = sheetShape,
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -5883,9 +6295,10 @@ private fun QuickWallpaperPreviewCard(
     val palette = AuroraTheme.palette
     val cardShape = RoundedCornerShape(AuroraRadii.input)
     Column(
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
-            .width(76.dp)
+            .width(96.dp)
             .clip(cardShape)
             .auroraFocusRing(cardShape)
             .selectable(
@@ -5953,9 +6366,13 @@ private fun QuickWallpaperPreviewCard(
             style = AuroraTypography.labelSmall,
             color = if (selected) palette.accent else palette.onSurface,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
+            textAlign = TextAlign.Center,
+            minLines = 2,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
         )
     }
 }

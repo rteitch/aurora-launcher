@@ -7,9 +7,11 @@ import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.ItemId
+import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.ThemeMode
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import org.junit.Assert.assertEquals
@@ -398,13 +400,40 @@ class HomeLayoutMetricsTest {
             isTabletViewport = false,
         )
         val headerRatio = sparse.headerHeightDp / 560f
-        assertTrue("Header ratio should sit in 24..28% breathing range", headerRatio in 0.24f..0.28f)
+        assertTrue("Header ratio should sit in 28..33% breathing range", headerRatio in 0.28f..0.33f)
         assertTrue("Sparse rows should push downward with top breathing space", sparse.topBreathingOffsetDp > 150f)
         assertTrue(sparse.cellMetrics.showLabels)
         assertTrue(sparse.cellMetrics.iconSizeDp >= 52f)
         assertTrue(
             "Occupied rows plus breathing space must stay inside lower zone",
             sparse.topBreathingOffsetDp + sparse.cellMetrics.cellHeightDp * 2f <= sparse.lowerZoneHeightDp + 0.1f,
+        )
+
+        val fullFiveRows = HomeLayoutMetricsCalculator.computeThumbReachMetrics(
+            workspaceWidthDp = 412f - 40f,
+            workspaceHeightDp = 660f,
+            columns = 4,
+            rows = 6,
+            minOccupiedRow = 0,
+            maxOccupiedRowExclusive = 5,
+            preferredIconSizeDp = 60,
+            showLabelsRequested = true,
+            fontScale = 1f,
+            isTabletViewport = false,
+        )
+        val fiveRowHeaderRatio = fullFiveRows.headerHeightDp / 660f
+        assertTrue("Full 5-row header ratio should sit in 28..33%", fiveRowHeaderRatio in 0.28f..0.33f)
+        assertTrue(
+            "Tighter 5-row cadence should add top breathing space to anchor icons in thumb reach",
+            fullFiveRows.topBreathingOffsetDp >= 40f,
+        )
+        assertTrue("5-row thumb-reach cells stay snug", fullFiveRows.cellMetrics.cellHeightDp <= 82f)
+        assertTrue(fullFiveRows.cellMetrics.showLabels)
+        assertTrue(fullFiveRows.cellMetrics.iconSizeDp >= 52f)
+        assertTrue(
+            "5 occupied rows plus breathing offset fit inside lower zone",
+            fullFiveRows.topBreathingOffsetDp + fullFiveRows.cellMetrics.cellHeightDp * 5f <=
+                fullFiveRows.lowerZoneHeightDp + 0.1f,
         )
 
         val packed = HomeLayoutMetricsCalculator.computeThumbReachMetrics(
@@ -422,6 +451,93 @@ class HomeLayoutMetricsTest {
         assertEquals(0f, packed.topBreathingOffsetDp, 0.01f)
         assertEquals(6, packed.gridRowsUsed)
         assertTrue(packed.cellMetrics.cellHeightDp * 6f <= packed.lowerZoneHeightDp + 0.1f)
+    }
+
+    @Test
+    fun `resolveHomeChromeIsLight follows wallpaper brightness regardless of light or dark theme mode`() {
+        val darkBorealisLightTheme = LauncherSettings(
+            themeMode = ThemeMode.LIGHT,
+            wallpaperStyle = WallpaperStyle.BOREALIS_TWILIGHT,
+        )
+        assertFalse(
+            "Dark Borealis wallpaper with Light theme must keep dark frosted Home chrome",
+            HomeLayoutMetricsCalculator.resolveHomeChromeIsLight(
+                settings = darkBorealisLightTheme,
+                customWallpaperAvailable = false,
+                systemWallpaperIsLight = true,
+            ),
+        )
+
+        val lightPastelDarkTheme = LauncherSettings(
+            themeMode = ThemeMode.DARK,
+            wallpaperStyle = WallpaperStyle.PASTEL_SILK,
+        )
+        assertTrue(
+            "Light Pastel Silk wallpaper with Dark theme must use light frosted Home chrome",
+            HomeLayoutMetricsCalculator.resolveHomeChromeIsLight(
+                settings = lightPastelDarkTheme,
+                customWallpaperAvailable = false,
+                systemWallpaperIsLight = false,
+            ),
+        )
+
+        val dimmedLightWallpaper = LauncherSettings(
+            themeMode = ThemeMode.LIGHT,
+            wallpaperStyle = WallpaperStyle.IVORY_MIST,
+            wallpaperDimAlpha = 0.50f,
+        )
+        assertFalse(
+            "Strongly dimmed light wallpaper switches back to dark Home chrome",
+            HomeLayoutMetricsCalculator.resolveHomeChromeIsLight(
+                settings = dimmedLightWallpaper,
+                customWallpaperAvailable = false,
+                systemWallpaperIsLight = true,
+            ),
+        )
+
+        val systemWallpaperSettings = LauncherSettings(
+            themeMode = ThemeMode.LIGHT,
+            wallpaperStyle = WallpaperStyle.SYSTEM_WALLPAPER,
+        )
+        assertFalse(
+            "Dark system wallpaper keeps dark Home chrome even in Light theme",
+            HomeLayoutMetricsCalculator.resolveHomeChromeIsLight(
+                settings = systemWallpaperSettings,
+                customWallpaperAvailable = false,
+                systemWallpaperIsLight = false,
+            ),
+        )
+        assertTrue(
+            "Light system wallpaper uses light Home chrome",
+            HomeLayoutMetricsCalculator.resolveHomeChromeIsLight(
+                settings = systemWallpaperSettings,
+                customWallpaperAvailable = false,
+                systemWallpaperIsLight = true,
+            ),
+        )
+
+        val customLightPhoto = LauncherSettings(
+            themeMode = ThemeMode.DARK,
+            wallpaperStyle = WallpaperStyle.CUSTOM_IMAGE,
+            customWallpaperPath = "/tmp/daylight.jpg",
+            customWallpaperIsLight = true,
+        )
+        assertTrue(
+            "Available light custom photo uses light Home chrome",
+            HomeLayoutMetricsCalculator.resolveHomeChromeIsLight(
+                settings = customLightPhoto,
+                customWallpaperAvailable = true,
+                systemWallpaperIsLight = false,
+            ),
+        )
+        assertFalse(
+            "Missing custom photo falls back to dark default wallpaper chrome",
+            HomeLayoutMetricsCalculator.resolveHomeChromeIsLight(
+                settings = customLightPhoto,
+                customWallpaperAvailable = false,
+                systemWallpaperIsLight = true,
+            ),
+        )
     }
 
     @Test

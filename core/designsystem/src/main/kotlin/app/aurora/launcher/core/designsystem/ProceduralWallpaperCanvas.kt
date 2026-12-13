@@ -15,8 +15,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -2749,6 +2751,47 @@ internal fun foregroundDepthCrestSpecFor(
     }
 }
 
+internal data class DepthCrestFeatherSpec(
+    val horizontalFadeStartFraction: Float = 0.14f,
+    val horizontalFadeEndFraction: Float = 0.86f,
+    val bottomFadeStartFraction: Float = 0.80f,
+    val bottomFadeMidFraction: Float = 0.92f,
+    val bottomFadeMidAlpha: Float = 0.38f,
+)
+
+internal val PROMINENT_DEPTH_CREST_FEATHER = DepthCrestFeatherSpec()
+
+internal fun computeDepthCrestFeatherAlpha(
+    xFraction: Float,
+    yFraction: Float,
+    prominent: Boolean,
+    spec: DepthCrestFeatherSpec = PROMINENT_DEPTH_CREST_FEATHER,
+): Float {
+    if (!prominent) return 1f
+    if (!xFraction.isFinite() || !yFraction.isFinite()) return 0f
+    val x = xFraction.coerceIn(0f, 1f)
+    val y = yFraction.coerceIn(0f, 1f)
+    val horizAlpha = when {
+        x <= 0f || x >= 1f -> 0f
+        x < spec.horizontalFadeStartFraction -> x / spec.horizontalFadeStartFraction
+        x > spec.horizontalFadeEndFraction -> (1f - x) / (1f - spec.horizontalFadeEndFraction)
+        else -> 1f
+    }
+    val vertAlpha = when {
+        y <= spec.bottomFadeStartFraction -> 1f
+        y >= 1f -> 0f
+        y < spec.bottomFadeMidFraction -> {
+            val t = (y - spec.bottomFadeStartFraction) / (spec.bottomFadeMidFraction - spec.bottomFadeStartFraction)
+            1f + (spec.bottomFadeMidAlpha - 1f) * t
+        }
+        else -> {
+            val t = (y - spec.bottomFadeMidFraction) / (1f - spec.bottomFadeMidFraction)
+            spec.bottomFadeMidAlpha * (1f - t)
+        }
+    }
+    return (horizAlpha * vertAlpha).coerceIn(0f, 1f)
+}
+
 /**
  * Translucent luminous atmospheric foreground ridge anchored within the bottom 28% (or bottom ~32%
  * when [prominentDepthCrest] is enabled) of its bounds so it layers cleanly across the lower
@@ -2797,11 +2840,17 @@ fun ProceduralWallpaperForegroundDepthLayer(
         0f
     }
 
+    val layerModifier = if (prominentDepthCrest) {
+        Modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    } else {
+        Modifier.graphicsLayer()
+    }
+
     Canvas(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
-            .graphicsLayer(),
+            .then(layerModifier),
     ) {
         val w = size.width
         val h = size.height
@@ -2917,6 +2966,31 @@ fun ProceduralWallpaperForegroundDepthLayer(
                 cap = StrokeCap.Round,
             ),
         )
+        if (prominentDepthCrest) {
+            val feather = PROMINENT_DEPTH_CREST_FEATHER
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    0f to Color.Transparent,
+                    feather.horizontalFadeStartFraction to Color.Black,
+                    feather.horizontalFadeEndFraction to Color.Black,
+                    1f to Color.Transparent,
+                    startX = 0f,
+                    endX = w,
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.Black,
+                    feather.bottomFadeStartFraction to Color.Black,
+                    feather.bottomFadeMidFraction to Color.Black.copy(alpha = feather.bottomFadeMidAlpha),
+                    1f to Color.Transparent,
+                    startY = 0f,
+                    endY = h,
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+        }
     }
 }
 

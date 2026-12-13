@@ -610,5 +610,67 @@ class SettingsViewModelTest {
         // Non-matching query returns empty list
         assertTrue(filterSettingsSections("nonexistent_xyz_setting").isEmpty())
     }
+
+    @Test
+    fun `live home preview hides dock in focus list and maps all summary labels cleanly`() {
+        assertTrue(
+            shouldShowPreviewDock(
+                LauncherSettings(showDock = true, homeLayoutStyle = HomeLayoutStyle.CLASSIC_GRID),
+            ),
+        )
+        assertFalse(
+            shouldShowPreviewDock(
+                LauncherSettings(showDock = false, homeLayoutStyle = HomeLayoutStyle.CLASSIC_GRID),
+            ),
+        )
+        assertTrue(
+            shouldShowPreviewDock(
+                LauncherSettings(showDock = true, homeLayoutStyle = HomeLayoutStyle.THUMB_REACH),
+            ),
+        )
+        assertFalse(
+            shouldShowPreviewDock(
+                LauncherSettings(showDock = true, homeLayoutStyle = HomeLayoutStyle.FOCUS_LIST),
+            ),
+        )
+        assertFalse(
+            shouldShowPreviewDock(
+                LauncherSettings(showDock = false, homeLayoutStyle = HomeLayoutStyle.FOCUS_LIST),
+            ),
+        )
+
+        assertFalse(
+            shouldShowPreviewBottomSearchPill(
+                LauncherSettings(homeLayoutStyle = HomeLayoutStyle.CLASSIC_GRID, showBottomSearchPill = false),
+            ),
+        )
+        assertTrue(
+            shouldShowPreviewBottomSearchPill(
+                LauncherSettings(homeLayoutStyle = HomeLayoutStyle.CLASSIC_GRID, showBottomSearchPill = true),
+            ),
+        )
+        assertTrue(
+            shouldShowPreviewBottomSearchPill(
+                LauncherSettings(homeLayoutStyle = HomeLayoutStyle.THUMB_REACH, showBottomSearchPill = false),
+            ),
+        )
+        assertTrue(
+            shouldShowPreviewBottomSearchPill(
+                LauncherSettings(homeLayoutStyle = HomeLayoutStyle.FOCUS_LIST, showBottomSearchPill = false),
+            ),
+        )
+
+        val layoutResIds = HomeLayoutStyle.entries.map { homeLayoutLabelRes(it) }
+        assertEquals(HomeLayoutStyle.entries.size, layoutResIds.toSet().size)
+        assertTrue(layoutResIds.all { it != 0 })
+
+        val iconStyleResIds = IconVisualStyle.entries.map { iconVisualStyleLabelRes(it) }
+        assertEquals(IconVisualStyle.entries.size, iconStyleResIds.toSet().size)
+        assertTrue(iconStyleResIds.all { it != 0 })
+
+        val folderStyleResIds = FolderCoverStyle.entries.map { folderCoverStyleLabelRes(it) }
+        assertEquals(FolderCoverStyle.entries.size, folderStyleResIds.toSet().size)
+        assertTrue(folderStyleResIds.all { it != 0 })
+    }
 }
 

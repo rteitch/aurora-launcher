@@ -6,6 +6,7 @@ import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.ItemId
+import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
@@ -56,7 +57,7 @@ object HomeLayoutMetricsCalculator {
     const val BOTTOM_SEARCH_PILL_RESERVE_DP = 58f
     const val BOTTOM_SEARCH_PILL_MAX_WIDTH_DP = 520f
     const val FOCUS_LIST_MAX_WIDTH_DP = 560f
-    const val THUMB_REACH_HEADER_RATIO = 0.26f
+    const val THUMB_REACH_HEADER_RATIO = 0.31f
 
     private const val TILE_HORIZONTAL_PAD_DP = 4f
     private const val TILE_VERTICAL_PAD_DP = 4f
@@ -277,14 +278,33 @@ object HomeLayoutMetricsCalculator {
         isTabletViewport: Boolean = false,
     ): ThumbReachLayoutMetrics {
         val safeHeight = workspaceHeightDp.coerceAtLeast(1f)
-        val rawHeader = (safeHeight * THUMB_REACH_HEADER_RATIO).coerceIn(112f, 208f)
-        val headerHeight = min(rawHeader, safeHeight * 0.28f).coerceAtLeast(88f)
+        val maxHeaderCap = safeHeight * 0.33f
+        val rawHeader = (safeHeight * THUMB_REACH_HEADER_RATIO).coerceIn(124f, 240f)
+        val headerHeight = min(rawHeader, maxHeaderCap).coerceAtLeast(min(88f, maxHeaderCap))
         val lowerZoneHeight = (safeHeight - headerHeight).coerceAtLeast(1f)
         val occupiedSpan = (maxOccupiedRowExclusive - minOccupiedRow).coerceIn(1, rows.coerceAtLeast(1))
         val effectiveGridRows = maxOf(occupiedSpan, (rows - 1).coerceAtLeast(4))
+        val clampedFontScale = fontScale.coerceIn(0.85f, 2.5f)
+        val basePrefIcon = if (isTabletViewport) {
+            (preferredIconSizeDp + 4).coerceIn(56, 68).toFloat()
+        } else {
+            preferredIconSizeDp.coerceIn(52, 68).toFloat()
+        }
+        val thumbTargetIcon = if (occupiedSpan >= 5 && !isTabletViewport) {
+            min(basePrefIcon, 54f)
+        } else {
+            basePrefIcon
+        }
+        val labelAllowance = if (showLabelsRequested) {
+            LABEL_BASE_LINE_HEIGHT_DP * clampedFontScale + LABEL_SCRIM_VERTICAL_PAD_DP + 4f
+        } else {
+            COMPACT_ROW_VERTICAL_BREATHING_DP
+        }
+        val snugRowHeightDp = thumbTargetIcon + TILE_VERTICAL_PAD_DP + labelAllowance + 2f
+        val effectiveGridHeight = min(lowerZoneHeight, snugRowHeightDp * effectiveGridRows)
         val cellMetrics = computeGridCellMetrics(
             gridWidthDp = workspaceWidthDp,
-            gridHeightDp = lowerZoneHeight,
+            gridHeightDp = effectiveGridHeight,
             columns = columns,
             rows = effectiveGridRows,
             preferredIconSizeDp = preferredIconSizeDp,
@@ -302,6 +322,16 @@ object HomeLayoutMetricsCalculator {
             cellMetrics = cellMetrics,
         )
     }
+
+    fun resolveHomeChromeIsLight(
+        settings: LauncherSettings,
+        customWallpaperAvailable: Boolean = !settings.customWallpaperPath.isNullOrBlank(),
+        systemWallpaperIsLight: Boolean = false,
+    ): Boolean = settings.resolveUseDarkStatusBarIcons(
+        isLightTheme = false,
+        systemWallpaperIsLight = systemWallpaperIsLight,
+        customWallpaperAvailable = customWallpaperAvailable,
+    )
 
     fun resolveWallpaperLabelBackdropMode(
         style: WallpaperStyle,

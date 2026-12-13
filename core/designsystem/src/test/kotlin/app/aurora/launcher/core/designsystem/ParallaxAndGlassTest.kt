@@ -370,4 +370,68 @@ class ParallaxAndGlassTest {
             assertTrue("$preset prominent glow richer", prominent.glowColor.alpha > subtle.glowColor.alpha)
         }
     }
+
+    @Test
+    fun `computeDepthCrestFeatherAlpha melts left right and bottom edges to zero for prominent crests`() {
+        val feather = PROMINENT_DEPTH_CREST_FEATHER
+        assertEquals(0.14f, feather.horizontalFadeStartFraction, 0.0001f)
+        assertEquals(0.86f, feather.horizontalFadeEndFraction, 0.0001f)
+
+        // Subtle (non-prominent) crests pass through untouched.
+        assertEquals(1f, computeDepthCrestFeatherAlpha(0f, 1f, prominent = false), 0.0001f)
+        assertEquals(1f, computeDepthCrestFeatherAlpha(1f, 0.5f, prominent = false), 0.0001f)
+
+        // Prominent crest edges dissolve completely to transparent.
+        assertEquals(0f, computeDepthCrestFeatherAlpha(0f, 0.72f, prominent = true), 0.0001f)
+        assertEquals(0f, computeDepthCrestFeatherAlpha(1f, 0.72f, prominent = true), 0.0001f)
+        assertEquals(0f, computeDepthCrestFeatherAlpha(0.5f, 1f, prominent = true), 0.0001f)
+        assertEquals(0f, computeDepthCrestFeatherAlpha(0f, 1f, prominent = true), 0.0001f)
+        assertEquals(0f, computeDepthCrestFeatherAlpha(Float.NaN, 0.5f, prominent = true), 0.0001f)
+
+        // Interior stays crisp at full opacity and ramps symmetrically on left/right edges.
+        assertEquals(1f, computeDepthCrestFeatherAlpha(0.5f, 0.72f, prominent = true), 0.0001f)
+        assertEquals(1f, computeDepthCrestFeatherAlpha(0.14f, 0.78f, prominent = true), 0.0001f)
+        assertEquals(1f, computeDepthCrestFeatherAlpha(0.86f, 0.78f, prominent = true), 0.0001f)
+        val leftMid = computeDepthCrestFeatherAlpha(0.07f, 0.72f, prominent = true)
+        val rightMid = computeDepthCrestFeatherAlpha(0.93f, 0.72f, prominent = true)
+        assertEquals(0.5f, leftMid, 0.001f)
+        assertEquals(leftMid, rightMid, 0.001f)
+
+        // Bottom edge fades monotonically down to 0.
+        val bottomUpper = computeDepthCrestFeatherAlpha(0.5f, 0.85f, prominent = true)
+        val bottomMid = computeDepthCrestFeatherAlpha(0.5f, 0.92f, prominent = true)
+        val bottomLower = computeDepthCrestFeatherAlpha(0.5f, 0.96f, prominent = true)
+        assertTrue(bottomUpper in 0f..1f && bottomUpper < 1f)
+        assertTrue(bottomMid < bottomUpper)
+        assertTrue(bottomLower < bottomMid && bottomLower > 0f)
+    }
+
+    @Test
+    fun `resolveAppIconPressScale compresses only when pressed enabled outside edit mode and motion allowed`() {
+        assertEquals(
+            APP_ICON_PRESSED_SCALE,
+            resolveAppIconPressScale(isPressed = true, enabled = true, isEditMode = false, reduceMotion = false),
+            0.0001f,
+        )
+        assertEquals(
+            1f,
+            resolveAppIconPressScale(isPressed = false, enabled = true, isEditMode = false, reduceMotion = false),
+            0.0001f,
+        )
+        assertEquals(
+            1f,
+            resolveAppIconPressScale(isPressed = true, enabled = false, isEditMode = false, reduceMotion = false),
+            0.0001f,
+        )
+        assertEquals(
+            1f,
+            resolveAppIconPressScale(isPressed = true, enabled = true, isEditMode = true, reduceMotion = false),
+            0.0001f,
+        )
+        assertEquals(
+            1f,
+            resolveAppIconPressScale(isPressed = true, enabled = true, isEditMode = false, reduceMotion = true),
+            0.0001f,
+        )
+    }
 }

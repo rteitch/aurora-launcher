@@ -3,9 +3,9 @@
   <h1>Aurora Launcher</h1>
   <p>A fast, zero-telemetry native Android home launcher built with Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.3.0/aurora-launcher-v2.3.0.apk"><strong>Download APK v2.3.0 (GitHub Release)</strong></a>
+    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.3.1/aurora-launcher-v2.3.1.apk"><strong>Download APK v2.3.1 (GitHub Release)</strong></a>
     &nbsp;&middot;&nbsp;
-    <a href="releases/aurora-launcher-v2.3.0.apk"><strong>Repository APK Mirror</strong></a>
+    <a href="releases/aurora-launcher-v2.3.1.apk"><strong>Repository APK Mirror</strong></a>
     &nbsp;&middot;&nbsp;
     <a href="DESIGN.md"><strong>Design System</strong></a>
     &nbsp;&middot;&nbsp;
@@ -21,18 +21,45 @@ Aurora Launcher organizes installed Android apps into a calm spatial grid with c
 
 ## Release Package
 
-Download and install the signed `v2.3.0` (`versionCode = 17`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
+Download and install the signed `v2.3.1` (`versionCode = 18`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
 
 | Edition | Download Asset | Size and SHA-256 (measured) | Play Protect Sideload Compatibility |
 | :--- | :--- | :--- | :--- |
-| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.3.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.3.0/aurora-launcher-v2.3.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.3.0.apk) | `2.97 MB` (`3,111,788` bytes)<br />`f42f665c9b5eff8de6447d3c88ab1f03ebb9bd922aa4ab2c01aaace226e1744e` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
-| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.3.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.3.0/aurora-launcher-v2.3.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.3.0-full.apk) | `2.97 MB` (`3,111,948` bytes)<br />`56266bd41432231dd61624529a859acc08872184e777f8d3fbc88ad3b09f80fc` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.3.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
+| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.3.1.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.3.1/aurora-launcher-v2.3.1.apk) / [Repo Mirror](releases/aurora-launcher-v2.3.1.apk) | `2.98 MB` (`3,128,172` bytes)<br />`3be19d8e361cf7e69dde54fba18fe7cac6eb6bc27f4b393f766c7f053e32d7a1` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
+| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.3.1-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.3.1/aurora-launcher-v2.3.1-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.3.1-full.apk) | `2.98 MB` (`3,128,336` bytes)<br />`f3c701ae823483d44580f9189ac92f22216e840ad7075e3eb3f0ccf668166c1b` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.3.1-full.apk` on regions enforcing Enhanced Fraud Protection. |
 
 On first installation from GitHub, Android Play Protect may show a standard unrecognized-developer prompt because the open-source signing key is distributed outside Google Play. Tap **More details** and choose **Install anyway** to finish installing. Devices upgrading from debug-signed `v1.1.0` must uninstall `v1.1.0` once before installing release-signed versions.
 
 ## Application Screenshots
 
 All screenshots below were captured from the running application on an Android 17 (`ps16k`, `16,384` byte page size) device image (measured).
+
+### v2.3.1 Highlights: Wallpaper-Harmonized Chrome, Feathered Depth Clock, Frameless Glance & Portrait Settings Preview
+
+<table>
+  <tr>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/55_v231_wallpaper_chrome_harmony_dark.png" width="165" alt="Dark Borealis Twilight wallpaper under Light system theme with dark frosted chrome, frameless Smart Glance, and 100% battery pill" /><br />
+      <sub><strong>Wallpaper-Synced Chrome</strong><br />Dark frosted Search Pill, Page Dots, Dock, and frameless Glance with battery pill on dark wallpapers even in Light theme.</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/59_v231_light_wallpaper_frameless_dots.png" width="165" alt="Light Pastel Silk wallpaper with frameless dark ink Smart Glance, battery badge, and soft frosted light Page Dots" /><br />
+      <sub><strong>Daylight Frosted Chrome</strong><br />Frameless dark ink Clock and Date, Calendar tap target, and soft light frosted Page Dots over Pastel Silk.</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/57_v231_feathered_depth_clock_thumb.png" width="165" alt="Solar Flare Thumb-Reach layout with seamless feathered Depth Clock crest and sculpted Liquid Glass icons" /><br />
+      <sub><strong>Feathered Depth Clock</strong><br />Offscreen horizontal and bottom feathered crest with generous upper sky and spring press-scale icons.</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/56_v231_quick_wallpaper_opaque_labels.png" width="165" alt="Opaque bleed-free Wallpapers and Style bottom sheet showing unclipped Aura Flow, Midnight Aurora, and Glacier Morning captions" /><br />
+      <sub><strong>Opaque Quick Sheet</strong><br />Bleed-free solid sheet surface with centered 2-line captions so preset names never truncate.</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="docs/screenshots/58_v231_settings_portrait_preview.png" width="165" alt="Launcher Settings showing a proportional 114x204 portrait phone preview beside a live summary with miniature Dock hidden in Focus List" /><br />
+      <sub><strong>Portrait Live Preview</strong><br />Proportional phone frame beside live configuration summary with accurate Focus List Dock visibility.</sub>
+    </td>
+  </tr>
+</table>
 
 ### v2.3.0 Highlights: Floating Labels, Airy Focus List, Quick Wallpaper Sheet, Live Preview & Symmetric Tablet Grid
 
@@ -414,7 +441,7 @@ All figures below were measured on an Android 17 (`ps16k`, `16,384` byte page si
 
 | Metric | Target Budget | Measured Value | Status |
 | :--- | :--- | :--- | :--- |
-| Minified Release APK Size | `<= 15.0 MB` | `2.97 MB` (`3,111,788` bytes `sideload`, `3,111,948` bytes `full`) | Pass |
+| Minified Release APK Size | `<= 15.0 MB` | `2.98 MB` (`3,128,172` bytes `sideload`, `3,128,336` bytes `full`) | Pass |
 | Cold Start (`am start -W`, median of 5) | `< 700 ms` | `672 ms` | Pass |
 | Warm Resume (`KEYCODE_HOME`, median of 5) | `< 150 ms` | `98.5 ms` | Pass |
 | Idle Resident Memory (`dumpsys meminfo` Total PSS) | `< 110 MB` | `52.13 MB` | Pass |
