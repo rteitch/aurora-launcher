@@ -107,7 +107,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import android.graphics.Rect as AndroidRect
+import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -539,6 +543,7 @@ fun AppLibraryPage(
     viewModel: AppLibraryViewModel = hiltViewModel(),
     onDismissModal: (() -> Unit)? = null,
     onOpenIconSettings: (() -> Unit)? = null,
+    onLaunchAppWithBounds: ((ComponentKey, AndroidRect) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val workspacePages by viewModel.workspacePages.collectAsStateWithLifecycle()
@@ -713,10 +718,14 @@ fun AppLibraryPage(
         }
     }
 
-    val safeLaunchApp: (ComponentKey) -> Unit = { key ->
+    val safeLaunchApp: (ComponentKey, AndroidRect?) -> Unit = { key, bounds ->
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
-        onLaunchApp(key)
+        if (onLaunchAppWithBounds != null && bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+            onLaunchAppWithBounds(key, bounds)
+        } else {
+            onLaunchApp(key)
+        }
     }
 
     // Outer modal BackHandler registered first so inner dialogs/search/clusters intercept Back with priority.
@@ -1360,7 +1369,7 @@ fun AppLibraryPage(
                                             iconLoader = viewModel.iconLoader,
                                             overrideSpec = state.iconOverrides[app.key],
                                             showDivider = shouldShowAlphabeticalRowDivider(appIdx, apps.size),
-                                            onClick = { safeLaunchApp(app.key) },
+                                            onClick = { bounds -> safeLaunchApp(app.key, bounds) },
                                             onLongClick = { actionTargetApp = app },
                                         )
                                     }
@@ -1374,7 +1383,7 @@ fun AppLibraryPage(
                                         iconLoader = viewModel.iconLoader,
                                         overrideSpec = state.iconOverrides[app.key],
                                         showDivider = shouldShowAlphabeticalRowDivider(appIdx, effectiveSortedApps.size),
-                                        onClick = { safeLaunchApp(app.key) },
+                                        onClick = { bounds -> safeLaunchApp(app.key, bounds) },
                                         onLongClick = { actionTargetApp = app },
                                     )
                                 }
@@ -1410,7 +1419,7 @@ fun AppLibraryPage(
                                         iconLoader = viewModel.iconLoader,
                                         overrideSpec = state.iconOverrides[app.key],
                                         showDivider = shouldShowAlphabeticalRowDivider(appIdx, state.privateSpaceApps.size),
-                                        onClick = { safeLaunchApp(app.key) },
+                                        onClick = { bounds -> safeLaunchApp(app.key, bounds) },
                                         onLongClick = { actionTargetApp = app },
                                     )
                                 }
@@ -1549,6 +1558,7 @@ fun AppLibraryPage(
                             iconPackPackage = state.settings.selectedIconPackPackage,
                             overrideSpec = state.iconOverrides[app.key],
                         )
+                        var tileBounds by remember { mutableStateOf(ComposeRect.Zero) }
                         AppIconTile(
                             label = displayLabel,
                             iconBitmap = bmp,
@@ -1564,9 +1574,24 @@ fun AppLibraryPage(
                             useWallpaperScrimForLabel = false,
                             onClick = {
                                 expandedClusterKey = null
-                                safeLaunchApp(app.key)
+                                safeLaunchApp(
+                                    app.key,
+                                    if (tileBounds.width > 0f && tileBounds.height > 0f) {
+                                        AndroidRect(
+                                            tileBounds.left.toInt(),
+                                            tileBounds.top.toInt(),
+                                            tileBounds.right.toInt(),
+                                            tileBounds.bottom.toInt(),
+                                        )
+                                    } else {
+                                        null
+                                    },
+                                )
                             },
                             onLongClick = { actionTargetApp = app },
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                tileBounds = coords.boundsInWindow()
+                            },
                         )
                     }
                 }
@@ -2003,7 +2028,7 @@ private fun UnlockedPrivateSpaceSection(
     iconOverrides: Map<ComponentKey, IconOverrideSpec>,
     columns: Int,
     onLockPrivateSpace: () -> Unit,
-    onLaunchApp: (ComponentKey) -> Unit,
+    onLaunchApp: (ComponentKey, AndroidRect?) -> Unit,
     onAppLongPress: (AppEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2034,6 +2059,7 @@ private fun UnlockedPrivateSpaceSection(
                         iconPackPackage = settings.selectedIconPackPackage,
                         overrideSpec = iconOverrides[app.key],
                     )
+                    var tileBounds by remember { mutableStateOf(ComposeRect.Zero) }
                     AppIconTile(
                         label = displayLabel,
                         iconBitmap = bmp,
@@ -2047,9 +2073,27 @@ private fun UnlockedPrivateSpaceSection(
                         badgeCount = badgeCounts[app.key.packageName] ?: 0,
                         profileBadge = app.profileBadge,
                         useWallpaperScrimForLabel = false,
-                        onClick = { onLaunchApp(app.key) },
+                        onClick = {
+                            onLaunchApp(
+                                app.key,
+                                if (tileBounds.width > 0f && tileBounds.height > 0f) {
+                                    AndroidRect(
+                                        tileBounds.left.toInt(),
+                                        tileBounds.top.toInt(),
+                                        tileBounds.right.toInt(),
+                                        tileBounds.bottom.toInt(),
+                                    )
+                                } else {
+                                    null
+                                },
+                            )
+                        },
                         onLongClick = { onAppLongPress(app) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .onGloballyPositioned { coords ->
+                                tileBounds = coords.boundsInWindow()
+                            },
                     )
                 }
                 repeat((columns - rowApps.size).coerceAtLeast(0)) {
@@ -2280,7 +2324,7 @@ private fun CategoryClusterAppTile(
     suspendedFilter: ColorFilter,
     slotSurfaceModifier: Modifier,
     glassSheenBrush: Brush,
-    onLaunchApp: (ComponentKey) -> Unit,
+    onLaunchApp: (ComponentKey, AndroidRect?) -> Unit,
     onAppLongPress: (AppEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2327,11 +2371,15 @@ private fun CategoryClusterAppTile(
             if (unreadCd != null) append(", ").append(unreadCd)
         }
     }
+    var tileBounds by remember { mutableStateOf(ComposeRect.Zero) }
     Box(
         modifier = modifier
             .sizeIn(maxWidth = maxIconSlotDp, maxHeight = maxIconSlotDp)
             .fillMaxWidth()
-            .aspectRatio(1f),
+            .aspectRatio(1f)
+            .onGloballyPositioned { coords ->
+                tileBounds = coords.boundsInWindow()
+            },
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -2343,7 +2391,21 @@ private fun CategoryClusterAppTile(
                 .semantics { contentDescription = tileCd }
                 .alpha(if (isPaused) 0.58f else 1f)
                 .combinedClickable(
-                    onClick = { onLaunchApp(app.key) },
+                    onClick = {
+                        onLaunchApp(
+                            app.key,
+                            if (tileBounds.width > 0f && tileBounds.height > 0f) {
+                                AndroidRect(
+                                    tileBounds.left.toInt(),
+                                    tileBounds.top.toInt(),
+                                    tileBounds.right.toInt(),
+                                    tileBounds.bottom.toInt(),
+                                )
+                            } else {
+                                null
+                            },
+                        )
+                    },
                     onLongClick = { onAppLongPress(app) },
                 )
                 .padding(if (isLiquidGlass) 3.dp else 0.dp),
@@ -2461,7 +2523,7 @@ private fun CategoryClusterCard(
     cardPaddingDp: Int,
     innerSpacingDp: Int,
     compactTitle: Boolean,
-    onLaunchApp: (ComponentKey) -> Unit,
+    onLaunchApp: (ComponentKey, AndroidRect?) -> Unit,
     onAppLongPress: (AppEntry) -> Unit,
     onExpandCluster: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2801,7 +2863,7 @@ private fun AlphabeticalAppRow(
     iconLoader: IconCacheAndLoader,
     overrideSpec: IconOverrideSpec?,
     showDivider: Boolean,
-    onClick: () -> Unit,
+    onClick: (AndroidRect?) -> Unit,
     onLongClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
@@ -2816,6 +2878,7 @@ private fun AlphabeticalAppRow(
     val rowShape = RoundedCornerShape(AuroraRadii.input)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    var rowBounds by remember { mutableStateOf(ComposeRect.Zero) }
     val pressWashColor by animateColorAsState(
         targetValue = if (isPressed) {
             palette.onSurface.copy(alpha = if (palette.isDark) 0.08f else 0.05f)
@@ -2833,13 +2896,29 @@ private fun AlphabeticalAppRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 56.dp)
+                .onGloballyPositioned { coords ->
+                    rowBounds = coords.boundsInWindow()
+                }
                 .clip(rowShape)
                 .background(pressWashColor)
                 .auroraFocusRing(rowShape)
                 .combinedClickable(
                     interactionSource = interactionSource,
                     indication = LocalIndication.current,
-                    onClick = onClick,
+                    onClick = {
+                        onClick(
+                            if (rowBounds.width > 0f && rowBounds.height > 0f) {
+                                AndroidRect(
+                                    rowBounds.left.toInt(),
+                                    rowBounds.top.toInt(),
+                                    rowBounds.right.toInt(),
+                                    rowBounds.bottom.toInt(),
+                                )
+                            } else {
+                                null
+                            },
+                        )
+                    },
                     onLongClick = onLongClick,
                 )
                 .padding(horizontal = AuroraSpacing.sm, vertical = 6.dp),

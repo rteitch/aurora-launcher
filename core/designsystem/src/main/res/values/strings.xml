@@ -561,4 +561,11 @@
     <string name="style_preset_applied_notice">Applied %1$s style</string>
     <string name="icon_override_open_settings">Open Icon Settings</string>
     <string name="home_pinch_pages_hint">Pinch in on Home to open Edit Pages</string>
+
+    <!-- v2.7 Gesture Quick Reference -->
+    <string name="settings_gesture_guide_title">Quick Gesture Reference</string>
+    <string name="settings_gesture_guide_pinch">Pinch in on Home to manage pages</string>
+    <string name="settings_gesture_guide_long_press_space">Long-press empty space for Wallpapers &amp; Style</string>
+    <string name="settings_gesture_guide_app_swipe">Long-press any app for Quick Actions &amp; Swipe-Up</string>
+    <string name="settings_gesture_guide_edges">Swipe down or up anywhere for Search &amp; Library</string>
 </resources>

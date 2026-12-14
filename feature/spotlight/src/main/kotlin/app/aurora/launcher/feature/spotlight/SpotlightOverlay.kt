@@ -104,7 +104,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import android.graphics.Rect as AndroidRect
+import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -561,6 +565,7 @@ fun SpotlightOverlay(
     viewModel: SpotlightViewModel = hiltViewModel(),
     onLaunchShortcut: ((LaunchTarget) -> Unit)? = null,
     onOpenIconSettings: (() -> Unit)? = null,
+    onLaunchAppWithBounds: ((ComponentKey, AndroidRect) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
@@ -1030,6 +1035,7 @@ fun SpotlightOverlay(
                                                         iconPackPackage = pack,
                                                         overrideSpec = state.iconOverrides[app.key],
                                                     )
+                                                    var tileBounds by remember { mutableStateOf(ComposeRect.Zero) }
                                                     AppIconTile(
                                                         label = displayLabel,
                                                         iconBitmap = bmp,
@@ -1045,13 +1051,29 @@ fun SpotlightOverlay(
                                                         useWallpaperScrimForLabel = false,
                                                         onClick = {
                                                             dismissWithFocusClear()
-                                                            onLaunchApp(app.key)
+                                                            if (onLaunchAppWithBounds != null && tileBounds.width > 0f && tileBounds.height > 0f) {
+                                                                onLaunchAppWithBounds(
+                                                                    app.key,
+                                                                    AndroidRect(
+                                                                        tileBounds.left.toInt(),
+                                                                        tileBounds.top.toInt(),
+                                                                        tileBounds.right.toInt(),
+                                                                        tileBounds.bottom.toInt(),
+                                                                    ),
+                                                                )
+                                                            } else {
+                                                                onLaunchApp(app.key)
+                                                            }
                                                         },
                                                         onLongClick = {
                                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                             actionTargetApp = app
                                                         },
-                                                        modifier = Modifier.weight(1f),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .onGloballyPositioned { coords ->
+                                                                tileBounds = coords.boundsInWindow()
+                                                            },
                                                     )
                                                 }
                                                 repeat(cols - rowApps.size) {
@@ -1208,54 +1230,75 @@ fun SpotlightOverlay(
                                         iconPackPackage = pack,
                                         overrideSpec = state.iconOverrides[app.key],
                                     )
-                                    SwipeableAppSearchResultRow(
-                                        app = app,
-                                        displayLabel = displayLabel,
-                                        iconBitmap = bmp,
-                                        iconShape = iconShape,
-                                        monochromeEnabled = state.settings.monochromeIcons,
-                                        iconVisualStyle = effectiveIconStyle,
-                                        badgeCount = badgeCounts[app.key.packageName] ?: 0,
-                                        resetKey = localQuery.text,
-                                        isRevealed = revealedRowKey == app.key,
-                                        onRevealChange = { revealed ->
-                                            revealedRowKey = if (revealed) {
-                                                app.key
-                                            } else if (revealedRowKey == app.key) {
-                                                null
-                                            } else {
-                                                revealedRowKey
-                                            }
-                                        },
-                                        onLaunch = {
-                                            viewModel.commitQueryToHistoryIfEnabled()
-                                            dismissWithFocusClear()
-                                            onLaunchApp(app.key)
-                                        },
-                                        onLongClick = {
-                                            actionTargetApp = app
-                                        },
-                                        onQuickAction = { action ->
-                                            when (action) {
-                                                SpotlightQuickAction.ADD_TO_HOME -> {
-                                                    if (state.settings.desktopLocked) {
-                                                        onShowMessage(lockedNotice)
-                                                    } else {
-                                                        viewModel.addAppToWorkspace(app, isTablet) { added ->
-                                                            onShowMessage(if (added) addedNotice else fullNotice)
+                                    var rowBounds by remember { mutableStateOf(ComposeRect.Zero) }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onGloballyPositioned { coords ->
+                                                rowBounds = coords.boundsInWindow()
+                                            },
+                                    ) {
+                                        SwipeableAppSearchResultRow(
+                                            app = app,
+                                            displayLabel = displayLabel,
+                                            iconBitmap = bmp,
+                                            iconShape = iconShape,
+                                            monochromeEnabled = state.settings.monochromeIcons,
+                                            iconVisualStyle = effectiveIconStyle,
+                                            badgeCount = badgeCounts[app.key.packageName] ?: 0,
+                                            resetKey = localQuery.text,
+                                            isRevealed = revealedRowKey == app.key,
+                                            onRevealChange = { revealed ->
+                                                revealedRowKey = if (revealed) {
+                                                    app.key
+                                                } else if (revealedRowKey == app.key) {
+                                                    null
+                                                } else {
+                                                    revealedRowKey
+                                                }
+                                            },
+                                            onLaunch = {
+                                                viewModel.commitQueryToHistoryIfEnabled()
+                                                dismissWithFocusClear()
+                                                if (onLaunchAppWithBounds != null && rowBounds.width > 0f && rowBounds.height > 0f) {
+                                                    onLaunchAppWithBounds(
+                                                        app.key,
+                                                        AndroidRect(
+                                                            rowBounds.left.toInt(),
+                                                            rowBounds.top.toInt(),
+                                                            rowBounds.right.toInt(),
+                                                            rowBounds.bottom.toInt(),
+                                                        ),
+                                                    )
+                                                } else {
+                                                    onLaunchApp(app.key)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                actionTargetApp = app
+                                            },
+                                            onQuickAction = { action ->
+                                                when (action) {
+                                                    SpotlightQuickAction.ADD_TO_HOME -> {
+                                                        if (state.settings.desktopLocked) {
+                                                            onShowMessage(lockedNotice)
+                                                        } else {
+                                                            viewModel.addAppToWorkspace(app, isTablet) { added ->
+                                                                onShowMessage(if (added) addedNotice else fullNotice)
+                                                            }
                                                         }
                                                     }
+                                                    SpotlightQuickAction.APP_INFO -> {
+                                                        dismissWithFocusClear()
+                                                        viewModel.openAppInfo(app.key)
+                                                    }
+                                                    SpotlightQuickAction.UNINSTALL -> {
+                                                        uninstallConfirmTarget = app
+                                                    }
                                                 }
-                                                SpotlightQuickAction.APP_INFO -> {
-                                                    dismissWithFocusClear()
-                                                    viewModel.openAppInfo(app.key)
-                                                }
-                                                SpotlightQuickAction.UNINSTALL -> {
-                                                    uninstallConfirmTarget = app
-                                                }
-                                            }
-                                        },
-                                    )
+                                            },
+                                        )
+                                    }
                                 }
                             }
 

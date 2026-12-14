@@ -728,6 +728,8 @@ class SettingsViewModelTest {
         assertTrue(SettingsSection.APPEARANCE in filterSettingsSections("preset gaya"))
         assertTrue(SettingsSection.GESTURES in filterSettingsSections("pinch"))
         assertTrue(SettingsSection.GESTURES in filterSettingsSections("cubit"))
+        assertTrue(SettingsSection.GESTURES in filterSettingsSections("guide"))
+        assertTrue(SettingsSection.GESTURES in filterSettingsSections("panduan"))
     }
 }
 

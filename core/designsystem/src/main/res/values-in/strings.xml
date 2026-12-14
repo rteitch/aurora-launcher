@@ -561,4 +561,11 @@
     <string name="style_preset_applied_notice">Gaya %1$s diterapkan</string>
     <string name="icon_override_open_settings">Buka Pengaturan Ikon</string>
     <string name="home_pinch_pages_hint">Cubit ke dalam di Home untuk membuka Edit Halaman</string>
+
+    <!-- v2.7 Panduan Gestur Cepat -->
+    <string name="settings_gesture_guide_title">Panduan Gestur Cepat</string>
+    <string name="settings_gesture_guide_pinch">Cubit ke dalam di Home untuk kelola halaman</string>
+    <string name="settings_gesture_guide_long_press_space">Tekan lama ruang kosong untuk Wallpaper &amp; Gaya</string>
+    <string name="settings_gesture_guide_app_swipe">Tekan lama ikon aplikasi untuk Aksi Cepat &amp; Geser Atas</string>
+    <string name="settings_gesture_guide_edges">Geser turun atau naik di mana saja untuk Cari &amp; Pustaka</string>
 </resources>

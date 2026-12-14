@@ -104,7 +104,12 @@ class OnboardingViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 refreshDefaultRoleState()
-                settingsRepository.updateSettings { it.copy(onboardingCompleted = true) }
+                settingsRepository.updateSettings { cur ->
+                    cur.copy(
+                        onboardingCompleted = true,
+                        showBottomSearchPill = true,
+                    )
+                }
                 onDone()
             } catch (t: Throwable) {
                 completionDispatched = false

@@ -7,6 +7,7 @@ import app.aurora.launcher.core.designsystem.shouldShowPreviewDock
 import app.aurora.launcher.core.model.GridPreset
 import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.LauncherStylePreset
 import app.aurora.launcher.core.model.ThemeMode
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.platform.RoleGateway
@@ -86,6 +87,11 @@ class OnboardingViewModelTest {
 
         assertTrue(completed)
         assertTrue(viewModel.uiState.value.settings.onboardingCompleted)
+        assertTrue(viewModel.uiState.value.settings.showBottomSearchPill)
+        assertEquals(
+            LauncherStylePreset.AURORA_FLAGSHIP,
+            viewModel.uiState.value.settings.matchingStylePreset(),
+        )
         assertTrue(viewModel.uiState.value.isDefaultHome)
     }
 

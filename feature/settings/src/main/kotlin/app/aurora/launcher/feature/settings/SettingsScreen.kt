@@ -53,6 +53,9 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.SwipeVertical
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -192,7 +195,7 @@ data object PrivacyPolicyRoute
 @Serializable
 data object OpenSourceLicensesRoute
 
-internal enum class SettingsSection(
+enum class SettingsSection(
     val itemKey: String,
     val jumpLabelRes: Int,
     val searchKeywords: List<String>,
@@ -240,10 +243,10 @@ internal enum class SettingsSection(
             "gesture", "gestures", "search", "spotlight", "swipe", "swipe down", "swipe up",
             "double tap", "pinch", "edit pages", "lock screen", "notification", "control panel", "quick controls",
             "app library", "recommended", "recommendations", "contextual", "history",
-            "contacts", "system settings",
+            "contacts", "system settings", "guide", "reference", "cheat sheet",
             "gestur", "pencarian", "geser", "geser turun", "geser atas", "ketuk dua kali", "cubit", "halaman",
             "kunci layar", "notifikasi", "kontrol cepat", "rekomendasi", "kontekstual",
-            "riwayat", "kontak", "pengaturan sistem",
+            "riwayat", "kontak", "pengaturan sistem", "panduan",
         ),
     ),
     PRIVACY(
@@ -717,6 +720,8 @@ fun SettingsOverlay(
     isTabletViewport: Boolean,
     versionName: String,
     onClose: () -> Unit,
+    initialSection: SettingsSection? = null,
+    onInitialSectionConsumed: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     if (!visible) return
@@ -747,6 +752,8 @@ fun SettingsOverlay(
                 isTabletViewport = isTabletViewport,
                 versionName = versionName,
                 viewModel = viewModel,
+                initialSection = initialSection,
+                onInitialSectionConsumed = onInitialSectionConsumed,
                 onClose = onClose,
                 onOpenHiddenApps = { navController.navigate(HiddenAppsRoute) },
                 onOpenLockedApps = { navController.navigate(LockedAppsRoute) },
@@ -796,6 +803,8 @@ private fun SettingsMainContent(
     isTabletViewport: Boolean,
     versionName: String,
     viewModel: SettingsViewModel,
+    initialSection: SettingsSection? = null,
+    onInitialSectionConsumed: () -> Unit = {},
     onClose: () -> Unit,
     onOpenHiddenApps: () -> Unit,
     onOpenLockedApps: () -> Unit,
@@ -810,6 +819,7 @@ private fun SettingsMainContent(
     val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val pillRowState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -828,8 +838,25 @@ private fun SettingsMainContent(
         }
     }
 
+    LaunchedEffect(initialSection) {
+        if (initialSection != null) {
+            if (searchQuery.text.isNotEmpty()) {
+                searchQuery = TextFieldValue("")
+            }
+            listState.scrollToItem(initialSection.ordinal)
+            pillRowState.animateScrollToItem(initialSection.ordinal)
+            onInitialSectionConsumed()
+        }
+    }
+
+    LaunchedEffect(activeJumpSection, isSearching) {
+        if (!isSearching) {
+            pillRowState.animateScrollToItem(activeJumpSection.ordinal)
+        }
+    }
+
     LaunchedEffect(searchQuery.text) {
-        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+        if (searchQuery.text.isNotEmpty() && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
             listState.scrollToItem(0)
         }
     }
@@ -1042,6 +1069,7 @@ private fun SettingsMainContent(
 
             if (!isSearching) {
                 LazyRow(
+                    state = pillRowState,
                     horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                     contentPadding = PaddingValues(horizontal = AuroraSpacing.md),
                     modifier = Modifier
@@ -1881,12 +1909,49 @@ private fun SettingsMainContent(
                                 )
                             }
                         }
-                        Text(
-                            text = stringResource(R.string.home_pinch_pages_hint),
-                            style = AuroraTypography.bodySmall,
-                            color = palette.onSurfaceSecondary,
-                            modifier = Modifier.padding(top = AuroraSpacing.xs),
-                        )
+                        val guideShape = RoundedCornerShape(AuroraRadii.input)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = AuroraSpacing.sm)
+                                .clip(guideShape)
+                                .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.58f else 0.72f))
+                                .border(1.dp, palette.outline.copy(alpha = 0.24f), guideShape)
+                                .padding(AuroraSpacing.sm),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_gesture_guide_title),
+                                style = AuroraTypography.labelLarge,
+                                color = palette.accent,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            val guideItems = listOf(
+                                Icons.Outlined.Layers to R.string.settings_gesture_guide_pinch,
+                                Icons.Outlined.Wallpaper to R.string.settings_gesture_guide_long_press_space,
+                                Icons.Outlined.TouchApp to R.string.settings_gesture_guide_app_swipe,
+                                Icons.Outlined.SwipeVertical to R.string.settings_gesture_guide_edges,
+                            )
+                            guideItems.forEach { (guideIcon, textRes) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(
+                                        imageVector = guideIcon,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(textRes),
+                                        style = AuroraTypography.bodySmall,
+                                        color = palette.onSurface,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 }

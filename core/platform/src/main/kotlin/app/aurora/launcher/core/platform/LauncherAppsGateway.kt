@@ -139,24 +139,27 @@ open class LauncherAppsGateway(
         }
         val targetView = activeRootView?.get()
             ?: currentActivityRef?.get()?.window?.decorView
-        return if (targetView != null && targetView.isAttachedToWindow) {
-            ActivityOptions.makeScaleUpAnimation(
+        if (targetView == null || !targetView.isAttachedToWindow) {
+            return null
+        }
+        return runCatching {
+            ActivityOptions.makeClipRevealAnimation(
                 targetView,
                 sourceBounds.left,
                 sourceBounds.top,
                 sourceBounds.width(),
                 sourceBounds.height(),
             ).toBundle()
-        } else if (context != null) {
-            ActivityOptions.makeClipRevealAnimation(
-                android.view.View(context),
-                sourceBounds.left,
-                sourceBounds.top,
-                sourceBounds.width(),
-                sourceBounds.height(),
-            ).toBundle()
-        } else {
-            null
+        }.getOrElse {
+            runCatching {
+                ActivityOptions.makeScaleUpAnimation(
+                    targetView,
+                    sourceBounds.left,
+                    sourceBounds.top,
+                    sourceBounds.width(),
+                    sourceBounds.height(),
+                ).toBundle()
+            }.getOrNull()
         }
     }
 

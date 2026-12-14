@@ -1026,4 +1026,32 @@ class LauncherShellViewModelTest {
             .maxOrNull() ?: -1
         assertEquals(3, maxCol)
     }
+
+    @Test
+    fun `openIconSettings deep-links settingsInitialSection to ICONS and clears on consume or close`() = runTest {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.openIconSettings()
+        advanceUntilIdle()
+
+        assertEquals(ShellOverlay.Settings, viewModel.uiState.value.overlay)
+        assertEquals(
+            app.aurora.launcher.feature.settings.SettingsSection.ICONS,
+            viewModel.uiState.value.settingsInitialSection,
+        )
+
+        viewModel.consumeSettingsInitialSection()
+        advanceUntilIdle()
+        assertEquals(null, viewModel.uiState.value.settingsInitialSection)
+
+        viewModel.openIconSettings()
+        advanceUntilIdle()
+        viewModel.closeOverlay()
+        advanceUntilIdle()
+        assertEquals(ShellOverlay.None, viewModel.uiState.value.overlay)
+        assertEquals(null, viewModel.uiState.value.settingsInitialSection)
+    }
 }

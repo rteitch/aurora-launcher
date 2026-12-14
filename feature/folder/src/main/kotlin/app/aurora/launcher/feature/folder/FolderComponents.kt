@@ -106,6 +106,10 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Rect as ComposeRect
+import android.graphics.Rect as AndroidRect
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -850,6 +854,7 @@ fun FolderOverlayModal(
     iconVisualStyle: IconVisualStyle? = null,
     onAddAppsToFolder: ((ItemId, List<ComponentKey>) -> Unit)? = null,
     onOpenIconSettings: (() -> Unit)? = null,
+    onAppClickWithBounds: ((ComponentKey, AndroidRect) -> Unit)? = null,
 ) {
     val visible = folder != null
     val reduceMotion = AuroraTheme.reduceMotion
@@ -1332,6 +1337,7 @@ fun FolderOverlayModal(
                                     overrideSpec = iconOverrides[child.component],
                                 )
                                 val badge = badgeCounts[child.component.packageName] ?: 0
+                                var tileBounds by remember { mutableStateOf(ComposeRect.Zero) }
                                 AppIconTile(
                                     label = label,
                                     iconBitmap = bmp,
@@ -1351,8 +1357,25 @@ fun FolderOverlayModal(
                                             true
                                         },
                                     ),
-                                    onClick = { onAppClick(child.component) },
+                                    onClick = {
+                                        if (onAppClickWithBounds != null && tileBounds.width > 0f && tileBounds.height > 0f) {
+                                            onAppClickWithBounds(
+                                                child.component,
+                                                AndroidRect(
+                                                    tileBounds.left.toInt(),
+                                                    tileBounds.top.toInt(),
+                                                    tileBounds.right.toInt(),
+                                                    tileBounds.bottom.toInt(),
+                                                ),
+                                            )
+                                        } else {
+                                            onAppClick(child.component)
+                                        }
+                                    },
                                     onLongClick = { selectedChildForAction = child },
+                                    modifier = Modifier.onGloballyPositioned { coords ->
+                                        tileBounds = coords.boundsInWindow()
+                                    },
                                 )
                             }
                         }

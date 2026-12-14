@@ -3,9 +3,9 @@
   <h1>Aurora Launcher</h1>
   <p>A fast, zero-telemetry native Android home launcher built with Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.6.0/aurora-launcher-v2.6.0.apk"><strong>Download APK v2.6.0 (GitHub Release)</strong></a>
+    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.7.0/aurora-launcher-v2.7.0.apk"><strong>Download APK v2.7.0 (GitHub Release)</strong></a>
     &nbsp;&middot;&nbsp;
-    <a href="releases/aurora-launcher-v2.6.0.apk"><strong>Repository APK Mirror</strong></a>
+    <a href="releases/aurora-launcher-v2.7.0.apk"><strong>Repository APK Mirror</strong></a>
     &nbsp;&middot;&nbsp;
     <a href="DESIGN.md"><strong>Design System</strong></a>
     &nbsp;&middot;&nbsp;
@@ -21,18 +21,41 @@ Aurora Launcher organizes installed Android apps into a calm spatial grid with c
 
 ## Release Package
 
-Download and install the signed `v2.6.0` (`versionCode = 21`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
+Download and install the signed `v2.7.0` (`versionCode = 22`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
 
 | Edition | Download Asset | Size and SHA-256 (measured) | Play Protect Sideload Compatibility |
 | :--- | :--- | :--- | :--- |
-| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.6.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.6.0/aurora-launcher-v2.6.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.6.0.apk) | `3.04 MB` (`3,191,840` bytes)<br />`cca5bff06056a3c0d936c6868741c7113dff098b2e06d98e9508e5e037b3624b` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
-| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.6.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.6.0/aurora-launcher-v2.6.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.6.0-full.apk) | `3.04 MB` (`3,192,004` bytes)<br />`13464a30d3c155624ee903fc7218c3d29fe02112793723d9c4eb5beac9937629` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.6.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
+| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.7.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.7.0/aurora-launcher-v2.7.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.7.0.apk) | `3.05 MB` (`3,194,256` bytes)<br />`2b5befbe430ccd3555db3bdf74a21eaee88a7003c3e4395fe5222f811b92eafe` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
+| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.7.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.7.0/aurora-launcher-v2.7.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.7.0-full.apk) | `3.06 MB` (`3,210,804` bytes)<br />`48d10242eefa44499dfcc841f485d159ad6d6505ec8be6a372a187decc42b83e` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.7.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
 
 On first installation from GitHub, Android Play Protect may show a standard unrecognized-developer prompt because the open-source signing key is distributed outside Google Play. Tap **More details** and choose **Install anyway** to finish installing. Devices upgrading from debug-signed `v1.1.0` must uninstall `v1.1.0` once before installing release-signed versions.
 
 ## Application Screenshots
 
 All screenshots below were captured from the running application on an Android 17 (`ps16k`, `16,384` byte page size) device image (measured).
+
+### v2.7.0 Highlights: Icon-Origin Clip-Reveal, System Wallpaper Parallax, Direct Icons Deep-Link & Gesture Reference
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/79_v27_fresh_aurora_flagship_home.png" width="195" alt="Fresh post-onboarding Home landing directly in Aurora Flagship with frameless Smart Glance, battery pill, and Bottom Search Pill" /><br />
+      <sub><strong>Aurora Flagship First-Run</strong><br />Fresh installs land directly in frameless Glance, Bottom Search Pill, and clip-reveal transitions.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/80_v27_icon_settings_deeplink.png" width="195" alt="Launcher Settings deep-linked directly to Icons and Packs with the Icons pill highlighted" /><br />
+      <sub><strong>Direct Icons Deep-Link</strong><br />Open Icon Settings jumps straight to Icons & Packs with synchronized jump pill scroll.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/81_v27_gesture_quick_reference.png" width="195" alt="Quick Gesture Reference card inside Gestures listing Pinch-In, Long-Press Space, App Swipe-Up, and vertical edge gestures" /><br />
+      <sub><strong>Quick Gesture Reference</strong><br />Scannable 4-item gesture cheat sheet inside Gestures plus System Wallpaper parallax sync.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/82_v27_settings_flagship_active.png" width="195" alt="Launcher Settings Appearance showing Aurora Flagship active with checkmark immediately after onboarding" /><br />
+      <sub><strong>Active Preset Parity</strong><br />Aurora Flagship preset highlights active immediately on fresh installs with 1:1 live preview.</sub>
+    </td>
+  </tr>
+</table>
 
 ### v2.6.0 Highlights: Unified Search Pills, 1-Tap Style Presets, Airy A-Z Library, Actionable Icon Settings & Pinch-In Pages
 
@@ -544,7 +567,7 @@ All figures below were measured on an Android 17 (`ps16k`, `16,384` byte page si
 
 | Metric | Target Budget | Measured Value | Status |
 | :--- | :--- | :--- | :--- |
-| Minified Release APK Size | `<= 15.0 MB` | `3.04 MB` (`3,191,840` bytes `sideload`, `3,192,004` bytes `full`) | Pass |
+| Minified Release APK Size | `<= 15.0 MB` | `3.05 MB` (`3,194,256` bytes `sideload`), `3.06 MB` (`3,210,804` bytes `full`) | Pass |
 | Cold Start (`am start -W`, median of 5) | `< 700 ms` | `672 ms` | Pass |
 | Warm Resume (`KEYCODE_HOME`, median of 5) | `< 150 ms` | `98.5 ms` | Pass |
 | Idle Resident Memory (`dumpsys meminfo` Total PSS) | `< 110 MB` | `52.13 MB` | Pass |

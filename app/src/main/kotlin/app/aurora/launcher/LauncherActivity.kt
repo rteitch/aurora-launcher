@@ -68,6 +68,7 @@ import app.aurora.launcher.core.model.ViewportClassifier
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.BiometricAuthGateway
+import app.aurora.launcher.core.platform.SystemWallpaperParallax
 import app.aurora.launcher.core.platform.rememberDepthTiltState
 import app.aurora.launcher.receiver.AuroraDeviceAdminReceiver
 import app.aurora.launcher.feature.applibrary.AppLibraryPage
@@ -362,6 +363,29 @@ private fun LauncherShell(
                 }
             }
 
+            val visibleSystemWallpaperPages = remember(state.workspace, state.settings.hiddenPageIds) {
+                val pages = state.workspace?.pages.orEmpty()
+                val visible = pages.count { it.id.value !in state.settings.hiddenPageIds }
+                visible.coerceAtLeast(1)
+            }
+            LaunchedEffect(
+                showSystemWallpaper,
+                visibleSystemWallpaperPages,
+                wallpaperParallaxFraction,
+                state.settings.wallpaperParallaxEnabled,
+                resumeTick,
+            ) {
+                if (showSystemWallpaper) {
+                    SystemWallpaperParallax.dispatchOffset(
+                        context = activity,
+                        windowToken = activity.window?.decorView?.windowToken,
+                        pageCount = visibleSystemWallpaperPages,
+                        parallaxFraction = wallpaperParallaxFraction,
+                        parallaxEnabled = state.settings.wallpaperParallaxEnabled,
+                    )
+                }
+            }
+
             LaunchedEffect(
                 showSystemWallpaper,
                 isBlurOverlayOpen,
@@ -489,6 +513,7 @@ private fun LauncherShell(
                         },
                         onOpenWidgetPicker = viewModel::openWidgetPicker,
                         onOpenSettings = viewModel::openSettings,
+                        onOpenIconSettings = viewModel::openIconSettings,
                         onShowMessage = viewModel::showMessage,
                         onDoubleTapAction = handleDoubleTapAction,
                         onAppLibraryPageChanged = { isOnAppLibraryPage = it },
@@ -580,7 +605,8 @@ private fun LauncherShell(
                                 badgeCounts = state.badgeCounts,
                                 onLaunchApp = launchHandler,
                                 onShowMessage = viewModel::showMessage,
-                                onOpenIconSettings = viewModel::openSettings,
+                                onOpenIconSettings = viewModel::openIconSettings,
+                                onLaunchAppWithBounds = launchWithBoundsHandler,
                             )
                         },
                     )
@@ -661,7 +687,8 @@ private fun LauncherShell(
                 onAuthenticateBiometric = authenticateBiometric,
                 customAppLabels = state.settings.customAppLabels,
                 onRenameApp = viewModel::setCustomAppLabel,
-                onOpenIconSettings = viewModel::openSettings,
+                onOpenIconSettings = viewModel::openIconSettings,
+                onAppClickWithBounds = launchWithBoundsHandler,
             )
 
             val activeSpotlight = state.overlay as? ShellOverlay.Spotlight
@@ -674,7 +701,8 @@ private fun LauncherShell(
                 onLaunchApp = launchHandler,
                 onLaunchShortcut = launchTargetHandler,
                 onShowMessage = viewModel::showMessage,
-                onOpenIconSettings = viewModel::openSettings,
+                onOpenIconSettings = viewModel::openIconSettings,
+                onLaunchAppWithBounds = launchWithBoundsHandler,
             )
 
             AnimatedVisibility(
@@ -688,7 +716,8 @@ private fun LauncherShell(
                     onLaunchApp = launchHandler,
                     onShowMessage = viewModel::showMessage,
                     onDismissModal = viewModel::closeOverlay,
-                    onOpenIconSettings = viewModel::openSettings,
+                    onOpenIconSettings = viewModel::openIconSettings,
+                    onLaunchAppWithBounds = launchWithBoundsHandler,
                 )
             }
 
@@ -720,6 +749,8 @@ private fun LauncherShell(
                 visible = state.overlay is ShellOverlay.Settings,
                 isTabletViewport = isTabletViewport,
                 versionName = installedVersionName,
+                initialSection = state.settingsInitialSection,
+                onInitialSectionConsumed = viewModel::consumeSettingsInitialSection,
                 onClose = viewModel::closeOverlay,
             )
 

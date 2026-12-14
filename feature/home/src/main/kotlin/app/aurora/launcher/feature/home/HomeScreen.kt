@@ -299,6 +299,7 @@ fun HomeScreen(
     onExpandNotificationShade: () -> Unit = {},
     onOpenWidgetPicker: (app.aurora.launcher.core.model.PageId?) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenIconSettings: (() -> Unit)? = null,
     onShowMessage: (String) -> Unit,
     onDoubleTapAction: ((DoubleTapAction) -> Unit)? = null,
     onAppLibraryPageChanged: (Boolean) -> Unit = {},
@@ -3416,7 +3417,7 @@ fun HomeScreen(
                 onShowMessage(iconResetNotice)
                 iconOverrideTarget = null
             },
-            onOpenIconSettings = onOpenSettings,
+            onOpenIconSettings = onOpenIconSettings ?: onOpenSettings,
         )
     }
 

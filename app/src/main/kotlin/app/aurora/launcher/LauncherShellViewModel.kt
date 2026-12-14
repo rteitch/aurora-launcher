@@ -34,6 +34,7 @@ import app.aurora.launcher.core.platform.NotificationBadgeGateway
 import app.aurora.launcher.core.platform.NotificationBadgeStore
 import app.aurora.launcher.core.platform.RoleGateway
 import app.aurora.launcher.core.platform.WallpaperGateway
+import app.aurora.launcher.feature.settings.SettingsSection
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +73,7 @@ data class ShellUiState(
     val systemWallpaperIsLight: Boolean? = null,
     val isCustomWallpaperAvailable: Boolean = false,
     val iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
+    val settingsInitialSection: SettingsSection? = null,
 ) {
     fun folderUnreadCount(folder: WorkspaceItem.Folder): Int {
         if (!settings.notificationBadgesEnabled) return 0
@@ -110,6 +112,7 @@ class LauncherShellViewModel @Inject constructor(
     private val isDefaultFlow = MutableStateFlow(roleGateway.isDefaultHomeLauncher())
     private val homeSignalFlow = MutableStateFlow(0)
     private val snackbarFlow = MutableStateFlow<String?>(null)
+    private val settingsInitialSectionFlow = MutableStateFlow<SettingsSection?>(null)
     private val reflowMutex = Mutex()
     private val _biometricPromptFlow = MutableStateFlow<BiometricPromptRequest?>(null)
     val biometricPromptFlow: StateFlow<BiometricPromptRequest?> = _biometricPromptFlow.asStateFlow()
@@ -149,6 +152,7 @@ class LauncherShellViewModel @Inject constructor(
         val badges: Map<String, Int>,
         val badgeRevoked: Boolean,
         val homeSignal: Int,
+        val settingsInitialSection: SettingsSection?,
     )
 
     private val uiSliceFlow = combine(
@@ -157,8 +161,17 @@ class LauncherShellViewModel @Inject constructor(
         badgeStore.countsByPackage,
         badgeStore.listenerRevokedNoticePending,
         homeSignalFlow,
-    ) { overlay, widgetPage, badges, revoked, signal ->
-        UiSlice(overlay, widgetPage, badges, revoked, signal)
+        settingsInitialSectionFlow,
+    ) { args: Array<Any?> ->
+        @Suppress("UNCHECKED_CAST")
+        UiSlice(
+            overlay = args[0] as ShellOverlay,
+            widgetPageId = args[1] as PageId?,
+            badges = args[2] as Map<String, Int>,
+            badgeRevoked = args[3] as Boolean,
+            homeSignal = args[4] as Int,
+            settingsInitialSection = args[5] as SettingsSection?,
+        )
     }
 
     val uiState: StateFlow<ShellUiState> = combine(
@@ -191,6 +204,7 @@ class LauncherShellViewModel @Inject constructor(
             systemWallpaperIsLight = sysWallLight,
             isCustomWallpaperAvailable = customAvailable,
             iconOverrides = overrides,
+            settingsInitialSection = ui.settingsInitialSection,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -478,7 +492,21 @@ class LauncherShellViewModel @Inject constructor(
     }
 
     fun openSettings() {
+        settingsInitialSectionFlow.value = null
         overlayFlow.value = ShellOverlay.Settings
+    }
+
+    fun openSettings(initialSection: SettingsSection?) {
+        settingsInitialSectionFlow.value = initialSection
+        overlayFlow.value = ShellOverlay.Settings
+    }
+
+    fun openIconSettings() {
+        openSettings(SettingsSection.ICONS)
+    }
+
+    fun consumeSettingsInitialSection() {
+        settingsInitialSectionFlow.value = null
     }
 
     fun openAppLibraryModal() {
@@ -486,6 +514,7 @@ class LauncherShellViewModel @Inject constructor(
     }
 
     fun closeOverlay() {
+        settingsInitialSectionFlow.value = null
         overlayFlow.value = ShellOverlay.None
     }
 
