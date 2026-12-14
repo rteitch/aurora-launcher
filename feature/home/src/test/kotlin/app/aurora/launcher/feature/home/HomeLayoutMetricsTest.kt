@@ -16,6 +16,7 @@ import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -644,5 +645,163 @@ class HomeLayoutMetricsTest {
         )
         assertEquals(mapOf(1 to 0, 2 to 1, 4 to 2), widgetMap)
         assertEquals(3, widgetSpan)
+    }
+
+    @Test
+    fun `shouldShowHomePageIndicator hides dots in focus list and single-page modes`() {
+        assertFalse(HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(1, HomeLayoutStyle.FOCUS_LIST))
+        assertFalse(HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(2, HomeLayoutStyle.FOCUS_LIST))
+        assertFalse(HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(5, HomeLayoutStyle.FOCUS_LIST))
+
+        assertFalse(HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(0, HomeLayoutStyle.CLASSIC_GRID))
+        assertFalse(HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(1, HomeLayoutStyle.CLASSIC_GRID))
+        assertTrue(HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(2, HomeLayoutStyle.CLASSIC_GRID))
+        assertTrue(HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(4, HomeLayoutStyle.CLASSIC_GRID))
+
+        assertFalse(HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(1, HomeLayoutStyle.THUMB_REACH))
+        assertTrue(HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(2, HomeLayoutStyle.THUMB_REACH))
+        assertTrue(HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(3, HomeLayoutStyle.THUMB_REACH))
+    }
+
+    @Test
+    fun `buildFocusListAlphabetIndex groups visible apps by effective label with accurate list offsets`() {
+        val empty = HomeLayoutMetricsCalculator.buildFocusListAlphabetIndex(emptyList())
+        assertTrue(empty.sections.isEmpty())
+        assertTrue(empty.sectionIndexByLetter.isEmpty())
+
+        val camera = AppEntry(
+            key = ComponentKey("app.camera", "Main", 0L),
+            label = "Camera",
+            sortKey = "camera",
+            libraryGroup = LibraryGroup.PHOTO_VIDEO,
+        )
+        val calendar = AppEntry(
+            key = ComponentKey("app.calendar", "Main", 0L),
+            label = "Calendar",
+            sortKey = "calendar",
+            libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE,
+        )
+        val eclair = AppEntry(
+            key = ComponentKey("app.eclair", "Main", 0L),
+            label = "Éclair Notes",
+            sortKey = "eclair notes",
+            libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE,
+        )
+        val onePass = AppEntry(
+            key = ComponentKey("app.onepass", "Main", 0L),
+            label = "1Password",
+            sortKey = "1password",
+            libraryGroup = LibraryGroup.UTILITIES,
+        )
+        val hiddenVault = AppEntry(
+            key = ComponentKey("app.vault", "Main", 0L),
+            label = "Vault",
+            sortKey = "vault",
+            libraryGroup = LibraryGroup.UTILITIES,
+            isHidden = true,
+        )
+        val renamed = AppEntry(
+            key = ComponentKey("app.spotify", "Main", 0L),
+            label = "Spotify",
+            sortKey = "spotify",
+            libraryGroup = LibraryGroup.ENTERTAINMENT,
+        )
+
+        val index = HomeLayoutMetricsCalculator.buildFocusListAlphabetIndex(
+            apps = listOf(onePass, camera, hiddenVault, eclair, calendar, renamed),
+            labelOf = { entry -> if (entry.key == renamed.key) "Aura Music" else entry.label },
+        )
+
+        assertEquals(listOf("A", "C", "E", "#"), index.sections.map { it.letter })
+        assertEquals(listOf(renamed.key), index.sections[0].apps.map { it.key })
+        assertEquals(0, index.sections[0].listItemIndex)
+
+        assertEquals(listOf(calendar.key, camera.key), index.sections[1].apps.map { it.key })
+        assertEquals(2, index.sections[1].listItemIndex)
+
+        assertEquals(listOf(eclair.key), index.sections[2].apps.map { it.key })
+        assertEquals(5, index.sections[2].listItemIndex)
+
+        assertEquals(listOf(onePass.key), index.sections[3].apps.map { it.key })
+        assertEquals(7, index.sections[3].listItemIndex)
+
+        assertEquals(mapOf("A" to 0, "C" to 2, "E" to 5, "#" to 7), index.sectionIndexByLetter)
+
+        val offsetIndex = HomeLayoutMetricsCalculator.buildFocusListAlphabetIndex(
+            apps = listOf(calendar, onePass),
+            headerItemOffset = 1,
+        )
+        assertEquals(mapOf("C" to 1, "#" to 3), offsetIndex.sectionIndexByLetter)
+    }
+
+    @Test
+    fun `resolveFocusListSectionIndex returns exact section or nearest populated fallback`() {
+        assertNull(HomeLayoutMetricsCalculator.resolveFocusListSectionIndex("A", emptyList()))
+
+        val apps = listOf(
+            AppEntry(
+                key = ComponentKey("app.cal", "Main", 0L),
+                label = "Calendar",
+                sortKey = "calendar",
+                libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE,
+            ),
+            AppEntry(
+                key = ComponentKey("app.cam", "Main", 0L),
+                label = "Camera",
+                sortKey = "camera",
+                libraryGroup = LibraryGroup.PHOTO_VIDEO,
+            ),
+            AppEntry(
+                key = ComponentKey("app.spot", "Main", 0L),
+                label = "Spotify",
+                sortKey = "spotify",
+                libraryGroup = LibraryGroup.ENTERTAINMENT,
+            ),
+            AppEntry(
+                key = ComponentKey("app.num", "Main", 0L),
+                label = "1Password",
+                sortKey = "1password",
+                libraryGroup = LibraryGroup.UTILITIES,
+            ),
+        )
+        val sections = HomeLayoutMetricsCalculator.buildFocusListAlphabetIndex(apps).sections
+        // Sections: C -> 0 (header + 2 apps), S -> 3 (header + 1 app), # -> 5 (header + 1 app)
+        assertEquals(0, HomeLayoutMetricsCalculator.resolveFocusListSectionIndex("C", sections))
+        assertEquals(0, HomeLayoutMetricsCalculator.resolveFocusListSectionIndex(" c ", sections))
+        assertEquals(3, HomeLayoutMetricsCalculator.resolveFocusListSectionIndex("S", sections))
+        assertEquals(5, HomeLayoutMetricsCalculator.resolveFocusListSectionIndex("#", sections))
+
+        // Nearest neighbor fallbacks
+        assertEquals(0, HomeLayoutMetricsCalculator.resolveFocusListSectionIndex("A", sections))
+        assertEquals(0, HomeLayoutMetricsCalculator.resolveFocusListSectionIndex("D", sections))
+        assertEquals(3, HomeLayoutMetricsCalculator.resolveFocusListSectionIndex("R", sections))
+        assertEquals(5, HomeLayoutMetricsCalculator.resolveFocusListSectionIndex("Z", sections))
+        assertEquals(0, HomeLayoutMetricsCalculator.resolveFocusListSectionIndex("?", sections))
+    }
+
+    @Test
+    fun `selectFocusListRailLetters returns full alphabet when tall and compact subset when short`() {
+        val full = HomeLayoutMetricsCalculator.selectFocusListRailLetters(
+            maxHeightDp = 360,
+            populatedLetters = setOf("A", "C"),
+        )
+        assertEquals(27, full.size)
+        assertEquals("A", full.first())
+        assertEquals("#", full.last())
+
+        val sparseShort = HomeLayoutMetricsCalculator.selectFocusListRailLetters(
+            maxHeightDp = 220,
+            populatedLetters = setOf("M", "A", "#"),
+        )
+        assertEquals(listOf("A", "M", "#"), sparseShort)
+
+        val densePopulated = ('A'..'T').map { it.toString() }.toSet()
+        val denseShort = HomeLayoutMetricsCalculator.selectFocusListRailLetters(
+            maxHeightDp = 220,
+            populatedLetters = densePopulated,
+        )
+        assertTrue(denseShort.size <= 16)
+        assertEquals("A", denseShort.first())
+        assertEquals("#", denseShort.last())
     }
 }

@@ -516,6 +516,21 @@ class LauncherShellViewModel @Inject constructor(
         }
     }
 
+    fun addAppsToFolder(
+        folderId: ItemId,
+        components: List<ComponentKey>,
+        onResult: (Int) -> Unit = {},
+    ) {
+        if (uiState.value.settings.desktopLocked || components.isEmpty()) {
+            onResult(0)
+            return
+        }
+        viewModelScope.launch {
+            val added = workspaceRepository.addAppsToFolder(folderId, components)
+            onResult(added)
+        }
+    }
+
     fun removeChildFromFolder(childItemId: ItemId) {
         if (uiState.value.settings.desktopLocked) return
         val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1

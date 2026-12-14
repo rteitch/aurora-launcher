@@ -20,6 +20,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -212,6 +213,21 @@ class ControlPanelViewModelTest {
         assertEquals(1, refreshedCount)
         assertTrue(viewModel.state.value.canWriteSettings)
         assertEquals(8, viewModel.state.value.mediaVolume)
+    }
+
+    @Test
+    fun `computeBatteryPercent and shouldDismissControlPanelSwipeUp handle edge cases safely`() {
+        assertNull(computeBatteryPercent(level = -1, scale = 100))
+        assertNull(computeBatteryPercent(level = 50, scale = 0))
+        assertNull(computeBatteryPercent(level = 50, scale = -10))
+        assertEquals(0, computeBatteryPercent(level = 0, scale = 100))
+        assertEquals(74, computeBatteryPercent(level = 74, scale = 100))
+        assertEquals(100, computeBatteryPercent(level = 120, scale = 100))
+
+        assertFalse(shouldDismissControlPanelSwipeUp(dragOffsetPx = 0f, thresholdPx = 64f))
+        assertFalse(shouldDismissControlPanelSwipeUp(dragOffsetPx = -63.5f, thresholdPx = 64f))
+        assertTrue(shouldDismissControlPanelSwipeUp(dragOffsetPx = -64f, thresholdPx = 64f))
+        assertTrue(shouldDismissControlPanelSwipeUp(dragOffsetPx = -110f, thresholdPx = 64f))
     }
 }
 

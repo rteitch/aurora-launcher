@@ -2,8 +2,13 @@ package app.aurora.launcher.core.designsystem
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import app.aurora.launcher.core.model.FolderCoverStyle
 import app.aurora.launcher.core.model.GlassTier
+import app.aurora.launcher.core.model.GridPreset
+import app.aurora.launcher.core.model.HomeLayoutStyle
+import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.ThemeMode
 import app.aurora.launcher.core.model.WallpaperStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -433,5 +438,49 @@ class ParallaxAndGlassTest {
             resolveAppIconPressScale(isPressed = true, enabled = true, isEditMode = false, reduceMotion = true),
             0.0001f,
         )
+    }
+
+    @Test
+    fun `shouldShowSwipeUpIndicator shows only when swipe-up gesture is configured outside edit mode`() {
+        assertTrue(shouldShowSwipeUpIndicator(hasSwipeUpGesture = true, isEditMode = false))
+        assertFalse(shouldShowSwipeUpIndicator(hasSwipeUpGesture = true, isEditMode = true))
+        assertFalse(shouldShowSwipeUpIndicator(hasSwipeUpGesture = false, isEditMode = false))
+        assertFalse(shouldShowSwipeUpIndicator(hasSwipeUpGesture = false, isEditMode = true))
+    }
+
+    @Test
+    fun `live home preview helpers resolve dock, bottom search pill, grid counts, and label resources`() {
+        assertTrue(shouldShowPreviewDock(HomeLayoutStyle.CLASSIC_GRID, showDock = true))
+        assertFalse(shouldShowPreviewDock(HomeLayoutStyle.CLASSIC_GRID, showDock = false))
+        assertTrue(shouldShowPreviewDock(HomeLayoutStyle.THUMB_REACH, showDock = true))
+        assertFalse(shouldShowPreviewDock(HomeLayoutStyle.THUMB_REACH, showDock = false))
+        assertFalse(shouldShowPreviewDock(HomeLayoutStyle.FOCUS_LIST, showDock = true))
+        assertFalse(shouldShowPreviewDock(HomeLayoutStyle.FOCUS_LIST, showDock = false))
+
+        assertTrue(shouldShowPreviewDock(LauncherSettings(homeLayoutStyle = HomeLayoutStyle.CLASSIC_GRID, showDock = true)))
+        assertFalse(shouldShowPreviewDock(LauncherSettings(homeLayoutStyle = HomeLayoutStyle.FOCUS_LIST, showDock = true)))
+
+        assertFalse(shouldShowPreviewBottomSearchPill(HomeLayoutStyle.CLASSIC_GRID, showBottomSearchPill = false))
+        assertTrue(shouldShowPreviewBottomSearchPill(HomeLayoutStyle.CLASSIC_GRID, showBottomSearchPill = true))
+        assertTrue(shouldShowPreviewBottomSearchPill(HomeLayoutStyle.THUMB_REACH, showBottomSearchPill = false))
+        assertTrue(shouldShowPreviewBottomSearchPill(HomeLayoutStyle.FOCUS_LIST, showBottomSearchPill = false))
+
+        assertEquals(PreviewGridCounts(columns = 4, classicRows = 2), resolvePreviewGridCounts(GridPreset.GRID_4X5, compact = false))
+        assertEquals(PreviewGridCounts(columns = 4, classicRows = 3), resolvePreviewGridCounts(GridPreset.GRID_4X6, compact = false))
+        assertEquals(PreviewGridCounts(columns = 5, classicRows = 2), resolvePreviewGridCounts(GridPreset.GRID_5X5, compact = false))
+        assertEquals(PreviewGridCounts(columns = 5, classicRows = 3), resolvePreviewGridCounts(GridPreset.GRID_5X6, compact = false))
+        assertEquals(PreviewGridCounts(columns = 5, classicRows = 2), resolvePreviewGridCounts(GridPreset.GRID_5X6, compact = true))
+        assertEquals(PreviewGridCounts(columns = 5, classicRows = 2), resolvePreviewGridCounts(GridPreset.TABLET_6X5, compact = false))
+
+        assertEquals(WallpaperStyle.entries.size, WallpaperStyle.entries.map { wallpaperStyleLabelRes(it) }.toSet().size)
+        assertTrue(WallpaperStyle.entries.all { wallpaperStyleLabelRes(it) != 0 })
+        assertEquals(HomeLayoutStyle.entries.size, HomeLayoutStyle.entries.map { homeLayoutLabelRes(it) }.toSet().size)
+        assertTrue(HomeLayoutStyle.entries.all { homeLayoutLabelRes(it) != 0 })
+        assertEquals(IconVisualStyle.entries.size, IconVisualStyle.entries.map { iconVisualStyleLabelRes(it) }.toSet().size)
+        assertTrue(IconVisualStyle.entries.all { iconVisualStyleLabelRes(it) != 0 })
+        assertEquals(FolderCoverStyle.entries.size, FolderCoverStyle.entries.map { folderCoverStyleLabelRes(it) }.toSet().size)
+        assertTrue(FolderCoverStyle.entries.all { folderCoverStyleLabelRes(it) != 0 })
+        assertEquals(ThemeMode.entries.size, ThemeMode.entries.map { themeModeLabelRes(it) }.toSet().size)
+        assertTrue(ThemeMode.entries.all { themeModeLabelRes(it) != 0 })
     }
 }

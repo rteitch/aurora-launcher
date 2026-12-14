@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,22 +47,33 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SortByAlpha
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,19 +101,23 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -111,6 +128,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import app.aurora.launcher.core.data.usecase.LaunchTarget
 import app.aurora.launcher.core.designsystem.AppIconTile
 import app.aurora.launcher.core.designsystem.AuroraMotion
@@ -135,6 +153,7 @@ import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.IconShapeOption
 import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ItemId
+import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
@@ -235,6 +254,44 @@ internal fun filterVisibleFolderChildren(
     catalogByKey: Map<ComponentKey, AppEntry>,
 ): List<WorkspaceItem.App> = children.filter { child ->
     catalogByKey[child.component]?.isHidden != true
+}
+
+internal fun shouldDismissFolderSwipeDown(
+    dragOffsetPx: Float,
+    thresholdPx: Float,
+): Boolean = dragOffsetPx >= thresholdPx
+
+internal fun filterEligibleAppsForFolder(
+    catalogByKey: Map<ComponentKey, AppEntry>,
+    existingChildren: List<WorkspaceItem.App>,
+    customAppLabels: Map<String, String> = emptyMap(),
+    query: String = "",
+): List<AppEntry> {
+    val existingKeys = existingChildren.mapTo(HashSet()) { it.component }
+    val trimmedQuery = query.trim()
+    return catalogByKey.values
+        .asSequence()
+        .filter { app ->
+            !app.isHidden &&
+                app.profileBadge != ProfileBadge.PRIVATE &&
+                app.key !in existingKeys
+        }
+        .filter { app ->
+            if (trimmedQuery.isEmpty()) {
+                true
+            } else {
+                val effectiveLabel = resolveFolderChildLabel(app.key, app, customAppLabels)
+                effectiveLabel.contains(trimmedQuery, ignoreCase = true) ||
+                    app.label.contains(trimmedQuery, ignoreCase = true) ||
+                    app.key.packageName.contains(trimmedQuery, ignoreCase = true)
+            }
+        }
+        .sortedWith(
+            compareBy(String.CASE_INSENSITIVE_ORDER) { app ->
+                resolveFolderChildLabel(app.key, app, customAppLabels)
+            },
+        )
+        .toList()
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -794,6 +851,7 @@ fun FolderOverlayModal(
     customAppLabels: Map<String, String> = emptyMap(),
     onRenameApp: ((ComponentKey, String?) -> Unit)? = null,
     iconVisualStyle: IconVisualStyle? = null,
+    onAddAppsToFolder: ((ItemId, List<ComponentKey>) -> Unit)? = null,
 ) {
     val visible = folder != null
     val reduceMotion = AuroraTheme.reduceMotion
@@ -838,7 +896,11 @@ fun FolderOverlayModal(
         var iconOverrideTarget by remember(activeFolder.id.value) { mutableStateOf<Pair<ComponentKey, String>?>(null) }
         var uninstallConfirmTarget by remember(activeFolder.id.value) { mutableStateOf<Pair<ComponentKey, String>?>(null) }
         var pendingPhotoPickTarget by remember(activeFolder.id.value) { mutableStateOf<ComponentKey?>(null) }
+        var showAddAppsDialog by remember(activeFolder.id.value) { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
+        val density = LocalDensity.current
+        val dragOffsetY = remember(activeFolder.id.value) { Animatable(0f) }
+        val dismissThresholdPx = with(density) { 72.dp.toPx() }
 
         val iconUpdatedNotice = stringResource(R.string.icon_override_updated_notice)
         val iconResetNotice = stringResource(R.string.icon_override_reset_notice)
@@ -918,6 +980,9 @@ fun FolderOverlayModal(
             focusManager.clearFocus(force = true)
         }
 
+        BackHandler(enabled = showAddAppsDialog) {
+            showAddAppsDialog = false
+        }
         BackHandler(enabled = uninstallConfirmTarget != null) {
             uninstallConfirmTarget = null
         }
@@ -963,6 +1028,7 @@ fun FolderOverlayModal(
                     if ((keyEvent.type == KeyEventType.KeyDown || keyEvent.type == KeyEventType.KeyUp) && keyEvent.key == Key.Escape) {
                         if (keyEvent.type == KeyEventType.KeyUp) {
                             when {
+                                showAddAppsDialog -> showAddAppsDialog = false
                                 uninstallConfirmTarget != null -> uninstallConfirmTarget = null
                                 renameTarget != null -> renameTarget = null
                                 iconOverrideTarget != null -> iconOverrideTarget = null
@@ -983,12 +1049,53 @@ fun FolderOverlayModal(
                 )
                 .padding(modalPadding),
         ) {
+            val headerSwipeModifier = if (!isEditingTitle) {
+                Modifier.pointerInput(activeFolder.id.value, dismissThresholdPx, reduceMotion) {
+                    var dragAccumulator = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            dragAccumulator = dragOffsetY.value
+                        },
+                        onVerticalDrag = { _, dragAmount ->
+                            dragAccumulator = (dragAccumulator + dragAmount).coerceAtLeast(0f)
+                            scope.launch { dragOffsetY.snapTo(dragAccumulator) }
+                        },
+                        onDragEnd = {
+                            if (shouldDismissFolderSwipeDown(dragAccumulator, dismissThresholdPx)) {
+                                dismissWithFocusClear()
+                            } else {
+                                dragAccumulator = 0f
+                                scope.launch {
+                                    if (reduceMotion) {
+                                        dragOffsetY.snapTo(0f)
+                                    } else {
+                                        dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                                    }
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            dragAccumulator = 0f
+                            scope.launch {
+                                if (reduceMotion) {
+                                    dragOffsetY.snapTo(0f)
+                                } else {
+                                    dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                                }
+                            }
+                        },
+                    )
+                }
+            } else {
+                Modifier
+            }
             GlassSurface(
                 tier = glassTier,
                 cornerRadius = AuroraRadii.folder,
                 modifier = Modifier
                     .widthIn(max = folderLayout.maxWidthDp.dp)
                     .fillMaxWidth()
+                    .graphicsLayer { translationY = dragOffsetY.value }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1010,109 +1117,61 @@ fun FolderOverlayModal(
                         .padding(modalPadding),
                     verticalArrangement = Arrangement.spacedBy(if (isCompactModal) AuroraSpacing.sm else AuroraSpacing.md),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(headerSwipeModifier),
                     ) {
-                        if (isEditingTitle) {
-                            OutlinedTextField(
-                                value = draftTitle,
-                                onValueChange = { next ->
-                                    draftTitle = clampFolderTitleDraft(next)
-                                },
-                                singleLine = true,
-                                label = { Text(stringResource(R.string.folder_rename_label)) },
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(
-                                    onDone = { commitTitleEdit() },
-                                ),
-                                shape = RoundedCornerShape(AuroraRadii.input),
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 2.dp),
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(renameFocusRequester)
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        val isEnter = keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter
-                                        if (isEnter && (keyEvent.type == KeyEventType.KeyDown || keyEvent.type == KeyEventType.KeyUp)) {
-                                            if (keyEvent.type == KeyEventType.KeyUp) {
-                                                commitTitleEdit()
-                                            }
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    },
+                                    .size(width = 36.dp, height = 4.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.outline.copy(alpha = if (palette.isDark) 0.55f else 0.45f)),
                             )
-                            IconButton(
-                                onClick = commitTitleEdit,
-                                modifier = Modifier
-                                    .defaultMinSize(
-                                        minWidth = AuroraSpacing.minTouchTarget,
-                                        minHeight = AuroraSpacing.minTouchTarget,
-                                    )
-                                    .auroraFocusRing(CircleShape),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Check,
-                                    contentDescription = stringResource(R.string.action_save),
-                                    tint = palette.accent,
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (isEditingTitle) {
+                                OutlinedTextField(
+                                    value = draftTitle,
+                                    onValueChange = { next ->
+                                        draftTitle = clampFolderTitleDraft(next)
+                                    },
+                                    singleLine = true,
+                                    label = { Text(stringResource(R.string.folder_rename_label)) },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = { commitTitleEdit() },
+                                    ),
+                                    shape = RoundedCornerShape(AuroraRadii.input),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(renameFocusRequester)
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            val isEnter = keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter
+                                            if (isEnter && (keyEvent.type == KeyEventType.KeyDown || keyEvent.type == KeyEventType.KeyUp)) {
+                                                if (keyEvent.type == KeyEventType.KeyUp) {
+                                                    commitTitleEdit()
+                                                }
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        },
                                 )
-                            }
-                            IconButton(
-                                onClick = cancelTitleEdit,
-                                modifier = Modifier
-                                    .defaultMinSize(
-                                        minWidth = AuroraSpacing.minTouchTarget,
-                                        minHeight = AuroraSpacing.minTouchTarget,
-                                    )
-                                    .auroraFocusRing(CircleShape),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = stringResource(R.string.action_cancel),
-                                    tint = palette.onSurface,
-                                )
-                            }
-                        } else {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = activeFolder.title.ifBlank { fallbackTitle },
-                                    style = AuroraTypography.titleLarge,
-                                    color = palette.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = stringResource(R.string.folder_item_count, visibleChildren.size),
-                                    style = AuroraTypography.bodyMedium,
-                                    color = palette.onSurfaceSecondary,
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    val currentTitle = activeFolder.title.ifBlank { fallbackTitle }
-                                    draftTitle = TextFieldValue(
-                                        text = currentTitle,
-                                        selection = TextRange(currentTitle.length),
-                                    )
-                                    isEditingTitle = true
-                                },
-                                modifier = Modifier
-                                    .defaultMinSize(
-                                        minWidth = AuroraSpacing.minTouchTarget,
-                                        minHeight = AuroraSpacing.minTouchTarget,
-                                    )
-                                    .auroraFocusRing(CircleShape),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Edit,
-                                    contentDescription = stringResource(R.string.folder_rename_action),
-                                    tint = palette.onSurface,
-                                )
-                            }
-                            if (onSortAlphabetically != null && visibleChildren.size > 1) {
                                 IconButton(
-                                    onClick = { onSortAlphabetically(activeFolder.id) },
+                                    onClick = commitTitleEdit,
                                     modifier = Modifier
                                         .defaultMinSize(
                                             minWidth = AuroraSpacing.minTouchTarget,
@@ -1121,26 +1180,112 @@ fun FolderOverlayModal(
                                         .auroraFocusRing(CircleShape),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.SortByAlpha,
-                                        contentDescription = stringResource(R.string.folder_sort_alphabetical),
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = stringResource(R.string.action_save),
+                                        tint = palette.accent,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = cancelTitleEdit,
+                                    modifier = Modifier
+                                        .defaultMinSize(
+                                            minWidth = AuroraSpacing.minTouchTarget,
+                                            minHeight = AuroraSpacing.minTouchTarget,
+                                        )
+                                        .auroraFocusRing(CircleShape),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = stringResource(R.string.action_cancel),
                                         tint = palette.onSurface,
                                     )
                                 }
-                            }
-                            IconButton(
-                                onClick = dismissWithFocusClear,
-                                modifier = Modifier
-                                    .defaultMinSize(
-                                        minWidth = AuroraSpacing.minTouchTarget,
-                                        minHeight = AuroraSpacing.minTouchTarget,
+                            } else {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = activeFolder.title.ifBlank { fallbackTitle },
+                                        style = AuroraTypography.titleLarge,
+                                        color = palette.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                    .auroraFocusRing(CircleShape),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = stringResource(R.string.action_close),
-                                    tint = palette.onSurface,
-                                )
+                                    Text(
+                                        text = stringResource(R.string.folder_item_count, visibleChildren.size),
+                                        style = AuroraTypography.bodyMedium,
+                                        color = palette.onSurfaceSecondary,
+                                    )
+                                }
+                                if (onAddAppsToFolder != null) {
+                                    IconButton(
+                                        onClick = { showAddAppsDialog = true },
+                                        modifier = Modifier
+                                            .defaultMinSize(
+                                                minWidth = 44.dp,
+                                                minHeight = 44.dp,
+                                            )
+                                            .auroraFocusRing(CircleShape),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Add,
+                                            contentDescription = stringResource(R.string.folder_add_apps_cd),
+                                            tint = palette.accent,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val currentTitle = activeFolder.title.ifBlank { fallbackTitle }
+                                        draftTitle = TextFieldValue(
+                                            text = currentTitle,
+                                            selection = TextRange(currentTitle.length),
+                                        )
+                                        isEditingTitle = true
+                                    },
+                                    modifier = Modifier
+                                        .defaultMinSize(
+                                            minWidth = 44.dp,
+                                            minHeight = 44.dp,
+                                        )
+                                        .auroraFocusRing(CircleShape),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = stringResource(R.string.folder_rename_action),
+                                        tint = palette.onSurface,
+                                    )
+                                }
+                                if (onSortAlphabetically != null && visibleChildren.size > 1) {
+                                    IconButton(
+                                        onClick = { onSortAlphabetically(activeFolder.id) },
+                                        modifier = Modifier
+                                            .defaultMinSize(
+                                                minWidth = 44.dp,
+                                                minHeight = 44.dp,
+                                            )
+                                            .auroraFocusRing(CircleShape),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.SortByAlpha,
+                                            contentDescription = stringResource(R.string.folder_sort_alphabetical),
+                                            tint = palette.onSurface,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = dismissWithFocusClear,
+                                    modifier = Modifier
+                                        .defaultMinSize(
+                                            minWidth = 44.dp,
+                                            minHeight = 44.dp,
+                                        )
+                                        .auroraFocusRing(CircleShape),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = stringResource(R.string.action_close),
+                                        tint = palette.onSurface,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1215,6 +1360,27 @@ fun FolderOverlayModal(
                         }
                     }
                 }
+            }
+
+            if (showAddAppsDialog && onAddAppsToFolder != null) {
+                AddAppsToFolderDialog(
+                    catalogByKey = catalogByKey,
+                    existingChildren = activeFolder.children,
+                    customAppLabels = customAppLabels,
+                    iconShape = iconShape,
+                    monochromeIcons = monochromeIcons,
+                    iconVisualStyle = iconVisualStyle,
+                    iconPackPackage = iconPackPackage,
+                    iconLoader = iconLoader,
+                    iconOverrides = iconOverrides,
+                    onDismiss = { showAddAppsDialog = false },
+                    onConfirm = { selectedComponents ->
+                        showAddAppsDialog = false
+                        if (selectedComponents.isNotEmpty()) {
+                            onAddAppsToFolder(activeFolder.id, selectedComponents)
+                        }
+                    },
+                )
             }
 
             val actionTarget = selectedChildForAction
@@ -1495,6 +1661,287 @@ fun FolderOverlayModal(
             }
         }
     }
+}
+
+@Composable
+private fun AddAppsToFolderDialog(
+    catalogByKey: Map<ComponentKey, AppEntry>,
+    existingChildren: List<WorkspaceItem.App>,
+    customAppLabels: Map<String, String>,
+    iconShape: IconShapeOption,
+    monochromeIcons: Boolean,
+    iconVisualStyle: IconVisualStyle?,
+    iconPackPackage: String?,
+    iconLoader: IconCacheAndLoader,
+    iconOverrides: Map<ComponentKey, IconOverrideSpec>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<ComponentKey>) -> Unit,
+) {
+    val palette = AuroraTheme.palette
+    val configuration = LocalConfiguration.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val searchFocusRequester = remember { FocusRequester() }
+    // Synchronous TextFieldValue preserves IME composition and prevents cursor jumps while filtering.
+    var searchQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
+    var selectedKeys by remember { mutableStateOf(emptySet<ComponentKey>()) }
+
+    val allEligibleApps = remember(catalogByKey, existingChildren, customAppLabels) {
+        filterEligibleAppsForFolder(
+            catalogByKey = catalogByKey,
+            existingChildren = existingChildren,
+            customAppLabels = customAppLabels,
+        )
+    }
+    val filteredApps = remember(catalogByKey, existingChildren, customAppLabels, searchQuery.text) {
+        filterEligibleAppsForFolder(
+            catalogByKey = catalogByKey,
+            existingChildren = existingChildren,
+            customAppLabels = customAppLabels,
+            query = searchQuery.text,
+        )
+    }
+    val maxListHeight = (configuration.screenHeightDp * 0.42f).coerceIn(140f, 340f).dp
+    val searchShape = RoundedCornerShape(AuroraRadii.input)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .padding(horizontal = AuroraSpacing.md)
+            .widthIn(max = 460.dp)
+            .fillMaxWidth(),
+        title = {
+            Text(
+                text = stringResource(R.string.folder_add_apps_title),
+                style = AuroraTypography.titleLarge,
+                color = palette.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        text = {
+            if (allEligibleApps.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.folder_add_apps_empty),
+                    style = AuroraTypography.bodyMedium,
+                    color = palette.onSurfaceSecondary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = AuroraSpacing.md),
+                )
+            } else {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clip(searchShape)
+                            .background(palette.surfaceVariant)
+                            .border(1.dp, palette.outline.copy(alpha = 0.35f), searchShape)
+                            .auroraFocusRing(searchShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                runCatching { searchFocusRequester.requestFocus() }
+                                keyboardController?.show()
+                            }
+                            .padding(
+                                start = AuroraSpacing.sm,
+                                end = if (searchQuery.text.isNotEmpty()) 0.dp else AuroraSpacing.sm,
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 8.dp),
+                        ) {
+                            if (searchQuery.text.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.spotlight_placeholder),
+                                    style = AuroraTypography.bodyMedium,
+                                    color = palette.onSurfaceSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { next -> searchQuery = next },
+                                singleLine = true,
+                                textStyle = AuroraTypography.bodyMedium.copy(color = palette.onSurface),
+                                cursorBrush = SolidColor(palette.accent),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus()
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester),
+                            )
+                        }
+                        if (searchQuery.text.isNotEmpty()) {
+                            IconButton(
+                                onClick = { searchQuery = TextFieldValue("") },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                    .auroraFocusRing(CircleShape),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Clear,
+                                    contentDescription = stringResource(R.string.action_clear),
+                                    tint = palette.onSurface,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    if (filteredApps.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.library_empty_title),
+                            style = AuroraTypography.bodyMedium,
+                            color = palette.onSurfaceSecondary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = AuroraSpacing.md),
+                        )
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = maxListHeight),
+                        ) {
+                            items(filteredApps, key = { it.key.asCompactKey() }) { app ->
+                                val isSelected = app.key in selectedKeys
+                                val displayLabel = resolveFolderChildLabel(app.key, app, customAppLabels)
+                                val bmp = rememberAppIcon(
+                                    iconLoader = iconLoader,
+                                    key = app.key,
+                                    iconPackPackage = iconPackPackage,
+                                    overrideSpec = iconOverrides[app.key],
+                                )
+                                val rowShape = RoundedCornerShape(AuroraRadii.input)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                        .clip(rowShape)
+                                        .background(
+                                            if (isSelected) {
+                                                palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                        )
+                                        .auroraFocusRing(rowShape)
+                                        .toggleable(
+                                            value = isSelected,
+                                            role = Role.Checkbox,
+                                            onValueChange = { checked ->
+                                                selectedKeys = if (checked) {
+                                                    selectedKeys + app.key
+                                                } else {
+                                                    selectedKeys - app.key
+                                                }
+                                            },
+                                        )
+                                        .padding(horizontal = AuroraSpacing.xs, vertical = AuroraSpacing.xs),
+                                ) {
+                                    AppIconTile(
+                                        label = displayLabel,
+                                        iconBitmap = bmp,
+                                        iconSize = 36.dp,
+                                        showLabel = false,
+                                        iconShape = iconShape,
+                                        monochromeEnabled = monochromeIcons,
+                                        iconVisualStyle = iconVisualStyle,
+                                        isSuspendedOrPaused = app.isSuspended || app.isQuietModePaused,
+                                        isLocked = app.isLocked,
+                                        profileBadge = app.profileBadge,
+                                        useWallpaperScrimForLabel = false,
+                                        enabled = false,
+                                        onClick = {},
+                                    )
+                                    Text(
+                                        text = displayLabel,
+                                        style = AuroraTypography.bodyLarge,
+                                        color = palette.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Checkbox(
+                                        checked = isSelected,
+                                        onCheckedChange = null,
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = palette.accent,
+                                            checkmarkColor = palette.onAccent,
+                                            uncheckedColor = palette.outline,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val ordered = allEligibleApps.map { it.key }.filter { it in selectedKeys }
+                    onConfirm(ordered)
+                },
+                enabled = selectedKeys.isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.accent,
+                    contentColor = palette.onAccent,
+                ),
+                shape = RoundedCornerShape(AuroraRadii.input),
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.folder_add_apps_confirm, selectedKeys.size),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.action_cancel),
+                    color = palette.onSurface,
+                )
+            }
+        },
+    )
 }
 
 @Composable

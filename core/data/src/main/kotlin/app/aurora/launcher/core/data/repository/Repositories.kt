@@ -85,6 +85,7 @@ interface WorkspaceRepository {
     ): Boolean
     suspend fun renameFolder(folderId: ItemId, newTitle: String)
     suspend fun sortFolderAlphabetically(folderId: ItemId)
+    suspend fun addAppsToFolder(folderId: ItemId, components: List<ComponentKey>): Int = 0
     suspend fun placeWidget(
         candidate: WidgetProviderCandidate,
         appWidgetId: AppWidgetId,

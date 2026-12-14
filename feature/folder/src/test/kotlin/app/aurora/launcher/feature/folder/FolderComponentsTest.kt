@@ -11,6 +11,7 @@ import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.WorkspaceItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -319,5 +320,70 @@ class FolderComponentsTest {
         val clamped = clampFolderTitleDraft(pasted)
         assertEquals("Work Tools Desk", clamped.text)
         assertEquals(TextRange(15), clamped.selection)
+    }
+
+    @Test
+    fun filterEligibleAppsForFolderExcludesExistingHiddenAndPrivateAndFiltersByQuery() {
+        val candidateA = AppEntry(
+            key = ComponentKey("com.example.notes", "Main", 0L),
+            label = "Notes",
+            sortKey = "notes",
+        )
+        val candidateB = AppEntry(
+            key = ComponentKey("com.example.calendar", "Main", 0L),
+            label = "Calendar",
+            sortKey = "calendar",
+        )
+        val hiddenApp = AppEntry(
+            key = ComponentKey("com.example.secret", "Main", 0L),
+            label = "Secret",
+            sortKey = "secret",
+            isHidden = true,
+        )
+        val privateApp = AppEntry(
+            key = ComponentKey("com.example.vault", "Main", 20L),
+            label = "Vault",
+            sortKey = "vault",
+            profileBadge = ProfileBadge.PRIVATE,
+        )
+        val existingEntry = AppEntry(
+            key = childApp1.component,
+            label = "Already In Folder",
+            sortKey = "already in folder",
+        )
+        val catalog = listOf(existingEntry, candidateA, candidateB, hiddenApp, privateApp)
+            .associateBy { it.key }
+        val customLabels = mapOf(candidateA.key.asCompactKey() to "Alpha Notes")
+
+        val allEligible = filterEligibleAppsForFolder(
+            catalogByKey = catalog,
+            existingChildren = listOf(childApp1),
+            customAppLabels = customLabels,
+        )
+        assertEquals(listOf(candidateA.key, candidateB.key), allEligible.map { it.key })
+
+        val byCustom = filterEligibleAppsForFolder(
+            catalogByKey = catalog,
+            existingChildren = listOf(childApp1),
+            customAppLabels = customLabels,
+            query = "alpha",
+        )
+        assertEquals(listOf(candidateA.key), byCustom.map { it.key })
+
+        val byPackage = filterEligibleAppsForFolder(
+            catalogByKey = catalog,
+            existingChildren = listOf(childApp1),
+            customAppLabels = customLabels,
+            query = "calendar",
+        )
+        assertEquals(listOf(candidateB.key), byPackage.map { it.key })
+    }
+
+    @Test
+    fun shouldDismissFolderSwipeDownValidatesThreshold() {
+        assertFalse(shouldDismissFolderSwipeDown(dragOffsetPx = 0f, thresholdPx = 72f))
+        assertFalse(shouldDismissFolderSwipeDown(dragOffsetPx = 71.9f, thresholdPx = 72f))
+        assertTrue(shouldDismissFolderSwipeDown(dragOffsetPx = 72f, thresholdPx = 72f))
+        assertTrue(shouldDismissFolderSwipeDown(dragOffsetPx = 140f, thresholdPx = 72f))
     }
 }

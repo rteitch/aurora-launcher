@@ -622,6 +622,19 @@ private fun LauncherShell(
                     viewModel.sortFolderAlphabetically(folderId)
                     viewModel.showMessage(resources.getString(R.string.folder_sorted_notice))
                 },
+                onAddAppsToFolder = if (state.settings.desktopLocked) {
+                    null
+                } else {
+                    { folderId, components ->
+                        viewModel.addAppsToFolder(folderId, components) { added ->
+                            if (added > 0) {
+                                viewModel.showMessage(
+                                    resources.getString(R.string.folder_added_apps_notice, added),
+                                )
+                            }
+                        }
+                    }
+                },
                 iconOverrides = state.iconOverrides,
                 onOpenAppInfo = viewModel::openAppInfo,
                 onToggleAppHidden = viewModel::setAppHidden,

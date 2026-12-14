@@ -523,4 +523,22 @@
     <string name="home_quick_widgets">Add Widgets</string>
     <string name="home_quick_settings">Launcher Settings</string>
     <string name="wallpaper_sheet_title">Wallpapers &amp; Style</string>
+
+    <!-- v2.4 Polish: Quick Actions, Focus List, Overlays & Onboarding Live Preview -->
+    <string name="quick_actions_section_shortcuts">Quick Shortcuts</string>
+    <string name="quick_actions_section_customize">Customize</string>
+    <string name="quick_actions_section_manage">Manage &amp; Privacy</string>
+    <string name="focus_list_index_all_apps">All Apps</string>
+    <string name="focus_list_back_to_favorites">Favorites</string>
+    <string name="control_brightness_grant_short">Grant Access</string>
+    <string name="control_swipe_up_dismiss_cd">Swipe up to close Quick Controls</string>
+    <string name="spotlight_swipe_dismiss_cd">Swipe down to close search</string>
+    <string name="folder_add_apps_cd">Add apps to folder</string>
+    <string name="folder_add_apps_title">Add Apps to Folder</string>
+    <string name="folder_add_apps_confirm">Add (%1$d)</string>
+    <string name="folder_add_apps_empty">All installed apps are already in this folder.</string>
+    <string name="folder_added_apps_notice">Added %1$d apps to folder</string>
+    <string name="library_category_count_cd">%1$s, %2$d apps</string>
+    <string name="onboarding_preview_caption">Updates live as you customize</string>
+    <string name="a11y_swipe_up_gesture_badge">Has swipe-up shortcut</string>
 </resources>

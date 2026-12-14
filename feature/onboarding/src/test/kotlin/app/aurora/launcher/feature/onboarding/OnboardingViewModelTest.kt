@@ -1,5 +1,9 @@
 package app.aurora.launcher.feature.onboarding
 
+import app.aurora.launcher.core.designsystem.PreviewGridCounts
+import app.aurora.launcher.core.designsystem.resolvePreviewGridCounts
+import app.aurora.launcher.core.designsystem.shouldShowPreviewBottomSearchPill
+import app.aurora.launcher.core.designsystem.shouldShowPreviewDock
 import app.aurora.launcher.core.model.GridPreset
 import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.LauncherSettings
@@ -201,12 +205,14 @@ class OnboardingViewModelTest {
         assertFalse(portrait.isCompactLandscape)
         assertFalse(portrait.isTablet)
         assertFalse(portrait.useHorizontalActionBar)
+        assertFalse(portrait.useCompactLivePreview)
         assertEquals(560, portrait.maxContentWidthDp)
 
         val compactLandscape = computeOnboardingLayoutMetrics(screenWidthDp = 800, screenHeightDp = 360)
         assertTrue(compactLandscape.isCompactLandscape)
         assertFalse(compactLandscape.isTablet)
         assertTrue(compactLandscape.useHorizontalActionBar)
+        assertTrue(compactLandscape.useCompactLivePreview)
         assertEquals(720, compactLandscape.maxContentWidthDp)
         assertTrue(compactLandscape.wallpaperCardHeightDp < portrait.wallpaperCardHeightDp)
 
@@ -214,9 +220,44 @@ class OnboardingViewModelTest {
         assertFalse(tablet.isCompactLandscape)
         assertTrue(tablet.isTablet)
         assertTrue(tablet.useHorizontalActionBar)
+        assertFalse(tablet.useCompactLivePreview)
         assertEquals(760, tablet.maxContentWidthDp)
         assertTrue(ONBOARDING_FEATURED_WALLPAPERS.contains(WallpaperStyle.SOLAR_FLARE))
         assertTrue(ONBOARDING_FEATURED_WALLPAPERS.contains(WallpaperStyle.MIDNIGHT_AURORA))
         assertTrue(ONBOARDING_FEATURED_WALLPAPERS.contains(WallpaperStyle.IVORY_MIST))
+    }
+
+    @Test
+    fun `onboarding live preview updates reactively across layout, grid, and label mappings`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository()
+        val roleGateway = TestRoleGateway(defaultLauncher = false)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway)
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertTrue(shouldShowPreviewDock(viewModel.uiState.value.settings))
+        assertFalse(shouldShowPreviewBottomSearchPill(viewModel.uiState.value.settings))
+        assertEquals(
+            PreviewGridCounts(columns = 4, classicRows = 3),
+            resolvePreviewGridCounts(viewModel.uiState.value.settings.gridPreset, compact = false),
+        )
+
+        viewModel.selectHomeLayoutStyle(HomeLayoutStyle.FOCUS_LIST)
+        viewModel.selectGridPreset(GridPreset.GRID_5X5)
+        advanceUntilIdle()
+
+        assertFalse(shouldShowPreviewDock(viewModel.uiState.value.settings))
+        assertTrue(shouldShowPreviewBottomSearchPill(viewModel.uiState.value.settings))
+        assertEquals(
+            PreviewGridCounts(columns = 5, classicRows = 2),
+            resolvePreviewGridCounts(viewModel.uiState.value.settings.gridPreset, compact = false),
+        )
+
+        assertTrue(HomeLayoutStyle.entries.all { onboardingHomeLayoutLabelRes(it) != 0 })
+        assertTrue(HomeLayoutStyle.entries.all { onboardingHomeLayoutDescRes(it) != 0 })
+        assertTrue(WallpaperStyle.entries.all { onboardingWallpaperLabelRes(it) != 0 })
     }
 }

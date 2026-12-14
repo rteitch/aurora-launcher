@@ -69,9 +69,12 @@ import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
+import app.aurora.launcher.core.designsystem.LiveHomePreviewCard
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.auroraFocusRing
+import app.aurora.launcher.core.designsystem.homeLayoutLabelRes
+import app.aurora.launcher.core.designsystem.wallpaperStyleLabelRes
 import app.aurora.launcher.core.model.GridPreset
 import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.ThemeMode
@@ -92,6 +95,7 @@ internal data class OnboardingLayoutMetrics(
     val isTablet: Boolean,
     val maxContentWidthDp: Int,
     val useHorizontalActionBar: Boolean,
+    val useCompactLivePreview: Boolean,
     val horizontalPaddingDp: Int,
     val topPaddingDp: Int,
     val sectionSpacingDp: Int,
@@ -114,6 +118,7 @@ internal fun computeOnboardingLayoutMetrics(
             else -> 560
         },
         useHorizontalActionBar = isCompactLandscape || isTablet,
+        useCompactLivePreview = isCompactLandscape,
         horizontalPaddingDp = if (isCompactLandscape) 20 else 24,
         topPaddingDp = if (isCompactLandscape) 10 else 20,
         sectionSpacingDp = if (isCompactLandscape) 10 else 16,
@@ -130,11 +135,7 @@ internal fun computeOnboardingLayoutMetrics(
     )
 }
 
-internal fun onboardingHomeLayoutLabelRes(style: HomeLayoutStyle): Int = when (style) {
-    HomeLayoutStyle.CLASSIC_GRID -> R.string.settings_home_layout_classic
-    HomeLayoutStyle.THUMB_REACH -> R.string.settings_home_layout_thumb_reach
-    HomeLayoutStyle.FOCUS_LIST -> R.string.settings_home_layout_focus_list
-}
+internal fun onboardingHomeLayoutLabelRes(style: HomeLayoutStyle): Int = homeLayoutLabelRes(style)
 
 internal fun onboardingHomeLayoutDescRes(style: HomeLayoutStyle): Int = when (style) {
     HomeLayoutStyle.CLASSIC_GRID -> R.string.settings_home_layout_classic_desc
@@ -142,22 +143,7 @@ internal fun onboardingHomeLayoutDescRes(style: HomeLayoutStyle): Int = when (st
     HomeLayoutStyle.FOCUS_LIST -> R.string.settings_home_layout_focus_list_desc
 }
 
-internal fun onboardingWallpaperLabelRes(style: WallpaperStyle): Int = when (style) {
-    WallpaperStyle.BOREALIS_TWILIGHT -> R.string.settings_wallpaper_borealis
-    WallpaperStyle.IVORY_MIST -> R.string.settings_wallpaper_ivory
-    WallpaperStyle.SLATE_HORIZON -> R.string.settings_wallpaper_slate
-    WallpaperStyle.AURA_FLOW -> R.string.settings_wallpaper_aura_flow
-    WallpaperStyle.IRIDESCENT_STRATA -> R.string.settings_wallpaper_iridescent_strata
-    WallpaperStyle.NORDIC_PINE -> R.string.settings_wallpaper_nordic_pine
-    WallpaperStyle.OBSIDIAN_EMBER -> R.string.settings_wallpaper_obsidian_ember
-    WallpaperStyle.GLACIER_MORNING -> R.string.settings_wallpaper_glacier_morning
-    WallpaperStyle.NORDIC_DUNE -> R.string.settings_wallpaper_nordic_dune
-    WallpaperStyle.SOLAR_FLARE -> R.string.wallpaper_style_solar_flare
-    WallpaperStyle.MIDNIGHT_AURORA -> R.string.wallpaper_style_midnight_aurora
-    WallpaperStyle.PASTEL_SILK -> R.string.wallpaper_style_pastel_silk
-    WallpaperStyle.SYSTEM_WALLPAPER -> R.string.settings_wallpaper_system
-    WallpaperStyle.CUSTOM_IMAGE -> R.string.settings_wallpaper_pick_photo
-}
+internal fun onboardingWallpaperLabelRes(style: WallpaperStyle): Int = wallpaperStyleLabelRes(style)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -259,6 +245,15 @@ fun OnboardingScreen(
                         AuroraTypography.bodyLarge
                     },
                     color = palette.onSurfaceSecondary,
+                )
+
+                LiveHomePreviewCard(
+                    settings = state.settings,
+                    hasValidCustomWallpaper = !state.settings.customWallpaperPath.isNullOrBlank(),
+                    title = stringResource(R.string.settings_preview_title),
+                    caption = stringResource(R.string.onboarding_preview_caption),
+                    compact = layoutMetrics.useCompactLivePreview,
+                    showGridAndThemeSummary = true,
                 )
 
                 Row(

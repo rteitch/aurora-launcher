@@ -128,4 +128,22 @@ class AppLibraryLayoutMetricsTest {
         assertEquals("A", compactFull.first())
         assertEquals("#", compactFull.last())
     }
+
+    @Test
+    fun `shouldCenterCompactCategoryCluster centers only 1 or 2 app clusters`() {
+        assertFalse(shouldCenterCompactCategoryCluster(0))
+        assertTrue(shouldCenterCompactCategoryCluster(1))
+        assertTrue(shouldCenterCompactCategoryCluster(2))
+        assertFalse(shouldCenterCompactCategoryCluster(3))
+        assertFalse(shouldCenterCompactCategoryCluster(4))
+        assertFalse(shouldCenterCompactCategoryCluster(8))
+    }
+
+    @Test
+    fun `shouldDismissModalPullDown checks drag threshold cleanly`() {
+        assertFalse(shouldDismissModalPullDown(dragOffsetPx = -12f, thresholdPx = 72f))
+        assertFalse(shouldDismissModalPullDown(dragOffsetPx = 71.5f, thresholdPx = 72f))
+        assertTrue(shouldDismissModalPullDown(dragOffsetPx = 72f, thresholdPx = 72f))
+        assertTrue(shouldDismissModalPullDown(dragOffsetPx = 100f, thresholdPx = 72f))
+    }
 }

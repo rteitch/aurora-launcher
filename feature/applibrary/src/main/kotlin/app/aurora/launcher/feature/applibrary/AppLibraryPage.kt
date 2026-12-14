@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,6 +16,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -95,6 +97,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -108,6 +111,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -134,6 +138,7 @@ import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.data.repository.ProfileEnvironmentState
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.designsystem.AppIconTile
+import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
@@ -538,8 +543,10 @@ fun AppLibraryPage(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val workspacePages by viewModel.workspacePages.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
+    val reduceMotion = AuroraTheme.reduceMotion
     val configuration = LocalConfiguration.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val metrics = remember(
@@ -602,6 +609,49 @@ fun AppLibraryPage(
             focusManager.clearFocus(force = true)
             dismiss()
         }
+    }
+    val modalDragOffsetY = remember { Animatable(0f) }
+    val pullDownThresholdPx = with(density) { 72.dp.toPx() }
+    val latestDismissModal by rememberUpdatedState(dismissModalCleanly)
+    val modalHeaderDragModifier = if (dismissModalCleanly != null) {
+        Modifier.pointerInput(pullDownThresholdPx, reduceMotion) {
+            var dragAccumulator = 0f
+            detectVerticalDragGestures(
+                onDragStart = {
+                    dragAccumulator = modalDragOffsetY.value
+                },
+                onVerticalDrag = { _, dragAmount ->
+                    dragAccumulator = (dragAccumulator + dragAmount).coerceAtLeast(0f)
+                    scope.launch { modalDragOffsetY.snapTo(dragAccumulator) }
+                },
+                onDragEnd = {
+                    if (shouldDismissModalPullDown(dragAccumulator, pullDownThresholdPx)) {
+                        latestDismissModal?.invoke()
+                    } else {
+                        dragAccumulator = 0f
+                        scope.launch {
+                            if (reduceMotion) {
+                                modalDragOffsetY.snapTo(0f)
+                            } else {
+                                modalDragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                            }
+                        }
+                    }
+                },
+                onDragCancel = {
+                    dragAccumulator = 0f
+                    scope.launch {
+                        if (reduceMotion) {
+                            modalDragOffsetY.snapTo(0f)
+                        } else {
+                            modalDragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                        }
+                    }
+                },
+            )
+        }
+    } else {
+        Modifier
     }
 
     LaunchedEffect(Unit) {
@@ -735,6 +785,9 @@ fun AppLibraryPage(
         contentAlignment = Alignment.TopCenter,
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = if (dismissModalCleanly != null) modalDragOffsetY.value else 0f
+            }
             .background(palette.background)
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
             .imePadding()
@@ -793,163 +846,145 @@ fun AppLibraryPage(
                 if (metrics.isLandscapeCompactHeight) AuroraSpacing.sm else AuroraSpacing.md,
             ),
         ) {
-            if (metrics.useCompactSingleRowHeader) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = stringResource(R.string.library_title),
-                        style = AuroraTypography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.onBackground,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-
-                    CompactLibrarySearchField(
-                        query = localFilterQuery,
-                        onQueryChange = onFilterFieldValueChange,
-                        onSearch = dismissImeOnSearch,
-                        onClear = {
-                            clearFilter()
-                            keyboardController?.hide()
-                            focusManager.clearFocus(force = true)
-                        },
+            Column(
+                verticalArrangement = Arrangement.spacedBy(
+                    if (metrics.isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(modalHeaderDragModifier),
+            ) {
+                if (dismissModalCleanly != null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .weight(1f)
-                            .nestedScroll(consumeHorizontalSearchScroll),
-                    )
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(AuroraRadii.input))
-                            .background(palette.surfaceVariant)
-                            .padding(2.dp),
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
                     ) {
-                        LibraryModeTab(
-                            label = stringResource(R.string.library_view_categories),
-                            selected = !showAlphabetical,
-                            compact = true,
-                            onClick = {
-                                showAlphabetical = false
-                                dismissImeOnSearch()
-                            },
-                        )
-                        LibraryModeTab(
-                            label = stringResource(R.string.library_view_alphabetical),
-                            selected = showAlphabetical,
-                            compact = true,
-                            onClick = {
-                                showAlphabetical = true
-                                dismissImeOnSearch()
-                            },
-                        )
-                    }
-
-                    if (dismissModalCleanly != null) {
-                        IconButton(
-                            onClick = dismissModalCleanly,
+                        Box(
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                                .auroraFocusRing(CircleShape),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = stringResource(R.string.applibrary_close_cd),
-                                tint = palette.onBackground,
-                            )
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = stringResource(R.string.library_title),
-                        style = AuroraTypography.headlineMedium,
-                        color = palette.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(AuroraRadii.input))
-                            .background(palette.surfaceVariant)
-                            .padding(2.dp),
-                    ) {
-                        LibraryModeTab(
-                            label = stringResource(R.string.library_view_categories),
-                            selected = !showAlphabetical,
-                            onClick = {
-                                showAlphabetical = false
-                                dismissImeOnSearch()
-                            },
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(CircleShape)
+                                .background(palette.outline.copy(alpha = if (palette.isDark) 0.55f else 0.45f)),
                         )
-                        LibraryModeTab(
-                            label = stringResource(R.string.library_view_alphabetical),
-                            selected = showAlphabetical,
-                            onClick = {
-                                showAlphabetical = true
-                                dismissImeOnSearch()
-                            },
-                        )
-                    }
-
-                    if (dismissModalCleanly != null) {
-                        IconButton(
-                            onClick = dismissModalCleanly,
-                            modifier = Modifier
-                                .defaultMinSize(
-                                    minWidth = AuroraSpacing.minTouchTarget,
-                                    minHeight = AuroraSpacing.minTouchTarget,
-                                )
-                                .auroraFocusRing(CircleShape),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = stringResource(R.string.applibrary_close_cd),
-                                tint = palette.onBackground,
-                            )
-                        }
                     }
                 }
 
-                OutlinedTextField(
-                    value = localFilterQuery,
-                    onValueChange = onFilterFieldValueChange,
-                    singleLine = true,
-                    placeholder = {
+                if (metrics.useCompactSingleRowHeader) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(
-                            text = stringResource(R.string.library_search_placeholder),
+                            text = stringResource(R.string.library_title),
+                            style = AuroraTypography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.onBackground,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = null,
-                            tint = palette.accent,
+
+                        CompactLibrarySearchField(
+                            query = localFilterQuery,
+                            onQueryChange = onFilterFieldValueChange,
+                            onSearch = dismissImeOnSearch,
+                            onClear = {
+                                clearFilter()
+                                keyboardController?.hide()
+                                focusManager.clearFocus(force = true)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .nestedScroll(consumeHorizontalSearchScroll),
                         )
-                    },
-                    trailingIcon = {
-                        if (localFilterQuery.text.isNotEmpty()) {
-                            IconButton(
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(AuroraRadii.input))
+                                .background(palette.surfaceVariant)
+                                .padding(2.dp),
+                        ) {
+                            LibraryModeTab(
+                                label = stringResource(R.string.library_view_categories),
+                                selected = !showAlphabetical,
+                                compact = true,
                                 onClick = {
-                                    clearFilter()
-                                    keyboardController?.hide()
-                                    focusManager.clearFocus(force = true)
+                                    showAlphabetical = false
+                                    dismissImeOnSearch()
                                 },
+                            )
+                            LibraryModeTab(
+                                label = stringResource(R.string.library_view_alphabetical),
+                                selected = showAlphabetical,
+                                compact = true,
+                                onClick = {
+                                    showAlphabetical = true
+                                    dismissImeOnSearch()
+                                },
+                            )
+                        }
+
+                        if (dismissModalCleanly != null) {
+                            IconButton(
+                                onClick = dismissModalCleanly,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                    .auroraFocusRing(CircleShape),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.applibrary_close_cd),
+                                    tint = palette.onBackground,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.library_title),
+                            style = AuroraTypography.headlineMedium,
+                            color = palette.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(AuroraRadii.input))
+                                .background(palette.surfaceVariant)
+                                .padding(2.dp),
+                        ) {
+                            LibraryModeTab(
+                                label = stringResource(R.string.library_view_categories),
+                                selected = !showAlphabetical,
+                                onClick = {
+                                    showAlphabetical = false
+                                    dismissImeOnSearch()
+                                },
+                            )
+                            LibraryModeTab(
+                                label = stringResource(R.string.library_view_alphabetical),
+                                selected = showAlphabetical,
+                                onClick = {
+                                    showAlphabetical = true
+                                    dismissImeOnSearch()
+                                },
+                            )
+                        }
+
+                        if (dismissModalCleanly != null) {
+                            IconButton(
+                                onClick = dismissModalCleanly,
                                 modifier = Modifier
                                     .defaultMinSize(
                                         minWidth = AuroraSpacing.minTouchTarget,
@@ -958,20 +993,63 @@ fun AppLibraryPage(
                                     .auroraFocusRing(CircleShape),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Clear,
-                                    contentDescription = stringResource(R.string.action_clear),
-                                    tint = palette.onSurface,
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.applibrary_close_cd),
+                                    tint = palette.onBackground,
                                 )
                             }
                         }
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { dismissImeOnSearch() }),
-                    shape = RoundedCornerShape(AuroraRadii.input),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .nestedScroll(consumeHorizontalSearchScroll),
-                )
+                    }
+
+                    OutlinedTextField(
+                        value = localFilterQuery,
+                        onValueChange = onFilterFieldValueChange,
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.library_search_placeholder),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = null,
+                                tint = palette.accent,
+                            )
+                        },
+                        trailingIcon = {
+                            if (localFilterQuery.text.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        clearFilter()
+                                        keyboardController?.hide()
+                                        focusManager.clearFocus(force = true)
+                                    },
+                                    modifier = Modifier
+                                        .defaultMinSize(
+                                            minWidth = AuroraSpacing.minTouchTarget,
+                                            minHeight = AuroraSpacing.minTouchTarget,
+                                        )
+                                        .auroraFocusRing(CircleShape),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Clear,
+                                        contentDescription = stringResource(R.string.action_clear),
+                                        tint = palette.onSurface,
+                                    )
+                                }
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { dismissImeOnSearch() }),
+                        shape = RoundedCornerShape(AuroraRadii.input),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .nestedScroll(consumeHorizontalSearchScroll),
+                    )
+                }
             }
 
         if (state.hasWorkProfile) {
@@ -2275,6 +2353,197 @@ private fun AlphabetFastScrubberRail(
     }
 }
 
+internal fun shouldCenterCompactCategoryCluster(appCount: Int): Boolean = appCount in 1..2
+
+internal fun shouldDismissModalPullDown(
+    dragOffsetPx: Float,
+    thresholdPx: Float,
+): Boolean = dragOffsetPx >= thresholdPx
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CategoryClusterAppTile(
+    app: AppEntry,
+    settings: LauncherSettings,
+    badgeCounts: Map<String, Int>,
+    iconLoader: IconCacheAndLoader,
+    iconOverrides: Map<ComponentKey, IconOverrideSpec>,
+    iconShape: androidx.compose.ui.graphics.Shape,
+    maxIconSlotDp: androidx.compose.ui.unit.Dp,
+    isLiquidGlass: Boolean,
+    monochromeFilter: ColorFilter?,
+    suspendedFilter: ColorFilter,
+    slotSurfaceModifier: Modifier,
+    glassSheenBrush: Brush,
+    onLaunchApp: (ComponentKey) -> Unit,
+    onAppLongPress: (AppEntry) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = AuroraTheme.palette
+    val displayLabel = settings.effectiveAppLabel(app)
+    val bmp = rememberAppIcon(
+        iconLoader = iconLoader,
+        key = app.key,
+        iconPackPackage = settings.selectedIconPackPackage,
+        overrideSpec = iconOverrides[app.key],
+    )
+    val isPaused = app.isSuspended || app.isQuietModePaused
+    val badgeCount = badgeCounts[app.key.packageName] ?: 0
+    val iconFilter = when {
+        isPaused -> suspendedFilter
+        else -> monochromeFilter
+    }
+    val workCd = stringResource(R.string.a11y_badge_work)
+    val cloneCd = stringResource(R.string.a11y_badge_clone)
+    val lockedCd = stringResource(R.string.a11y_badge_locked)
+    val suspendedCd = stringResource(R.string.a11y_badge_suspended)
+    val unreadCd = if (badgeCount > 0) stringResource(R.string.a11y_badge_unread, badgeCount) else null
+    val tileCd = remember(
+        displayLabel,
+        app.profileBadge,
+        app.isLocked,
+        isPaused,
+        badgeCount,
+        workCd,
+        cloneCd,
+        lockedCd,
+        suspendedCd,
+        unreadCd,
+    ) {
+        buildString {
+            append(displayLabel)
+            when (app.profileBadge) {
+                ProfileBadge.WORK -> append(", ").append(workCd)
+                ProfileBadge.CLONE -> append(", ").append(cloneCd)
+                ProfileBadge.PERSONAL, ProfileBadge.PRIVATE -> Unit
+            }
+            if (app.isLocked) append(", ").append(lockedCd)
+            if (isPaused) append(", ").append(suspendedCd)
+            if (unreadCd != null) append(", ").append(unreadCd)
+        }
+    }
+    Box(
+        modifier = modifier
+            .sizeIn(maxWidth = maxIconSlotDp, maxHeight = maxIconSlotDp)
+            .fillMaxWidth()
+            .aspectRatio(1f),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(iconShape)
+                .then(slotSurfaceModifier)
+                .auroraFocusRing(iconShape)
+                .semantics { contentDescription = tileCd }
+                .alpha(if (isPaused) 0.58f else 1f)
+                .combinedClickable(
+                    onClick = { onLaunchApp(app.key) },
+                    onLongClick = { onAppLongPress(app) },
+                )
+                .padding(if (isLiquidGlass) 3.dp else 0.dp),
+        ) {
+            if (bmp != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(iconShape),
+                ) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        colorFilter = iconFilter,
+                        filterQuality = FilterQuality.High,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (isLiquidGlass) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(glassSheenBrush),
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = displayLabel.take(1).uppercase(),
+                    style = AuroraTypography.titleMedium,
+                    color = palette.accent,
+                )
+            }
+        }
+
+        if (badgeCount > 0) {
+            val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFC62828))
+                    .border(1.dp, Color.White, CircleShape)
+                    .padding(horizontal = 3.dp),
+            ) {
+                Text(
+                    text = badgeText,
+                    style = AuroraTypography.labelSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        val hasProfileBadge = app.profileBadge == ProfileBadge.WORK || app.profileBadge == ProfileBadge.CLONE
+        if (app.isLocked) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(palette.surface)
+                    .border(1.dp, palette.outline, CircleShape),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(10.dp),
+                )
+            }
+        }
+        if (hasProfileBadge) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(if (app.isLocked) Alignment.BottomStart else Alignment.BottomEnd)
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(palette.surface)
+                    .border(1.dp, palette.outline, CircleShape),
+            ) {
+                if (app.profileBadge == ProfileBadge.WORK) {
+                    Icon(
+                        imageVector = Icons.Outlined.WorkOutline,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(10.dp),
+                    )
+                } else {
+                    Text(
+                        text = "2",
+                        style = AuroraTypography.labelSmall,
+                        color = palette.accent,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CategoryClusterCard(
@@ -2296,9 +2565,12 @@ private fun CategoryClusterCard(
     val cardShape = RoundedCornerShape(AuroraRadii.card)
     val iconShape = remember(settings.iconShape) { resolveIconShape(settings.iconShape) }
     val showMiniQuadrant = apps.size > 4
+    val centerCompactCluster = shouldCenterCompactCategoryCluster(apps.size)
     val overflowCd = stringResource(R.string.a11y_folder_overflow_cd, title)
+    val categoryCountCd = stringResource(R.string.library_category_count_cd, title, apps.size)
     val innerSpacing = innerSpacingDp.dp
     val maxIconSlotDp = if (compactTitle) 56.dp else 64.dp
+    val previewMaxSide = maxIconSlotDp * 2 + innerSpacing
     val effectiveVisualStyle = settings.effectiveIconVisualStyle()
     val isMonochrome = effectiveVisualStyle == IconVisualStyle.MONOCHROME
     val isLiquidGlass = effectiveVisualStyle == IconVisualStyle.LIQUID_GLASS
@@ -2365,82 +2637,146 @@ private fun CategoryClusterCard(
             .clickable(onClick = onExpandCluster)
             .padding(cardPaddingDp.dp),
     ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(innerSpacing),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            for (row in 0 until 2) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(innerSpacing),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    for (col in 0 until 2) {
-                        val slotIndex = row * 2 + col
-                        if (slotIndex == 3 && showMiniQuadrant) {
-                            val overflowApps = apps.drop(3).take(4)
+        if (centerCompactCluster) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .sizeIn(maxWidth = previewMaxSide, maxHeight = previewMaxSide)
+                    .fillMaxWidth()
+                    .aspectRatio(1f),
+            ) {
+                if (apps.size == 1) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxWidth(0.54f),
+                    ) {
+                        CategoryClusterAppTile(
+                            app = apps[0],
+                            settings = settings,
+                            badgeCounts = badgeCounts,
+                            iconLoader = iconLoader,
+                            iconOverrides = iconOverrides,
+                            iconShape = iconShape,
+                            maxIconSlotDp = maxIconSlotDp,
+                            isLiquidGlass = isLiquidGlass,
+                            monochromeFilter = monochromeFilter,
+                            suspendedFilter = suspendedFilter,
+                            slotSurfaceModifier = slotSurfaceModifier,
+                            glassSheenBrush = glassSheenBrush,
+                            onLaunchApp = onLaunchApp,
+                            onAppLongPress = onAppLongPress,
+                        )
+                    }
+                } else {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(innerSpacing),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        apps.take(2).forEach { app ->
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier.weight(1f),
                             ) {
+                                CategoryClusterAppTile(
+                                    app = app,
+                                    settings = settings,
+                                    badgeCounts = badgeCounts,
+                                    iconLoader = iconLoader,
+                                    iconOverrides = iconOverrides,
+                                    iconShape = iconShape,
+                                    maxIconSlotDp = maxIconSlotDp,
+                                    isLiquidGlass = isLiquidGlass,
+                                    monochromeFilter = monochromeFilter,
+                                    suspendedFilter = suspendedFilter,
+                                    slotSurfaceModifier = slotSurfaceModifier,
+                                    glassSheenBrush = glassSheenBrush,
+                                    onLaunchApp = onLaunchApp,
+                                    onAppLongPress = onAppLongPress,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(innerSpacing),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                for (row in 0 until 2) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(innerSpacing),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        for (col in 0 until 2) {
+                            val slotIndex = row * 2 + col
+                            if (slotIndex == 3 && showMiniQuadrant) {
+                                val overflowApps = apps.drop(3).take(4)
                                 Box(
                                     contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .sizeIn(maxWidth = maxIconSlotDp, maxHeight = maxIconSlotDp)
-                                        .fillMaxWidth()
-                                        .aspectRatio(1f)
-                                        .clip(iconShape)
-                                        .then(slotSurfaceModifier)
-                                        .auroraFocusRing(iconShape)
-                                        .semantics { contentDescription = overflowCd }
-                                        .clickable(
-                                            role = Role.Button,
-                                            onClickLabel = overflowCd,
-                                            onClick = onExpandCluster,
-                                        )
-                                        .padding(if (compactTitle) 4.dp else 6.dp),
+                                    modifier = Modifier.weight(1f),
                                 ) {
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                                        modifier = Modifier.fillMaxSize(),
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .sizeIn(maxWidth = maxIconSlotDp, maxHeight = maxIconSlotDp)
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .clip(iconShape)
+                                            .then(slotSurfaceModifier)
+                                            .auroraFocusRing(iconShape)
+                                            .semantics { contentDescription = overflowCd }
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClickLabel = overflowCd,
+                                                onClick = onExpandCluster,
+                                            )
+                                            .padding(if (compactTitle) 4.dp else 6.dp),
                                     ) {
-                                        for (mr in 0 until 2) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxWidth(),
-                                            ) {
-                                                for (mc in 0 until 2) {
-                                                    val oa = overflowApps.getOrNull(mr * 2 + mc)
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .aspectRatio(1f)
-                                                            .clip(RoundedCornerShape(4.dp)),
-                                                    ) {
-                                                        if (oa != null) {
-                                                            val bmp = rememberAppIcon(
-                                                                iconLoader = iconLoader,
-                                                                key = oa.key,
-                                                                iconPackPackage = settings.selectedIconPackPackage,
-                                                                overrideSpec = iconOverrides[oa.key],
-                                                            )
-                                                            val isPaused = oa.isSuspended || oa.isQuietModePaused
-                                                            val filter = when {
-                                                                isPaused -> suspendedFilter
-                                                                else -> monochromeFilter
-                                                            }
-                                                            if (bmp != null) {
-                                                                Image(
-                                                                    bitmap = bmp,
-                                                                    contentDescription = null,
-                                                                    contentScale = ContentScale.Crop,
-                                                                    colorFilter = filter,
-                                                                    filterQuality = FilterQuality.High,
-                                                                    modifier = Modifier
-                                                                        .fillMaxSize()
-                                                                        .alpha(if (isPaused) 0.58f else 1f),
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) {
+                                            for (mr in 0 until 2) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .fillMaxWidth(),
+                                                ) {
+                                                    for (mc in 0 until 2) {
+                                                        val oa = overflowApps.getOrNull(mr * 2 + mc)
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .aspectRatio(1f)
+                                                                .clip(RoundedCornerShape(4.dp)),
+                                                        ) {
+                                                            if (oa != null) {
+                                                                val bmp = rememberAppIcon(
+                                                                    iconLoader = iconLoader,
+                                                                    key = oa.key,
+                                                                    iconPackPackage = settings.selectedIconPackPackage,
+                                                                    overrideSpec = iconOverrides[oa.key],
                                                                 )
+                                                                val isPaused = oa.isSuspended || oa.isQuietModePaused
+                                                                val filter = when {
+                                                                    isPaused -> suspendedFilter
+                                                                    else -> monochromeFilter
+                                                                }
+                                                                if (bmp != null) {
+                                                                    Image(
+                                                                        bitmap = bmp,
+                                                                        contentDescription = null,
+                                                                        contentScale = ContentScale.Crop,
+                                                                        colorFilter = filter,
+                                                                        filterQuality = FilterQuality.High,
+                                                                        modifier = Modifier
+                                                                            .fillMaxSize()
+                                                                            .alpha(if (isPaused) 0.58f else 1f),
+                                                                    )
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -2449,188 +2785,42 @@ private fun CategoryClusterCard(
                                         }
                                     }
                                 }
-                            }
-                        } else {
-                            val app = apps.getOrNull(slotIndex)
-                            if (app != null) {
-                                val displayLabel = settings.effectiveAppLabel(app)
-                                val bmp = rememberAppIcon(
-                                    iconLoader = iconLoader,
-                                    key = app.key,
-                                    iconPackPackage = settings.selectedIconPackPackage,
-                                    overrideSpec = iconOverrides[app.key],
-                                )
-                                val isPaused = app.isSuspended || app.isQuietModePaused
-                                val badgeCount = badgeCounts[app.key.packageName] ?: 0
-                                val iconFilter = when {
-                                    isPaused -> suspendedFilter
-                                    else -> monochromeFilter
-                                }
-                                val workCd = stringResource(R.string.a11y_badge_work)
-                                val cloneCd = stringResource(R.string.a11y_badge_clone)
-                                val lockedCd = stringResource(R.string.a11y_badge_locked)
-                                val suspendedCd = stringResource(R.string.a11y_badge_suspended)
-                                val unreadCd = if (badgeCount > 0) stringResource(R.string.a11y_badge_unread, badgeCount) else null
-                                val tileCd = remember(
-                                    displayLabel,
-                                    app.profileBadge,
-                                    app.isLocked,
-                                    isPaused,
-                                    badgeCount,
-                                    workCd,
-                                    cloneCd,
-                                    lockedCd,
-                                    suspendedCd,
-                                    unreadCd,
-                                ) {
-                                    buildString {
-                                        append(displayLabel)
-                                        when (app.profileBadge) {
-                                            ProfileBadge.WORK -> append(", ").append(workCd)
-                                            ProfileBadge.CLONE -> append(", ").append(cloneCd)
-                                            ProfileBadge.PERSONAL, ProfileBadge.PRIVATE -> Unit
-                                        }
-                                        if (app.isLocked) append(", ").append(lockedCd)
-                                        if (isPaused) append(", ").append(suspendedCd)
-                                        if (unreadCd != null) append(", ").append(unreadCd)
-                                    }
-                                }
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .sizeIn(maxWidth = maxIconSlotDp, maxHeight = maxIconSlotDp)
-                                            .fillMaxWidth()
-                                            .aspectRatio(1f),
-                                    ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clip(iconShape)
-                                                .then(slotSurfaceModifier)
-                                                .auroraFocusRing(iconShape)
-                                                .semantics { contentDescription = tileCd }
-                                                .alpha(if (isPaused) 0.58f else 1f)
-                                                .combinedClickable(
-                                                    onClick = { onLaunchApp(app.key) },
-                                                    onLongClick = { onAppLongPress(app) },
-                                                )
-                                                .padding(if (isLiquidGlass) 3.dp else 0.dp),
-                                        ) {
-                                            if (bmp != null) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .clip(iconShape),
-                                                ) {
-                                                    Image(
-                                                        bitmap = bmp,
-                                                        contentDescription = null,
-                                                        contentScale = ContentScale.Crop,
-                                                        colorFilter = iconFilter,
-                                                        filterQuality = FilterQuality.High,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                    )
-                                                    if (isLiquidGlass) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .fillMaxSize()
-                                                                .background(glassSheenBrush),
-                                                        )
-                                                    }
-                                                }
-                                            } else {
-                                                Text(
-                                                    text = displayLabel.take(1).uppercase(),
-                                                    style = AuroraTypography.titleMedium,
-                                                    color = palette.accent,
-                                                )
-                                            }
-                                        }
-
-                                        if (badgeCount > 0) {
-                                            val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0xFFC62828))
-                                                    .border(1.dp, Color.White, CircleShape)
-                                                    .padding(horizontal = 3.dp),
-                                            ) {
-                                                Text(
-                                                    text = badgeText,
-                                                    style = AuroraTypography.labelSmall,
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.Bold,
-                                                )
-                                            }
-                                        }
-
-                                        val hasProfileBadge = app.profileBadge == ProfileBadge.WORK || app.profileBadge == ProfileBadge.CLONE
-                                        if (app.isLocked) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .size(16.dp)
-                                                    .clip(CircleShape)
-                                                    .background(palette.surface)
-                                                    .border(1.dp, palette.outline, CircleShape),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Lock,
-                                                    contentDescription = null,
-                                                    tint = palette.accent,
-                                                    modifier = Modifier.size(10.dp),
-                                                )
-                                            }
-                                        }
-                                        if (hasProfileBadge) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .align(if (app.isLocked) Alignment.BottomStart else Alignment.BottomEnd)
-                                                    .size(16.dp)
-                                                    .clip(CircleShape)
-                                                    .background(palette.surface)
-                                                    .border(1.dp, palette.outline, CircleShape),
-                                            ) {
-                                                if (app.profileBadge == ProfileBadge.WORK) {
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.WorkOutline,
-                                                        contentDescription = null,
-                                                        tint = palette.accent,
-                                                        modifier = Modifier.size(10.dp),
-                                                    )
-                                                } else {
-                                                    Text(
-                                                        text = "2",
-                                                        style = AuroraTypography.labelSmall,
-                                                        color = palette.accent,
-                                                        fontWeight = FontWeight.Bold,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
                             } else {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Spacer(
-                                        modifier = Modifier
-                                            .sizeIn(maxWidth = maxIconSlotDp, maxHeight = maxIconSlotDp)
-                                            .fillMaxWidth()
-                                            .aspectRatio(1f),
-                                    )
+                                val app = apps.getOrNull(slotIndex)
+                                if (app != null) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        CategoryClusterAppTile(
+                                            app = app,
+                                            settings = settings,
+                                            badgeCounts = badgeCounts,
+                                            iconLoader = iconLoader,
+                                            iconOverrides = iconOverrides,
+                                            iconShape = iconShape,
+                                            maxIconSlotDp = maxIconSlotDp,
+                                            isLiquidGlass = isLiquidGlass,
+                                            monochromeFilter = monochromeFilter,
+                                            suspendedFilter = suspendedFilter,
+                                            slotSurfaceModifier = slotSurfaceModifier,
+                                            glassSheenBrush = glassSheenBrush,
+                                            onLaunchApp = onLaunchApp,
+                                            onAppLongPress = onAppLongPress,
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Spacer(
+                                            modifier = Modifier
+                                                .sizeIn(maxWidth = maxIconSlotDp, maxHeight = maxIconSlotDp)
+                                                .fillMaxWidth()
+                                                .aspectRatio(1f),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2639,14 +2829,46 @@ private fun CategoryClusterCard(
             }
         }
 
-        Text(
-            text = title,
-            style = AuroraTypography.bodyMedium,
-            color = palette.onSurface,
-            fontWeight = FontWeight.Medium,
-            maxLines = if (compactTitle) 1 else 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {
+                    contentDescription = categoryCountCd
+                },
+        ) {
+            Text(
+                text = title,
+                style = AuroraTypography.bodyMedium,
+                color = palette.onSurface,
+                fontWeight = FontWeight.Medium,
+                maxLines = if (compactTitle) 1 else 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 22.dp, minHeight = 18.dp)
+                    .clip(CircleShape)
+                    .background(palette.surfaceVariant)
+                    .border(
+                        width = 0.75.dp,
+                        color = palette.outline.copy(alpha = 0.28f),
+                        shape = CircleShape,
+                    )
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = apps.size.toString(),
+                    style = AuroraTypography.labelSmall,
+                    color = palette.onSurfaceSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 

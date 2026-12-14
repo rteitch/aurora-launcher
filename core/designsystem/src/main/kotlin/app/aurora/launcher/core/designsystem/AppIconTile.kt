@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.Icon
@@ -83,6 +84,11 @@ internal fun resolveAppIconPressScale(
     reduceMotion: Boolean,
 ): Float = if (isPressed && enabled && !isEditMode && !reduceMotion) APP_ICON_PRESSED_SCALE else 1f
 
+fun shouldShowSwipeUpIndicator(
+    hasSwipeUpGesture: Boolean,
+    isEditMode: Boolean,
+): Boolean = hasSwipeUpGesture && !isEditMode
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AppIconTile(
@@ -106,6 +112,7 @@ fun AppIconTile(
     modifier: Modifier = Modifier,
     iconVisualStyle: IconVisualStyle? = null,
     wallpaperLabelBackdropMode: WallpaperLabelBackdropMode = WallpaperLabelBackdropMode.SCRIM_PILL,
+    hasSwipeUpGesture: Boolean = false,
 ) {
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
@@ -178,12 +185,17 @@ fun AppIconTile(
         )
     }
 
+    val showSwipeUpIndicator = shouldShowSwipeUpIndicator(
+        hasSwipeUpGesture = hasSwipeUpGesture,
+        isEditMode = isEditMode,
+    )
     val workSuffix = stringResource(R.string.a11y_badge_work)
     val cloneSuffix = stringResource(R.string.a11y_badge_clone)
     val privateSuffix = stringResource(R.string.private_space_section_title)
     val lockedSuffix = stringResource(R.string.a11y_badge_locked)
     val suspendedSuffix = stringResource(R.string.a11y_badge_suspended)
     val unreadSuffix = if (badgeCount > 0) stringResource(R.string.a11y_badge_unread, badgeCount) else null
+    val swipeUpSuffix = if (showSwipeUpIndicator) stringResource(R.string.a11y_swipe_up_gesture_badge) else null
     val removeCd = stringResource(R.string.a11y_remove_from_home)
 
     val fullContentDescription = remember(
@@ -198,6 +210,7 @@ fun AppIconTile(
         lockedSuffix,
         suspendedSuffix,
         unreadSuffix,
+        swipeUpSuffix,
     ) {
         buildString {
             append(label)
@@ -215,6 +228,9 @@ fun AppIconTile(
             }
             if (unreadSuffix != null) {
                 append(", ").append(unreadSuffix)
+            }
+            if (swipeUpSuffix != null) {
+                append(", ").append(swipeUpSuffix)
             }
         }
     }
@@ -377,6 +393,43 @@ fun AppIconTile(
                                 ),
                                 shape = resolvedShape,
                             ),
+                    )
+                }
+            }
+
+            if (showSwipeUpIndicator) {
+                val isLightWallpaperBackdrop =
+                    wallpaperLabelBackdropMode == WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW
+                val indicatorBackdrop = if (isLightWallpaperBackdrop) {
+                    Color(0xB8F8FAFC)
+                } else {
+                    Color(0x8A080D16)
+                }
+                val indicatorBorder = if (isLightWallpaperBackdrop) {
+                    Color(0x3811161F)
+                } else {
+                    Color.White.copy(alpha = 0.28f)
+                }
+                val indicatorTint = if (isLightWallpaperBackdrop) {
+                    Color(0xFF11161F).copy(alpha = 0.72f)
+                } else {
+                    Color(0xFFF8FAFC).copy(alpha = 0.72f)
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-3).dp)
+                        .size(width = 16.dp, height = 10.dp)
+                        .clip(CircleShape)
+                        .background(indicatorBackdrop)
+                        .border(0.5.dp, indicatorBorder, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowUp,
+                        contentDescription = null,
+                        tint = indicatorTint,
+                        modifier = Modifier.size(10.dp),
                     )
                 }
             }

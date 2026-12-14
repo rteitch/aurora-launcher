@@ -1,5 +1,7 @@
 package app.aurora.launcher.core.data.repository
 
+import app.aurora.launcher.core.data.db.WorkspaceItemEntity
+import app.aurora.launcher.core.data.db.WorkspacePageEntity
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.GridSpec
@@ -140,5 +142,96 @@ class FolderExtractionTest {
         val updated = repository.current.value
         val updatedFolder = updated.pages.first().items.filterIsInstance<WorkspaceItem.Folder>().single()
         assertEquals(listOf("app.one", "app.three", "app.two"), updatedFolder.children.map { it.component.packageName })
+    }
+
+    @Test
+    fun `computeNewFolderChildEntities appends non-duplicates with sequential ranks and preserves order`() {
+        val now = 1_750_000_000_000L
+        val folderEntity = WorkspaceItemEntity(
+            id = 10L,
+            type = "FOLDER",
+            container = "DESKTOP",
+            containerId = 1L,
+            cellX = 0,
+            cellY = 0,
+            rank = 0,
+            title = "Tools",
+            createdAt = now,
+            updatedAt = now,
+        )
+        val existingChild0 = WorkspaceItemEntity(
+            id = 101L,
+            type = "APP",
+            container = "FOLDER",
+            containerId = 10L,
+            rank = 0,
+            packageName = app1.component.packageName,
+            activityClass = app1.component.activityClass,
+            userSerial = app1.component.userSerial,
+            createdAt = now,
+            updatedAt = now,
+        )
+        val existingChild2 = WorkspaceItemEntity(
+            id = 102L,
+            type = "APP",
+            container = "FOLDER",
+            containerId = 10L,
+            rank = 2,
+            packageName = app2.component.packageName,
+            activityClass = app2.component.activityClass,
+            userSerial = app2.component.userSerial,
+            createdAt = now,
+            updatedAt = now,
+        )
+        val app4Key = ComponentKey("app.four", "app.four.Main", 0L)
+
+        // Includes existing app1, duplicate app3, and new app4
+        val toInsert = WorkspaceRepositoryImpl.computeNewFolderChildEntities(
+            folderId = 10L,
+            existingChildren = listOf(existingChild0, existingChild2),
+            components = listOf(app1.component, app3.component, app3.component, app4Key),
+            nowEpochMs = now,
+        )
+
+        assertEquals(2, toInsert.size)
+        assertEquals(3, toInsert[0].rank)
+        assertEquals(app3.component.packageName, toInsert[0].packageName)
+        assertEquals("FOLDER", toInsert[0].container)
+        assertEquals(10L, toInsert[0].containerId)
+        assertEquals(4, toInsert[1].rank)
+        assertEquals(app4Key.packageName, toInsert[1].packageName)
+
+        // Verify assembleSnapshot respects appended ordering
+        val persistedNew = toInsert.mapIndexed { idx, entity -> entity.copy(id = 200L + idx) }
+        val snapshot = WorkspaceRepositoryImpl.assembleSnapshot(
+            pages = listOf(WorkspacePageEntity(id = 1L, position = 0, createdAt = now)),
+            items = listOf(folderEntity, existingChild0, existingChild2) + persistedNew,
+            widgets = emptyList(),
+            shortcuts = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val assembledFolder = snapshot.pages.first().items.filterIsInstance<WorkspaceItem.Folder>().single()
+        assertEquals(
+            listOf(app1.component, app2.component, app3.component, app4Key),
+            assembledFolder.children.map { it.component },
+        )
+
+        // Empty or all-existing input returns empty list
+        assertTrue(
+            WorkspaceRepositoryImpl.computeNewFolderChildEntities(
+                folderId = 10L,
+                existingChildren = listOf(existingChild0, existingChild2),
+                components = listOf(app1.component, app2.component),
+                nowEpochMs = now,
+            ).isEmpty(),
+        )
+        assertTrue(
+            WorkspaceRepositoryImpl.computeNewFolderChildEntities(
+                folderId = 10L,
+                existingChildren = emptyList(),
+                components = emptyList(),
+                nowEpochMs = now,
+            ).isEmpty(),
+        )
     }
 }

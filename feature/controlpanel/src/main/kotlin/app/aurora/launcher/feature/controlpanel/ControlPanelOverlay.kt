@@ -1,9 +1,15 @@
 package app.aurora.launcher.feature.controlpanel
 
 import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.text.format.DateFormat
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,9 +29,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
@@ -50,7 +59,6 @@ import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -60,20 +68,30 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -82,6 +100,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -90,6 +109,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
@@ -104,9 +124,11 @@ import app.aurora.launcher.core.platform.ControlPanelSnapshot
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Date
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlin.math.roundToInt
@@ -146,6 +168,24 @@ internal fun computeVolumePercent(volume: Int, maxVolume: Int): Int {
 internal fun computeBrightnessPercent(brightness: Int): Int {
     return (((brightness.coerceIn(10, 255) - 10).toFloat() / 245f) * 100f).roundToInt().coerceIn(0, 100)
 }
+
+internal fun computeBatteryPercent(level: Int, scale: Int): Int? {
+    if (level < 0 || scale <= 0) return null
+    return ((level * 100f) / scale.toFloat()).roundToInt().coerceIn(0, 100)
+}
+
+internal fun shouldDismissControlPanelSwipeUp(
+    dragOffsetPx: Float,
+    thresholdPx: Float,
+): Boolean = dragOffsetPx <= -thresholdPx
+
+private fun readControlPanelBatteryPercent(context: Context): Int? = runCatching {
+    val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        ?: return@runCatching null
+    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+    computeBatteryPercent(level, scale)
+}.getOrNull()
 
 private data class ControlTileSpec(
     val icon: ImageVector,
@@ -224,14 +264,35 @@ fun ControlPanelOverlay(
         )
     }
     val ramBoostCleanMsg = stringResource(R.string.control_ram_boost_clean)
+    val swipeUpCd = stringResource(R.string.control_swipe_up_dismiss_cd)
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
     val focusRequester = remember { FocusRequester() }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val dragOffsetY = remember { Animatable(0f) }
+    val dismissUpThresholdPx = with(density) { 64.dp.toPx() }
     var dragVolume by remember { mutableStateOf<Float?>(null) }
     var dragBrightness by remember { mutableStateOf<Float?>(null) }
+    var statusTimeText by remember { mutableStateOf("") }
+    var batteryPercent by remember { mutableStateOf<Int?>(null) }
+
+    val refreshLiveStatus: () -> Unit = {
+        statusTimeText = runCatching {
+            DateFormat.getTimeFormat(context).format(Date())
+        }.getOrDefault("")
+        batteryPercent = readControlPanelBatteryPercent(context)
+    }
 
     LaunchedEffect(visible) {
         if (visible) {
+            dragOffsetY.snapTo(0f)
             viewModel.refresh()
+            while (true) {
+                refreshLiveStatus()
+                delay(15_000L)
+            }
         } else {
             dragVolume = null
             dragBrightness = null
@@ -242,6 +303,7 @@ fun ControlPanelOverlay(
         val observer = LifecycleEventObserver { _, event ->
             if (visible && event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refresh()
+                refreshLiveStatus()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -317,6 +379,53 @@ fun ControlPanelOverlay(
             ),
         )
 
+        val swipeUpNestedScroll = remember(dismissUpThresholdPx, reduceMotion) {
+            object : NestedScrollConnection {
+                private var nestedDragY = 0f
+
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput && nestedDragY < 0f && available.y > 0f) {
+                        val next = (nestedDragY + available.y).coerceAtMost(0f)
+                        val consumedY = next - nestedDragY
+                        nestedDragY = next
+                        scope.launch { dragOffsetY.snapTo(next) }
+                        return Offset(0f, consumedY)
+                    }
+                    return Offset.Zero
+                }
+
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource,
+                ): Offset {
+                    if (source == NestedScrollSource.UserInput && available.y < 0f) {
+                        val next = (nestedDragY + available.y).coerceAtMost(0f)
+                        nestedDragY = next
+                        scope.launch { dragOffsetY.snapTo(next) }
+                        return Offset(0f, available.y)
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (nestedDragY < 0f) {
+                        val finalDrag = nestedDragY
+                        nestedDragY = 0f
+                        if (shouldDismissControlPanelSwipeUp(finalDrag, dismissUpThresholdPx)) {
+                            latestOnDismiss()
+                        } else if (reduceMotion) {
+                            dragOffsetY.snapTo(0f)
+                        } else {
+                            dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                        }
+                        return Velocity(0f, available.y)
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+
         Box(
             contentAlignment = Alignment.TopCenter,
             modifier = Modifier
@@ -348,6 +457,7 @@ fun ControlPanelOverlay(
                 modifier = Modifier
                     .widthIn(max = layoutMetrics.maxWidthDp.dp)
                     .fillMaxWidth()
+                    .graphicsLayer { translationY = dragOffsetY.value }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -366,39 +476,112 @@ fun ControlPanelOverlay(
                                 },
                             ),
                         )
-                        .verticalScroll(rememberScrollState())
-                        .padding(layoutMetrics.contentPaddingDp.dp),
-                    verticalArrangement = Arrangement.spacedBy(layoutMetrics.sectionSpacingDp.dp),
+                        .nestedScroll(swipeUpNestedScroll),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(
+                                start = layoutMetrics.contentPaddingDp.dp,
+                                end = layoutMetrics.contentPaddingDp.dp,
+                                top = layoutMetrics.contentPaddingDp.dp,
+                                bottom = AuroraSpacing.sm,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(layoutMetrics.sectionSpacingDp.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.control_panel_title),
-                            style = AuroraTypography.titleLarge,
-                            color = palette.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .defaultMinSize(
-                                    minWidth = AuroraSpacing.minTouchTarget,
-                                    minHeight = AuroraSpacing.minTouchTarget,
-                                )
-                                .auroraFocusRing(CircleShape),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = stringResource(R.string.action_close),
-                                tint = palette.onSurface,
-                            )
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.control_panel_title),
+                                    style = AuroraTypography.titleLarge,
+                                    color = palette.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (statusTimeText.isNotEmpty() || batteryPercent != null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                                    ) {
+                                        if (statusTimeText.isNotEmpty()) {
+                                            Text(
+                                                text = statusTimeText,
+                                                style = AuroraTypography.labelMedium,
+                                                color = palette.onSurfaceSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        val pct = batteryPercent
+                                        if (pct != null) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(palette.surfaceVariant)
+                                                    .border(
+                                                        width = 0.75.dp,
+                                                        color = palette.outline.copy(alpha = 0.25f),
+                                                        shape = CircleShape,
+                                                    )
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(width = 14.dp, height = 8.dp)
+                                                        .border(
+                                                            width = 1.dp,
+                                                            color = palette.onSurfaceSecondary,
+                                                            shape = RoundedCornerShape(2.dp),
+                                                        )
+                                                        .padding(1.5.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxHeight()
+                                                            .fillMaxWidth((pct.coerceIn(0, 100) / 100f).coerceAtLeast(0.08f))
+                                                            .clip(RoundedCornerShape(1.dp))
+                                                            .background(if (pct <= 15) palette.error else palette.accent),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "$pct%",
+                                                    style = AuroraTypography.labelSmall,
+                                                    color = palette.onSurface,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .defaultMinSize(
+                                        minWidth = AuroraSpacing.minTouchTarget,
+                                        minHeight = AuroraSpacing.minTouchTarget,
+                                    )
+                                    .auroraFocusRing(CircleShape),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.action_close),
+                                    tint = palette.onSurface,
+                                )
+                            }
                         }
-                    }
 
                     val tileRows = tiles.chunked(layoutMetrics.tileColumns)
                     tileRows.forEach { rowTiles ->
@@ -546,30 +729,30 @@ fun ControlPanelOverlay(
                         )
                     }
 
-                    // Brightness slider or opt-in permission prompt
-                    Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs)) {
-                        val displayedBrightness = (dragBrightness ?: state.brightness.toFloat()).coerceIn(10f, 255f)
-                        val brightnessPercent = computeBrightnessPercent(displayedBrightness.roundToInt())
-                        val brightnessLabel = stringResource(R.string.control_brightness_label)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.BrightnessMedium,
-                                contentDescription = null,
-                                tint = palette.onSurfaceSecondary,
-                            )
-                            Text(
-                                text = brightnessLabel,
-                                style = AuroraTypography.bodyMedium,
-                                color = palette.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (state.canWriteSettings) {
+                    // Brightness slider or compact opt-in permission row
+                    val brightnessLabel = stringResource(R.string.control_brightness_label)
+                    if (state.canWriteSettings) {
+                        Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs)) {
+                            val displayedBrightness = (dragBrightness ?: state.brightness.toFloat()).coerceIn(10f, 255f)
+                            val brightnessPercent = computeBrightnessPercent(displayedBrightness.roundToInt())
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.BrightnessMedium,
+                                    contentDescription = null,
+                                    tint = palette.onSurfaceSecondary,
+                                )
+                                Text(
+                                    text = brightnessLabel,
+                                    style = AuroraTypography.bodyMedium,
+                                    color = palette.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                                 Text(
                                     text = "$brightnessPercent%",
                                     style = AuroraTypography.labelMedium,
@@ -577,8 +760,6 @@ fun ControlPanelOverlay(
                                     fontWeight = FontWeight.Medium,
                                 )
                             }
-                        }
-                        if (state.canWriteSettings) {
                             Slider(
                                 value = displayedBrightness,
                                 onValueChange = { next ->
@@ -602,31 +783,115 @@ fun ControlPanelOverlay(
                                     }
                                     .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                             )
-                        } else {
-                            Text(
-                                text = stringResource(R.string.control_brightness_permission),
-                                style = AuroraTypography.bodyMedium,
-                                color = palette.onSurfaceSecondary,
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(AuroraRadii.card))
+                                .background(palette.surfaceVariant)
+                                .border(
+                                    width = 0.75.dp,
+                                    color = palette.outline.copy(alpha = 0.25f),
+                                    shape = RoundedCornerShape(AuroraRadii.card),
+                                )
+                                .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.xs),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.BrightnessMedium,
+                                contentDescription = null,
+                                tint = palette.onSurfaceSecondary,
                             )
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.requestBrightnessPermission()
-                                    onDismiss()
-                                },
-                                shape = RoundedCornerShape(AuroraRadii.input),
+                            Text(
+                                text = brightnessLabel,
+                                style = AuroraTypography.bodyMedium,
+                                color = palette.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.14f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = palette.accent.copy(alpha = 0.45f),
+                                        shape = CircleShape,
+                                    )
+                                    .auroraFocusRing(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        viewModel.requestBrightnessPermission()
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
                             ) {
                                 Text(
-                                    text = stringResource(R.string.control_brightness_grant),
+                                    text = stringResource(R.string.control_brightness_grant_short),
+                                    style = AuroraTypography.labelMedium,
                                     color = palette.accent,
-                                    maxLines = 2,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
+                    }
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = swipeUpCd }
+                            .pointerInput(dismissUpThresholdPx, reduceMotion) {
+                                var dragAccumulator = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        dragAccumulator = dragOffsetY.value
+                                    },
+                                    onVerticalDrag = { _, dragAmount ->
+                                        dragAccumulator = (dragAccumulator + dragAmount).coerceAtMost(0f)
+                                        scope.launch { dragOffsetY.snapTo(dragAccumulator) }
+                                    },
+                                    onDragEnd = {
+                                        if (shouldDismissControlPanelSwipeUp(dragAccumulator, dismissUpThresholdPx)) {
+                                            latestOnDismiss()
+                                        } else {
+                                            dragAccumulator = 0f
+                                            scope.launch {
+                                                if (reduceMotion) {
+                                                    dragOffsetY.snapTo(0f)
+                                                } else {
+                                                    dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        dragAccumulator = 0f
+                                        scope.launch {
+                                            if (reduceMotion) {
+                                                dragOffsetY.snapTo(0f)
+                                            } else {
+                                                dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            .padding(top = AuroraSpacing.xs, bottom = 12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 36.dp, height = 4.dp)
+                                .clip(CircleShape)
+                                .background(palette.outline.copy(alpha = if (palette.isDark) 0.55f else 0.45f)),
+                        )
                     }
                 }
             }

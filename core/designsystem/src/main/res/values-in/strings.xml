@@ -523,4 +523,22 @@
     <string name="home_quick_widgets">Tambah Widget</string>
     <string name="home_quick_settings">Pengaturan Launcher</string>
     <string name="wallpaper_sheet_title">Wallpaper &amp; Gaya</string>
+
+    <!-- v2.4 Penyempurnaan: Aksi Cepat, Daftar Fokus, Overlay & Pratinjau Onboarding -->
+    <string name="quick_actions_section_shortcuts">Pintasan Cepat</string>
+    <string name="quick_actions_section_customize">Kustomisasi</string>
+    <string name="quick_actions_section_manage">Kelola &amp; Privasi</string>
+    <string name="focus_list_index_all_apps">Semua Aplikasi</string>
+    <string name="focus_list_back_to_favorites">Favorit</string>
+    <string name="control_brightness_grant_short">Beri Izin</string>
+    <string name="control_swipe_up_dismiss_cd">Geser ke atas untuk menutup Kontrol Cepat</string>
+    <string name="spotlight_swipe_dismiss_cd">Geser ke bawah untuk menutup pencarian</string>
+    <string name="folder_add_apps_cd">Tambah aplikasi ke folder</string>
+    <string name="folder_add_apps_title">Tambah Aplikasi ke Folder</string>
+    <string name="folder_add_apps_confirm">Tambah (%1$d)</string>
+    <string name="folder_add_apps_empty">Semua aplikasi terpasang sudah ada di folder ini.</string>
+    <string name="folder_added_apps_notice">%1$d aplikasi ditambahkan ke folder</string>
+    <string name="library_category_count_cd">%1$s, %2$d aplikasi</string>
+    <string name="onboarding_preview_caption">Berubah langsung saat Anda memilih</string>
+    <string name="a11y_swipe_up_gesture_badge">Memiliki gestur geser ke atas</string>
 </resources>

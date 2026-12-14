@@ -695,5 +695,21 @@ class SpotlightViewModelTest {
         assertEquals(4, selectBalancedRecommendationGrid(catalog.take(5), columns = 4).size)
         assertEquals(3, selectBalancedRecommendationGrid(catalog.take(3), columns = 4).size)
     }
+
+    @Test
+    fun `shouldAnchorSpotlightBottom enables bottom anchoring only when pill is enabled outside compact landscape`() {
+        assertTrue(shouldAnchorSpotlightBottom(showBottomSearchPill = true, isCompactLandscape = false))
+        assertFalse(shouldAnchorSpotlightBottom(showBottomSearchPill = false, isCompactLandscape = false))
+        assertFalse(shouldAnchorSpotlightBottom(showBottomSearchPill = true, isCompactLandscape = true))
+        assertFalse(shouldAnchorSpotlightBottom(showBottomSearchPill = false, isCompactLandscape = true))
+    }
+
+    @Test
+    fun `shouldDismissSpotlightSwipeDown checks vertical threshold accurately`() {
+        assertFalse(shouldDismissSpotlightSwipeDown(dragOffsetPx = -10f, thresholdPx = 72f))
+        assertFalse(shouldDismissSpotlightSwipeDown(dragOffsetPx = 71.9f, thresholdPx = 72f))
+        assertTrue(shouldDismissSpotlightSwipeDown(dragOffsetPx = 72f, thresholdPx = 72f))
+        assertTrue(shouldDismissSpotlightSwipeDown(dragOffsetPx = 120f, thresholdPx = 72f))
+    }
 }
 

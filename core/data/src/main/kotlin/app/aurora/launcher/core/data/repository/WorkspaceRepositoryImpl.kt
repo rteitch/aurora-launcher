@@ -463,6 +463,31 @@ class WorkspaceRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun addAppsToFolder(folderId: ItemId, components: List<ComponentKey>): Int {
+        if (components.isEmpty()) return 0
+        return database.withTransaction {
+            val allItems = dao.getWorkspaceItems()
+            val folderExists = allItems.any { it.id == folderId.value && it.type == "FOLDER" }
+            if (!folderExists) return@withTransaction 0
+
+            val existingChildren = selectFolderChildrenForSort(allItems, folderId.value)
+            val now = System.currentTimeMillis()
+            val newEntities = computeNewFolderChildEntities(
+                folderId = folderId.value,
+                existingChildren = existingChildren,
+                components = components,
+                nowEpochMs = now,
+            )
+            if (newEntities.isEmpty()) return@withTransaction 0
+
+            saveSnapshotInternal(loadCurrentSnapshot(activeGridSpec), reason = "Add apps to folder ${folderId.value}")
+            newEntities.forEach { entity ->
+                dao.insertWorkspaceItem(entity)
+            }
+            newEntities.size
+        }
+    }
+
     override suspend fun placeWidget(
         candidate: WidgetProviderCandidate,
         appWidgetId: AppWidgetId,
@@ -1474,6 +1499,41 @@ class WorkspaceRepositoryImpl @Inject constructor(
             folderId: Long,
         ): List<WorkspaceItemEntity> = allItems.filter {
             it.container == "FOLDER" && it.containerId == folderId && it.type == "APP"
+        }
+
+        internal fun computeNewFolderChildEntities(
+            folderId: Long,
+            existingChildren: List<WorkspaceItemEntity>,
+            components: List<ComponentKey>,
+            nowEpochMs: Long,
+        ): List<WorkspaceItemEntity> {
+            if (components.isEmpty()) return emptyList()
+            val existingKeys = existingChildren.mapNotNull { child ->
+                val pkg = child.packageName ?: return@mapNotNull null
+                val cls = child.activityClass ?: return@mapNotNull null
+                ComponentKey(pkg, cls, child.userSerial)
+            }.toMutableSet()
+            var nextRank = (existingChildren.maxOfOrNull { it.rank } ?: -1) + 1
+            val toInsert = mutableListOf<WorkspaceItemEntity>()
+            for (component in components) {
+                if (existingKeys.add(component)) {
+                    toInsert.add(
+                        WorkspaceItemEntity(
+                            id = 0L,
+                            type = "APP",
+                            container = "FOLDER",
+                            containerId = folderId,
+                            rank = nextRank++,
+                            packageName = component.packageName,
+                            activityClass = component.activityClass,
+                            userSerial = component.userSerial,
+                            createdAt = nowEpochMs,
+                            updatedAt = nowEpochMs,
+                        ),
+                    )
+                }
+            }
+            return toInsert
         }
 
         internal fun relocatePageForDeletion(

@@ -3,9 +3,9 @@
   <h1>Aurora Launcher</h1>
   <p>A fast, zero-telemetry native Android home launcher built with Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.3.1/aurora-launcher-v2.3.1.apk"><strong>Download APK v2.3.1 (GitHub Release)</strong></a>
+    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.4.0/aurora-launcher-v2.4.0.apk"><strong>Download APK v2.4.0 (GitHub Release)</strong></a>
     &nbsp;&middot;&nbsp;
-    <a href="releases/aurora-launcher-v2.3.1.apk"><strong>Repository APK Mirror</strong></a>
+    <a href="releases/aurora-launcher-v2.4.0.apk"><strong>Repository APK Mirror</strong></a>
     &nbsp;&middot;&nbsp;
     <a href="DESIGN.md"><strong>Design System</strong></a>
     &nbsp;&middot;&nbsp;
@@ -21,18 +21,59 @@ Aurora Launcher organizes installed Android apps into a calm spatial grid with c
 
 ## Release Package
 
-Download and install the signed `v2.3.1` (`versionCode = 18`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
+Download and install the signed `v2.4.0` (`versionCode = 19`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
 
 | Edition | Download Asset | Size and SHA-256 (measured) | Play Protect Sideload Compatibility |
 | :--- | :--- | :--- | :--- |
-| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.3.1.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.3.1/aurora-launcher-v2.3.1.apk) / [Repo Mirror](releases/aurora-launcher-v2.3.1.apk) | `2.98 MB` (`3,128,172` bytes)<br />`3be19d8e361cf7e69dde54fba18fe7cac6eb6bc27f4b393f766c7f053e32d7a1` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
-| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.3.1-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.3.1/aurora-launcher-v2.3.1-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.3.1-full.apk) | `2.98 MB` (`3,128,336` bytes)<br />`f3c701ae823483d44580f9189ac92f22216e840ad7075e3eb3f0ccf668166c1b` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.3.1-full.apk` on regions enforcing Enhanced Fraud Protection. |
+| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.4.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.4.0/aurora-launcher-v2.4.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.4.0.apk) | `3.02 MB` (`3,168,092` bytes)<br />`89a24bd41e54a13d5cad18561c467c0582fa3085f5cd0d537e35acbc7c9a68c7` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
+| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.4.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.4.0/aurora-launcher-v2.4.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.4.0-full.apk) | `3.02 MB` (`3,168,256` bytes)<br />`af4ba9f88c17027a1ffb39eb91e42b3a506d3bd12511644736891dcd511730e5` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.4.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
 
 On first installation from GitHub, Android Play Protect may show a standard unrecognized-developer prompt because the open-source signing key is distributed outside Google Play. Tap **More details** and choose **Install anyway** to finish installing. Devices upgrading from debug-signed `v1.1.0` must uninstall `v1.1.0` once before installing release-signed versions.
 
 ## Application Screenshots
 
 All screenshots below were captured from the running application on an Android 17 (`ps16k`, `16,384` byte page size) device image (measured).
+
+### v2.4.0 Highlights: Live Onboarding Preview, Icon Quick Actions, Focus List A-Z Rail, Thumb Spotlight & Folder Add Apps
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/60_v24_onboarding_live_preview.png" width="195" alt="Onboarding screen with interactive portrait LiveHomePreviewCard updating live with layout and wallpaper choices" /><br />
+      <sub><strong>Live Onboarding Preview</strong><br />Shared portrait LiveHomePreviewCard reflects wallpaper, layout, theme, and grid live during setup.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/61_v24_quick_actions_icon_menu.png" width="195" alt="Long-press Quick Actions popup with 32dp app icon header, uniform compact action bar, leading icons, and grouped sections" /><br />
+      <sub><strong>Icon-Paired Quick Actions</strong><br />32dp icon header, uniform Info/Share/Edit bar, leading icons, and grouped sections.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/62_v24_focus_list_az_rail.png" width="195" alt="Focus List home layout with EditorialDepthClockHeader, Date and Battery percentage pill, right-edge A-Z rail, and zero bottom page dots" /><br />
+      <sub><strong>Focus List A-Z Rail & Parity</strong><br />Editorial Depth Clock with Calendar/Alarm taps, Battery pill, A-Z index rail, and zero page dots.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/63_v24_focus_list_all_apps.png" width="195" alt="Focus List inline All Apps alphabetical directory opened via A-Z rail with frosted Favorites return pill" /><br />
+      <sub><strong>Inline All Apps Directory</strong><br />Tap or scrub the A-Z rail to jump straight to any letter with a one-tap Favorites return pill.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/64_v24_spotlight_bottom_pill.png" width="195" alt="Spotlight search overlay anchored above the soft keyboard with frosted pill search input and top swipe-down grab handle" /><br />
+      <sub><strong>Thumb-Anchored Spotlight</strong><br />Opens above the keyboard when Bottom Search Pill is active with a frosted pill input and swipe-down handle.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/65_v24_control_panel_compact.png" width="195" alt="Quick Controls overlay with live clock and battery percentage subtitle, compact single-row Brightness Grant Access pill, and bottom swipe-up handle" /><br />
+      <sub><strong>Compact Quick Controls</strong><br />Live clock and battery status, single-row Brightness Grant Access pill, and swipe-up grab handle.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/66_v24_applibrary_balanced_cards.png" width="195" alt="App Library modal with top pull-down handle, vertically centered 1-2 app category cards, and app count badges" /><br />
+      <sub><strong>Balanced App Library Cards</strong><br />Vertically centered compact category previews, app count badges, and modal top pull-down handle.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/67_v24_folder_add_apps.png" width="195" alt="Folder overlay with top swipe-down grab handle and plus button for multi-select Add Apps dialog" /><br />
+      <sub><strong>Folder + Add Apps & Swipe</strong><br />Top swipe-down dismiss handle plus multi-select Add Apps dialog directly from any folder.</sub>
+    </td>
+  </tr>
+</table>
 
 ### v2.3.1 Highlights: Wallpaper-Harmonized Chrome, Feathered Depth Clock, Frameless Glance & Portrait Settings Preview
 
@@ -349,6 +390,7 @@ All screenshots below were captured from the running application on an Android 1
 
 ## Core Capabilities
 
+- **Live Onboarding Preview, Icon Quick Actions, Focus List A-Z Rail & Tactile Overlays (v2.4).** Promotes portrait `LiveHomePreviewCard` into Onboarding and Settings, upgrades icon Quick Actions with a 32dp thumbnail header, uniform compact action tiles, leading icons, and grouped sections, adds a slim right-edge A-Z Quick Index Rail + inline All Apps + Date/Battery parity to `Focus List` (with page dots hidden), anchors Spotlight near the bottom above the keyboard when Bottom Search Pill is enabled with a frosted pill input and swipe-down handle, compacts Quick Controls with live time/battery + single-row Brightness permission + swipe-up handle, balances 1-2 app App Library category cards with count badges and modal pull-down dismiss, adds per-app swipe-up micro-indicators on icons, and introduces in-folder `+ Add Apps` multi-select with swipe-down dismiss (measured).
 - **Floating Shadow Typography, Airy Focus List & Quick Wallpaper Sheet (v2.3).** Replaces heavy dark label sticker pills on procedural wallpapers with crisp contrast-aware floating shadow text, lightens `Focus List` into floating Niagara-style rows with `BlendMode.DstIn` edge fade, adds a live long-press `Wallpapers & Style` bottom sheet directly on Home, deduplicates top/bottom search bars in `Classic Grid`, strengthens `Liquid Glass` diagonal sheen and `EditorialDepthClockHeader` ridge overlap, tops up Spotlight recommendations into balanced 4 or 8 app grids, adds Settings search + jump pills + `Live Home Preview`, and symmetrically reflows `4x6` layouts into `6x5` tablet grids (measured).
 - **12 Luminous Multi-Stop Mesh Wallpapers & Wallpaper-Adaptive Accent (v2.2).** Upgrades all 9 existing presets and adds `Solar Flare`, `Midnight Aurora`, and `Pastel Silk` using off-axis radial blooms, sweeping silk folds, and specular highlight crests, paired with WCAG-AA-verified (`>= 5.47:1`) adaptive accent colors and glass tinting (measured).
 - **Depth Effect, Tilt Layering & Spatial Modal Recession (v2.2).** Layers `ProceduralWallpaperForegroundDepthLayer` along the Smart Glance card rim, adds lifecycle-safe `DepthTiltSensor` (`TYPE_ROTATION_VECTOR` / `TYPE_GRAVITY`) 2D plane motion with automatic `ON_PAUSE` unregister, and recesses Home smoothly (`0.955f`) behind blurred modal overlays (measured).
@@ -374,7 +416,7 @@ All screenshots below were captured from the running application on an Android 1
 - **Edge Gesture Isolation During Drag.** Workspace edge drag zones apply dynamic 200dp `Modifier.systemGestureExclusion()` bounds. Prevents accidental Android back navigation gestures during icon reordering (verified).
 - **Folder Child Extraction & Auto-Dissolution.** Moving an item out of a folder safely relocates it to the nearest available desktop slot. When a folder reaches a single remaining item, it automatically dissolves back into a clean desktop item without orphan entries (verified).
 - **Resilient Notification Badge Auto-Rebind.** Automatically invokes `requestRebind` when the listener disconnects or the launcher resumes from background, keeping unread notification count badges synchronized (verified).
-- **Comprehensive Automated Test Coverage.** Full unit test coverage across 14 module suites with 285 unique unit tests (308 test executions across `fullDebug` and `sideloadDebug` variants) validating engines, WCAG contrast, Room v1 to v2 migration, depth tilt/icon crispness, layout metrics, Settings search, repositories, viewmodels, and platform gateways (measured).
+- **Comprehensive Automated Test Coverage.** Full unit test coverage across 14 module suites with 304 unique unit tests (327 test executions across `fullDebug`, `sideloadDebug`, library `debug`, and `:core:model` targets) validating engines, WCAG contrast, Room v1 to v2 migration, depth tilt/icon crispness, layout metrics, Settings search, Focus List A-Z index, overlay gestures, repositories, viewmodels, and platform gateways (measured).
 - **Cross-Page Drag & Drop with Edge Dwell Paging.** Holding a dragged icon within 48dp of the screen edge for 400ms automatically flips to the adjacent page with haptic feedback. Dwelling at the right edge of the last page for 550ms dynamically creates and flips to a brand-new page.
 - **Smart Glance Header Deletion & Restoration.** The primary Page 1 Smart Glance Header includes a circular red minus button during Edit Mode to delete it cleanly. The header can be restored at any time as a first-party widget from the widget gallery.
 - **Workspace Undo & Redo History.** Edit Mode features dedicated Undo and Redo toolbar buttons. Every drag-drop move, tidy reflow, widget resize, and page mutation can be stepped backward or forward with atomic workspace snapshots.
@@ -441,7 +483,7 @@ All figures below were measured on an Android 17 (`ps16k`, `16,384` byte page si
 
 | Metric | Target Budget | Measured Value | Status |
 | :--- | :--- | :--- | :--- |
-| Minified Release APK Size | `<= 15.0 MB` | `2.98 MB` (`3,128,172` bytes `sideload`, `3,128,336` bytes `full`) | Pass |
+| Minified Release APK Size | `<= 15.0 MB` | `3.02 MB` (`3,168,092` bytes `sideload`, `3,168,256` bytes `full`) | Pass |
 | Cold Start (`am start -W`, median of 5) | `< 700 ms` | `672 ms` | Pass |
 | Warm Resume (`KEYCODE_HOME`, median of 5) | `< 150 ms` | `98.5 ms` | Pass |
 | Idle Resident Memory (`dumpsys meminfo` Total PSS) | `< 110 MB` | `52.13 MB` | Pass |

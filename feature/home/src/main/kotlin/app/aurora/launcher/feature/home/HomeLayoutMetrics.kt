@@ -2,6 +2,7 @@ package app.aurora.launcher.feature.home
 
 import app.aurora.launcher.core.designsystem.WallpaperLabelBackdropMode
 import app.aurora.launcher.core.model.AppEntry
+import app.aurora.launcher.core.model.AppLibraryClassifier
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.HomeLayoutStyle
@@ -48,6 +49,17 @@ data class ThumbReachLayoutMetrics(
     val cellMetrics: HomeGridCellMetrics,
 )
 
+data class FocusListAlphabetSection(
+    val letter: String,
+    val apps: List<AppEntry>,
+    val listItemIndex: Int,
+)
+
+data class FocusListAlphabetIndex(
+    val sections: List<FocusListAlphabetSection>,
+    val sectionIndexByLetter: Map<String, Int>,
+)
+
 object HomeLayoutMetricsCalculator {
     const val WIDE_TABLET_MIN_WIDTH_DP = 960f
     const val TABLET_GRID_MAX_WIDTH_DP = 960f
@@ -58,6 +70,12 @@ object HomeLayoutMetricsCalculator {
     const val BOTTOM_SEARCH_PILL_MAX_WIDTH_DP = 520f
     const val FOCUS_LIST_MAX_WIDTH_DP = 560f
     const val THUMB_REACH_HEADER_RATIO = 0.31f
+
+    val FOCUS_LIST_ALPHABET_LETTERS: List<String> = ('A'..'Z').map { it.toString() } + "#"
+
+    private val FOCUS_LIST_COMPACT_LETTERS: List<String> = listOf(
+        "A", "C", "E", "G", "I", "K", "M", "O", "Q", "S", "U", "W", "Y", "#",
+    )
 
     private const val TILE_HORIZONTAL_PAD_DP = 4f
     private const val TILE_VERTICAL_PAD_DP = 4f
@@ -232,6 +250,11 @@ object HomeLayoutMetricsCalculator {
             -> true
         }
     }
+
+    fun shouldShowHomePageIndicator(
+        pageCount: Int,
+        homeLayoutStyle: HomeLayoutStyle,
+    ): Boolean = homeLayoutStyle != HomeLayoutStyle.FOCUS_LIST && pageCount > 1
 
     fun computeWorkspaceBottomReserveDp(
         dockMetrics: HomeDockMetrics,
@@ -423,5 +446,86 @@ object HomeLayoutMetricsCalculator {
             .forEach(::accept)
 
         return ordered
+    }
+
+    fun buildFocusListAlphabetIndex(
+        apps: List<AppEntry>,
+        labelOf: (AppEntry) -> String = { it.label },
+        headerItemOffset: Int = 0,
+    ): FocusListAlphabetIndex {
+        val visible = apps.filter { !it.isHidden }
+        if (visible.isEmpty()) {
+            return FocusListAlphabetIndex(
+                sections = emptyList(),
+                sectionIndexByLetter = emptyMap(),
+            )
+        }
+        val sorted = visible.sortedWith(
+            compareBy<AppEntry>(
+                { AppLibraryClassifier.buildSortKey(labelOf(it)) },
+                { labelOf(it).lowercase() },
+                { it.key.asCompactKey() },
+            ),
+        )
+        val grouped = LinkedHashMap<String, MutableList<AppEntry>>()
+        for (app in sorted) {
+            val raw = AppLibraryClassifier.sectionInitial(labelOf(app))
+            val letter = if (raw.length == 1 && raw[0] in 'A'..'Z') raw else "#"
+            grouped.getOrPut(letter) { mutableListOf() }.add(app)
+        }
+        val sections = mutableListOf<FocusListAlphabetSection>()
+        val indexByLetter = LinkedHashMap<String, Int>()
+        var cursor = headerItemOffset.coerceAtLeast(0)
+        for (letter in FOCUS_LIST_ALPHABET_LETTERS) {
+            val bucket = grouped[letter] ?: continue
+            sections.add(
+                FocusListAlphabetSection(
+                    letter = letter,
+                    apps = bucket,
+                    listItemIndex = cursor,
+                ),
+            )
+            indexByLetter[letter] = cursor
+            cursor += 1 + bucket.size
+        }
+        return FocusListAlphabetIndex(
+            sections = sections,
+            sectionIndexByLetter = indexByLetter,
+        )
+    }
+
+    fun resolveFocusListSectionIndex(
+        letter: String,
+        sections: List<FocusListAlphabetSection>,
+    ): Int? {
+        if (sections.isEmpty()) return null
+        val normalized = letter.trim().uppercase()
+        val byLetter = sections.associateBy { it.letter }
+        byLetter[normalized]?.let { return it.listItemIndex }
+        val targetIndex = FOCUS_LIST_ALPHABET_LETTERS.indexOf(normalized)
+        if (targetIndex < 0) return sections.first().listItemIndex
+        for (offset in 1 until FOCUS_LIST_ALPHABET_LETTERS.size) {
+            val forward = targetIndex + offset
+            if (forward < FOCUS_LIST_ALPHABET_LETTERS.size) {
+                byLetter[FOCUS_LIST_ALPHABET_LETTERS[forward]]?.let { return it.listItemIndex }
+            }
+            val backward = targetIndex - offset
+            if (backward >= 0) {
+                byLetter[FOCUS_LIST_ALPHABET_LETTERS[backward]]?.let { return it.listItemIndex }
+            }
+        }
+        return sections.first().listItemIndex
+    }
+
+    fun selectFocusListRailLetters(
+        maxHeightDp: Int,
+        populatedLetters: Set<String>,
+    ): List<String> {
+        if (maxHeightDp >= 300) return FOCUS_LIST_ALPHABET_LETTERS
+        if (populatedLetters.isNotEmpty() && populatedLetters.size <= 16) {
+            val ordered = FOCUS_LIST_ALPHABET_LETTERS.filter { it in populatedLetters }
+            if (ordered.isNotEmpty()) return ordered
+        }
+        return FOCUS_LIST_COMPACT_LETTERS
     }
 }
