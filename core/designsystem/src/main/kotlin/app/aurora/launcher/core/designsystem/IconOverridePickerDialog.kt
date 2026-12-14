@@ -1,5 +1,6 @@
 package app.aurora.launcher.core.designsystem
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,21 +20,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,16 +45,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+internal fun shouldShowOpenIconSettingsAction(
+    activeIconPackPackage: String?,
+    hasOpenIconSettingsCallback: Boolean,
+): Boolean = activeIconPackPackage.isNullOrBlank() && hasOpenIconSettingsCallback
 
 /**
  * Shared per-app icon override dialog supporting gallery photo import, active icon pack browsing,
@@ -73,8 +78,11 @@ fun IconOverridePickerDialog(
     onLoadPackDrawablePreview: suspend (String, String) -> ImageBitmap?,
     onSelectPackDrawable: (packPackage: String, drawableName: String) -> Unit,
     onResetDefault: () -> Unit,
+    onOpenIconSettings: (() -> Unit)? = null,
 ) {
     val palette = AuroraTheme.palette
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val inputShape = RoundedCornerShape(AuroraRadii.input)
     var searchField by remember(activeIconPackPackage) { mutableStateOf(TextFieldValue("")) }
     val searchQuery = searchField.text
@@ -139,48 +147,18 @@ fun IconOverridePickerDialog(
                         modifier = Modifier.padding(top = AuroraSpacing.xs),
                     )
 
-                    OutlinedTextField(
+                    AuroraSearchPill(
                         value = searchField,
                         onValueChange = { incoming ->
-                            searchField = stripLineBreaksPreservingSelection(incoming)
+                            searchField = incoming
                         },
-                        singleLine = true,
-                        shape = inputShape,
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.icon_override_search_hint),
-                                style = AuroraTypography.bodyMedium,
-                                color = palette.onSurfaceSecondary,
-                            )
+                        placeholder = stringResource(R.string.icon_override_search_hint),
+                        compact = true,
+                        onSearch = {
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
                         },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = null,
-                                tint = palette.onSurfaceSecondary,
-                            )
-                        },
-                        trailingIcon = if (searchQuery.isNotEmpty()) {
-                            {
-                                IconButton(
-                                    onClick = { searchField = TextFieldValue("") },
-                                    modifier = Modifier
-                                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                                        .auroraFocusRing(CircleShape),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Clear,
-                                        contentDescription = stringResource(R.string.action_clear),
-                                        tint = palette.onSurfaceSecondary,
-                                    )
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .auroraFocusRing(inputShape),
+                        modifier = Modifier.fillMaxWidth(),
                     )
 
                     val loaded = drawables
@@ -289,11 +267,17 @@ fun IconOverridePickerDialog(
                         }
                     }
                 } else {
-                    Box(
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(inputShape)
                             .background(palette.surfaceVariant)
+                            .border(
+                                width = 1.dp,
+                                color = palette.outline.copy(alpha = 0.22f),
+                                shape = inputShape,
+                            )
                             .padding(AuroraSpacing.md),
                     ) {
                         Text(
@@ -301,6 +285,50 @@ fun IconOverridePickerDialog(
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurfaceSecondary,
                         )
+                        val openIconSettings = onOpenIconSettings
+                        if (shouldShowOpenIconSettingsAction(activeIconPackPackage, openIconSettings != null) && openIconSettings != null) {
+                            val tonalFill = lerp(
+                                palette.surface,
+                                palette.accent,
+                                if (palette.isDark) 0.20f else 0.12f,
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    onDismiss()
+                                    openIconSettings()
+                                },
+                                shape = inputShape,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = tonalFill,
+                                    contentColor = palette.onSurface,
+                                ),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = palette.accent.copy(alpha = if (palette.isDark) 0.34f else 0.26f),
+                                ),
+                                contentPadding = PaddingValues(
+                                    horizontal = AuroraSpacing.md,
+                                    vertical = AuroraSpacing.xs,
+                                ),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .auroraFocusRing(inputShape),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Settings,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(AuroraSpacing.sm))
+                                Text(
+                                    text = stringResource(R.string.icon_override_open_settings),
+                                    style = AuroraTypography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -342,33 +370,5 @@ fun IconOverridePickerDialog(
                 )
             }
         },
-    )
-}
-
-private fun stripLineBreaksPreservingSelection(incoming: TextFieldValue): TextFieldValue {
-    val text = incoming.text
-    if (text.indexOf('\n') < 0 && text.indexOf('\r') < 0) return incoming
-    val sanitized = buildString(text.length) {
-        for (ch in text) {
-            if (ch != '\n' && ch != '\r') append(ch)
-        }
-    }
-    val rawStart = incoming.selection.start.coerceIn(0, text.length)
-    val rawEnd = incoming.selection.end.coerceIn(0, text.length)
-    var removedBeforeStart = 0
-    for (i in 0 until rawStart) {
-        if (text[i] == '\n' || text[i] == '\r') removedBeforeStart++
-    }
-    var removedBeforeEnd = 0
-    for (i in 0 until rawEnd) {
-        if (text[i] == '\n' || text[i] == '\r') removedBeforeEnd++
-    }
-    return TextFieldValue(
-        text = sanitized,
-        selection = TextRange(
-            (rawStart - removedBeforeStart).coerceIn(0, sanitized.length),
-            (rawEnd - removedBeforeEnd).coerceIn(0, sanitized.length),
-        ),
-        composition = null,
     )
 }

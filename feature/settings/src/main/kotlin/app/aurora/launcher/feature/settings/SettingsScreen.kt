@@ -15,6 +15,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,16 +47,12 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -100,10 +97,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -127,6 +124,7 @@ import app.aurora.launcher.core.data.repository.SnapshotSummary
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.designsystem.AuroraIsometricLogo
 import app.aurora.launcher.core.designsystem.AuroraRadii
+import app.aurora.launcher.core.designsystem.AuroraSearchPill
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
@@ -148,6 +146,7 @@ import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.IconShapeOption
 import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.LauncherStylePreset
 import app.aurora.launcher.core.model.SwipeDownAction
 import app.aurora.launcher.core.model.SwipeUpAction
 import app.aurora.launcher.core.model.ThemeMode
@@ -202,11 +201,12 @@ internal enum class SettingsSection(
         itemKey = "grp_appearance",
         jumpLabelRes = R.string.settings_jump_appearance,
         searchKeywords = listOf(
-            "appearance", "wallpaper", "theme", "color", "dark", "light", "system", "glass",
+            "appearance", "wallpaper", "theme", "preset", "presets", "style", "quick style",
+            "flagship", "calm", "daylight", "obsidian", "color", "dark", "light", "system", "glass",
             "blur", "tier", "accent", "adaptive", "parallax", "depth", "tilt", "dim", "dimming",
             "photo", "custom", "status bar", "borealis", "solar", "midnight", "ivory", "pastel",
             "glacier", "dune", "pine", "ember", "slate", "preview",
-            "tampilan", "tema", "warna", "gelap", "terang", "sistem", "kaca", "aksen", "adaptif",
+            "tampilan", "tema", "gaya", "preset gaya", "warna", "gelap", "terang", "sistem", "kaca", "aksen", "adaptif",
             "paralaks", "kedalaman", "miring", "redup", "foto", "bilah status", "pratinjau",
         ),
     ),
@@ -238,10 +238,10 @@ internal enum class SettingsSection(
         jumpLabelRes = R.string.settings_jump_gestures,
         searchKeywords = listOf(
             "gesture", "gestures", "search", "spotlight", "swipe", "swipe down", "swipe up",
-            "double tap", "lock screen", "notification", "control panel", "quick controls",
+            "double tap", "pinch", "edit pages", "lock screen", "notification", "control panel", "quick controls",
             "app library", "recommended", "recommendations", "contextual", "history",
             "contacts", "system settings",
-            "gestur", "pencarian", "geser", "geser turun", "geser atas", "ketuk dua kali",
+            "gestur", "pencarian", "geser", "geser turun", "geser atas", "ketuk dua kali", "cubit", "halaman",
             "kunci layar", "notifikasi", "kontrol cepat", "rekomendasi", "kontekstual",
             "riwayat", "kontak", "pengaturan sistem",
         ),
@@ -408,6 +408,12 @@ class SettingsViewModel @Inject constructor(
     fun updateSettings(transform: (LauncherSettings) -> LauncherSettings) {
         viewModelScope.launch {
             settingsRepository.updateSettings(transform)
+        }
+    }
+
+    fun applyStylePreset(preset: LauncherStylePreset) {
+        viewModelScope.launch {
+            settingsRepository.updateSettings { it.applyStylePreset(preset) }
         }
     }
 
@@ -1018,56 +1024,20 @@ private fun SettingsMainContent(
                 }
             }
 
-            OutlinedTextField(
+            AuroraSearchPill(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                singleLine = true,
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.settings_search_placeholder),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                placeholder = stringResource(R.string.settings_search_placeholder),
+                onSearch = {
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
                 },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = null,
-                        tint = palette.accent,
-                    )
-                },
-                trailingIcon = {
-                    if (searchQuery.text.isNotEmpty()) {
-                        IconButton(
-                            onClick = { searchQuery = TextFieldValue("") },
-                            modifier = Modifier
-                                .defaultMinSize(
-                                    minWidth = AuroraSpacing.minTouchTarget,
-                                    minHeight = AuroraSpacing.minTouchTarget,
-                                )
-                                .auroraFocusRing(CircleShape),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Clear,
-                                contentDescription = stringResource(R.string.action_clear),
-                                tint = palette.onSurface,
-                            )
-                        }
-                    }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(
-                    onSearch = {
-                        keyboardController?.hide()
-                        focusManager.clearFocus()
-                    },
-                ),
-                shape = RoundedCornerShape(AuroraRadii.input),
+                onClear = { searchQuery = TextFieldValue("") },
+                clearContentDescription = stringResource(R.string.action_clear),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = AuroraSpacing.md)
-                    .padding(bottom = AuroraSpacing.sm)
-                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                    .padding(bottom = AuroraSpacing.sm),
             )
 
             if (!isSearching) {
@@ -1178,6 +1148,38 @@ private fun SettingsMainContent(
                                 hasValidCustomWallpaper = state.hasValidCustomWallpaper,
                             )
                         }
+                        val activeStylePreset = state.settings.matchingStylePreset()
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.style_presets_title),
+                                style = AuroraTypography.titleSmall,
+                                color = palette.onSurface,
+                            )
+                            Text(
+                                text = stringResource(R.string.style_presets_subtitle),
+                                style = AuroraTypography.bodySmall,
+                                color = palette.onSurfaceSecondary,
+                            )
+                        }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            contentPadding = PaddingValues(vertical = 2.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            items(
+                                items = LauncherStylePreset.entries,
+                                key = { it.name },
+                            ) { preset ->
+                                SettingsStylePresetChip(
+                                    preset = preset,
+                                    selected = activeStylePreset == preset,
+                                    onClick = { viewModel.applyStylePreset(preset) },
+                                )
+                            }
+                        }
                         Text(
                             text = stringResource(R.string.settings_theme_label),
                             style = AuroraTypography.bodyMedium,
@@ -1205,9 +1207,12 @@ private fun SettingsMainContent(
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurfaceSecondary,
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                         ) {
                             listOf(
                                 GlassIntensity.AUTO to R.string.settings_glass_auto,
@@ -1219,6 +1224,7 @@ private fun SettingsMainContent(
                                 SettingsPill(
                                     label = stringResource(resId),
                                     selected = state.settings.glassIntensity == gi,
+                                    horizontalPadding = 12.dp,
                                     onClick = { viewModel.updateSettings { it.copy(glassIntensity = gi) } },
                                 )
                             }
@@ -1875,6 +1881,12 @@ private fun SettingsMainContent(
                                 )
                             }
                         }
+                        Text(
+                            text = stringResource(R.string.home_pinch_pages_hint),
+                            style = AuroraTypography.bodySmall,
+                            color = palette.onSurfaceSecondary,
+                            modifier = Modifier.padding(top = AuroraSpacing.xs),
+                        )
                     }
                 }
                 }
@@ -2482,6 +2494,101 @@ private fun WallpaperPreviewCard(
 internal fun wallpaperLabelRes(style: WallpaperStyle): Int =
     app.aurora.launcher.core.designsystem.wallpaperStyleLabelRes(style)
 
+internal fun stylePresetLabelRes(preset: LauncherStylePreset): Int = when (preset) {
+    LauncherStylePreset.AURORA_FLAGSHIP -> R.string.style_preset_aurora_flagship
+    LauncherStylePreset.SOLAR_THUMB -> R.string.style_preset_solar_thumb
+    LauncherStylePreset.CALM_FOCUS -> R.string.style_preset_calm_focus
+    LauncherStylePreset.DAYLIGHT_SILK -> R.string.style_preset_daylight_silk
+    LauncherStylePreset.OBSIDIAN_MINIMAL -> R.string.style_preset_obsidian_minimal
+}
+
+private fun stylePresetSwatchColors(preset: LauncherStylePreset): Pair<Color, Color> = when (preset) {
+    LauncherStylePreset.AURORA_FLAGSHIP -> Color(0xFF0C2E4C) to Color(0xFF1AD6E8)
+    LauncherStylePreset.SOLAR_THUMB -> Color(0xFF4D163C) to Color(0xFFFFB347)
+    LauncherStylePreset.CALM_FOCUS -> Color(0xFF3B1A6E) to Color(0xFFD09BFF)
+    LauncherStylePreset.DAYLIGHT_SILK -> Color(0xFFBAE6FD) to Color(0xFFFBCFE8)
+    LauncherStylePreset.OBSIDIAN_MINIMAL -> Color(0xFF060E20) to Color(0xFF2DD4BF)
+}
+
+@Composable
+private fun SettingsStylePresetChip(
+    preset: LauncherStylePreset,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = AuroraTheme.palette
+    val chipShape = RoundedCornerShape(AuroraRadii.input)
+    val (swatchStart, swatchEnd) = stylePresetSwatchColors(preset)
+    val isLightSwatch = preset == LauncherStylePreset.DAYLIGHT_SILK
+    val containerColor = if (selected) {
+        palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.14f)
+    } else {
+        palette.surfaceVariant
+    }
+    val borderColor = if (selected) {
+        palette.accent
+    } else {
+        palette.outline.copy(alpha = 0.28f)
+    }
+    val swatchBorderColor = if (isLightSwatch) {
+        palette.outline.copy(alpha = 0.48f)
+    } else {
+        Color.White.copy(alpha = 0.45f)
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+            .clip(chipShape)
+            .background(containerColor)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = borderColor,
+                shape = chipShape,
+            )
+            .auroraFocusRing(chipShape)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.linearGradient(
+                        0f to swatchStart,
+                        0.46f to swatchStart,
+                        0.54f to swatchEnd,
+                        1f to swatchEnd,
+                    ),
+                )
+                .border(1.dp, swatchBorderColor, CircleShape),
+        )
+        Text(
+            text = stringResource(stylePresetLabelRes(preset)),
+            style = AuroraTypography.bodyMedium,
+            color = palette.onSurface,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun HiddenAppsSubScreen(
     hiddenApps: List<AppEntry>,
@@ -2958,6 +3065,7 @@ private fun SettingsPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    horizontalPadding: Dp = AuroraSpacing.md,
 ) {
     val palette = AuroraTheme.palette
     val shape = RoundedCornerShape(AuroraRadii.input)
@@ -2973,13 +3081,15 @@ private fun SettingsPill(
                 role = Role.RadioButton,
                 onClick = onClick,
             )
-            .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.xs),
+            .padding(horizontal = horizontalPadding, vertical = AuroraSpacing.xs),
     ) {
         Text(
             text = label,
             style = AuroraTypography.bodyMedium,
             color = if (selected) palette.onAccent else palette.onSurface,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

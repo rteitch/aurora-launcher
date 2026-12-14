@@ -580,6 +580,7 @@ private fun LauncherShell(
                                 badgeCounts = state.badgeCounts,
                                 onLaunchApp = launchHandler,
                                 onShowMessage = viewModel::showMessage,
+                                onOpenIconSettings = viewModel::openSettings,
                             )
                         },
                     )
@@ -660,6 +661,7 @@ private fun LauncherShell(
                 onAuthenticateBiometric = authenticateBiometric,
                 customAppLabels = state.settings.customAppLabels,
                 onRenameApp = viewModel::setCustomAppLabel,
+                onOpenIconSettings = viewModel::openSettings,
             )
 
             val activeSpotlight = state.overlay as? ShellOverlay.Spotlight
@@ -672,6 +674,7 @@ private fun LauncherShell(
                 onLaunchApp = launchHandler,
                 onLaunchShortcut = launchTargetHandler,
                 onShowMessage = viewModel::showMessage,
+                onOpenIconSettings = viewModel::openSettings,
             )
 
             AnimatedVisibility(
@@ -685,6 +688,7 @@ private fun LauncherShell(
                     onLaunchApp = launchHandler,
                     onShowMessage = viewModel::showMessage,
                     onDismissModal = viewModel::closeOverlay,
+                    onOpenIconSettings = viewModel::openSettings,
                 )
             }
 

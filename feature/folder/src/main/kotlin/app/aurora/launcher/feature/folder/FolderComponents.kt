@@ -56,18 +56,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SortByAlpha
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -101,7 +98,6 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -134,6 +130,7 @@ import app.aurora.launcher.core.designsystem.AppIconTile
 import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraRemoveBadge
+import app.aurora.launcher.core.designsystem.AuroraSearchPill
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
@@ -852,6 +849,7 @@ fun FolderOverlayModal(
     onRenameApp: ((ComponentKey, String?) -> Unit)? = null,
     iconVisualStyle: IconVisualStyle? = null,
     onAddAppsToFolder: ((ItemId, List<ComponentKey>) -> Unit)? = null,
+    onOpenIconSettings: (() -> Unit)? = null,
 ) {
     val visible = folder != null
     val reduceMotion = AuroraTheme.reduceMotion
@@ -1606,6 +1604,13 @@ fun FolderOverlayModal(
                         iconLoader.evict(targetKey, iconPackPackage, oldOverride)
                         onShowMessage?.invoke(iconResetNotice)
                     },
+                    onOpenIconSettings = onOpenIconSettings?.let { openSettings ->
+                        {
+                            iconOverrideTarget = null
+                            dismissWithFocusClear()
+                            openSettings()
+                        }
+                    },
                 )
             }
 
@@ -1704,7 +1709,6 @@ private fun AddAppsToFolderDialog(
         )
     }
     val maxListHeight = (configuration.screenHeightDp * 0.42f).coerceIn(140f, 340f).dp
-    val searchShape = RoundedCornerShape(AuroraRadii.input)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1738,83 +1742,20 @@ private fun AddAppsToFolderDialog(
                     verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 44.dp)
-                            .clip(searchShape)
-                            .background(palette.surfaceVariant)
-                            .border(1.dp, palette.outline.copy(alpha = 0.35f), searchShape)
-                            .auroraFocusRing(searchShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                runCatching { searchFocusRequester.requestFocus() }
-                                keyboardController?.show()
-                            }
-                            .padding(
-                                start = AuroraSpacing.sm,
-                                end = if (searchQuery.text.isNotEmpty()) 0.dp else AuroraSpacing.sm,
-                            ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Box(
-                            contentAlignment = Alignment.CenterStart,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(vertical = 8.dp),
-                        ) {
-                            if (searchQuery.text.isEmpty()) {
-                                Text(
-                                    text = stringResource(R.string.spotlight_placeholder),
-                                    style = AuroraTypography.bodyMedium,
-                                    color = palette.onSurfaceSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            BasicTextField(
-                                value = searchQuery,
-                                onValueChange = { next -> searchQuery = next },
-                                singleLine = true,
-                                textStyle = AuroraTypography.bodyMedium.copy(color = palette.onSurface),
-                                cursorBrush = SolidColor(palette.accent),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        keyboardController?.hide()
-                                        focusManager.clearFocus()
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(searchFocusRequester),
-                            )
-                        }
-                        if (searchQuery.text.isNotEmpty()) {
-                            IconButton(
-                                onClick = { searchQuery = TextFieldValue("") },
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                                    .auroraFocusRing(CircleShape),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Clear,
-                                    contentDescription = stringResource(R.string.action_clear),
-                                    tint = palette.onSurface,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
+                    AuroraSearchPill(
+                        value = searchQuery,
+                        onValueChange = { next -> searchQuery = next },
+                        placeholder = stringResource(R.string.spotlight_placeholder),
+                        compact = true,
+                        focusRequester = searchFocusRequester,
+                        onSearch = {
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                        },
+                        onClear = { searchQuery = TextFieldValue("") },
+                        clearContentDescription = stringResource(R.string.action_clear),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
                     if (filteredApps.isEmpty()) {
                         Text(

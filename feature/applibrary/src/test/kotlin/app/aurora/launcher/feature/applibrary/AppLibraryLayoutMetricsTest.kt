@@ -146,4 +146,30 @@ class AppLibraryLayoutMetricsTest {
         assertTrue(shouldDismissModalPullDown(dragOffsetPx = 72f, thresholdPx = 72f))
         assertTrue(shouldDismissModalPullDown(dragOffsetPx = 100f, thresholdPx = 72f))
     }
+
+    @Test
+    fun `shouldShowAlphabeticalRowDivider renders hairline only between adjacent rows in a section`() {
+        assertFalse(shouldShowAlphabeticalRowDivider(itemIndex = 0, sectionSize = 0))
+        assertFalse(shouldShowAlphabeticalRowDivider(itemIndex = 0, sectionSize = 1))
+        assertFalse(shouldShowAlphabeticalRowDivider(itemIndex = -1, sectionSize = 3))
+        assertTrue(shouldShowAlphabeticalRowDivider(itemIndex = 0, sectionSize = 3))
+        assertTrue(shouldShowAlphabeticalRowDivider(itemIndex = 1, sectionSize = 3))
+        assertFalse(shouldShowAlphabeticalRowDivider(itemIndex = 2, sectionSize = 3))
+    }
+
+    @Test
+    fun `buildAlphabeticalSectionIndexMap keeps scrubber header indices exact with inline row dividers`() {
+        val sections = listOf(
+            "A" to listOf("Alpha", "Aurora"),
+            "C" to listOf("Calendar"),
+            "M" to listOf("Maps", "Music", "Messages"),
+        )
+        val indexMap = buildAlphabeticalSectionIndexMap(sections)
+
+        assertEquals(mapOf("A" to 0, "C" to 3, "M" to 5), indexMap)
+        assertEquals(0, resolveScrubberScrollIndex("A", indexMap))
+        assertEquals(3, resolveScrubberScrollIndex("C", indexMap))
+        assertEquals(5, resolveScrubberScrollIndex("M", indexMap))
+        assertEquals(3, resolveScrubberScrollIndex("B", indexMap))
+    }
 }

@@ -19,6 +19,7 @@ import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.LauncherStylePreset
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.PerAppSwipeAction
@@ -603,6 +604,12 @@ class HomeViewModel @Inject constructor(
             settingsRepository.updateSettings { cur ->
                 if (cur.wallpaperStyle == style) cur else cur.copy(wallpaperStyle = style)
             }
+        }
+    }
+
+    fun applyStylePreset(preset: LauncherStylePreset) {
+        viewModelScope.launch {
+            settingsRepository.updateSettings { it.applyStylePreset(preset) }
         }
     }
 

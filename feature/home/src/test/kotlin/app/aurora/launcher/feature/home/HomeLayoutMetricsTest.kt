@@ -968,4 +968,85 @@ class HomeLayoutMetricsTest {
             0.01f,
         )
     }
+
+    @Test
+    fun `shouldTriggerPinchToEditPages fires only on inward pinch outside edit mode and overlays`() {
+        assertTrue(
+            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                cumulativeZoom = 0.84f,
+                isEditMode = false,
+                hasOpenOverlay = false,
+            ),
+        )
+        assertTrue(
+            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                cumulativeZoom = 0.72f,
+                isEditMode = false,
+                hasOpenOverlay = false,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                cumulativeZoom = 0.85f,
+                isEditMode = false,
+                hasOpenOverlay = false,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                cumulativeZoom = 1.0f,
+                isEditMode = false,
+                hasOpenOverlay = false,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                cumulativeZoom = 1.25f,
+                isEditMode = false,
+                hasOpenOverlay = false,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                cumulativeZoom = 0.72f,
+                isEditMode = true,
+                hasOpenOverlay = false,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                cumulativeZoom = 0.72f,
+                isEditMode = false,
+                hasOpenOverlay = true,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                cumulativeZoom = 0.72f,
+                isEditMode = true,
+                hasOpenOverlay = true,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                cumulativeZoom = Float.NaN,
+                isEditMode = false,
+                hasOpenOverlay = false,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                cumulativeZoom = 0f,
+                isEditMode = false,
+                hasOpenOverlay = false,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                cumulativeZoom = -0.5f,
+                isEditMode = false,
+                hasOpenOverlay = false,
+            ),
+        )
+    }
 }

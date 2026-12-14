@@ -82,6 +82,69 @@ enum class FolderCoverStyle {
 }
 
 @Serializable
+enum class LauncherStylePreset(
+    val wallpaperStyle: WallpaperStyle,
+    val homeLayoutStyle: HomeLayoutStyle,
+    val iconVisualStyle: IconVisualStyle,
+    val folderCoverStyle: FolderCoverStyle,
+    val themeMode: ThemeMode,
+    val showBottomSearchPill: Boolean,
+    val depthEffectEnabled: Boolean,
+    val wallpaperAdaptiveAccent: Boolean,
+) {
+    AURORA_FLAGSHIP(
+        wallpaperStyle = WallpaperStyle.BOREALIS_TWILIGHT,
+        homeLayoutStyle = HomeLayoutStyle.CLASSIC_GRID,
+        iconVisualStyle = IconVisualStyle.ORIGINAL,
+        folderCoverStyle = FolderCoverStyle.GRID_3X3,
+        themeMode = ThemeMode.SYSTEM,
+        showBottomSearchPill = true,
+        depthEffectEnabled = true,
+        wallpaperAdaptiveAccent = true,
+    ),
+    SOLAR_THUMB(
+        wallpaperStyle = WallpaperStyle.SOLAR_FLARE,
+        homeLayoutStyle = HomeLayoutStyle.THUMB_REACH,
+        iconVisualStyle = IconVisualStyle.LIQUID_GLASS,
+        folderCoverStyle = FolderCoverStyle.LARGE_2X2,
+        themeMode = ThemeMode.DARK,
+        showBottomSearchPill = true,
+        depthEffectEnabled = true,
+        wallpaperAdaptiveAccent = true,
+    ),
+    CALM_FOCUS(
+        wallpaperStyle = WallpaperStyle.AURA_FLOW,
+        homeLayoutStyle = HomeLayoutStyle.FOCUS_LIST,
+        iconVisualStyle = IconVisualStyle.LIQUID_GLASS,
+        folderCoverStyle = FolderCoverStyle.COVER_FIRST_APP,
+        themeMode = ThemeMode.DARK,
+        showBottomSearchPill = true,
+        depthEffectEnabled = true,
+        wallpaperAdaptiveAccent = true,
+    ),
+    DAYLIGHT_SILK(
+        wallpaperStyle = WallpaperStyle.PASTEL_SILK,
+        homeLayoutStyle = HomeLayoutStyle.CLASSIC_GRID,
+        iconVisualStyle = IconVisualStyle.ORIGINAL,
+        folderCoverStyle = FolderCoverStyle.GRID_3X3,
+        themeMode = ThemeMode.LIGHT,
+        showBottomSearchPill = true,
+        depthEffectEnabled = true,
+        wallpaperAdaptiveAccent = true,
+    ),
+    OBSIDIAN_MINIMAL(
+        wallpaperStyle = WallpaperStyle.MIDNIGHT_AURORA,
+        homeLayoutStyle = HomeLayoutStyle.THUMB_REACH,
+        iconVisualStyle = IconVisualStyle.MONOCHROME,
+        folderCoverStyle = FolderCoverStyle.COVER_FIRST_APP,
+        themeMode = ThemeMode.DARK,
+        showBottomSearchPill = true,
+        depthEffectEnabled = true,
+        wallpaperAdaptiveAccent = true,
+    ),
+}
+
+@Serializable
 enum class GridPreset(val columns: Int, val rows: Int) {
     GRID_4X5(4, 5),
     GRID_4X6(4, 6),
@@ -198,6 +261,29 @@ data class LauncherSettings(
 ) {
     fun effectiveIconVisualStyle(): IconVisualStyle =
         iconVisualStyle ?: if (monochromeIcons) IconVisualStyle.MONOCHROME else IconVisualStyle.ORIGINAL
+
+    fun applyStylePreset(preset: LauncherStylePreset): LauncherSettings = copy(
+        wallpaperStyle = preset.wallpaperStyle,
+        homeLayoutStyle = preset.homeLayoutStyle,
+        iconVisualStyle = preset.iconVisualStyle,
+        monochromeIcons = preset.iconVisualStyle == IconVisualStyle.MONOCHROME,
+        folderCoverStyle = preset.folderCoverStyle,
+        themeMode = preset.themeMode,
+        showBottomSearchPill = preset.showBottomSearchPill,
+        depthEffectEnabled = preset.depthEffectEnabled,
+        wallpaperAdaptiveAccent = preset.wallpaperAdaptiveAccent,
+    )
+
+    fun matchingStylePreset(): LauncherStylePreset? {
+        val resolvedIconVisualStyle = effectiveIconVisualStyle()
+        return LauncherStylePreset.entries.firstOrNull { preset ->
+            wallpaperStyle == preset.wallpaperStyle &&
+                homeLayoutStyle == preset.homeLayoutStyle &&
+                resolvedIconVisualStyle == preset.iconVisualStyle &&
+                folderCoverStyle == preset.folderCoverStyle &&
+                showBottomSearchPill == preset.showBottomSearchPill
+        }
+    }
 
     fun effectiveSwipeDownAction(): SwipeDownAction =
         swipeDownAction ?: if (swipeDownSpotlightEnabled) SwipeDownAction.SPOTLIGHT else SwipeDownAction.NONE

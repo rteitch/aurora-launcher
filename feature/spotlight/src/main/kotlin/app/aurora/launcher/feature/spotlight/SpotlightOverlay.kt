@@ -55,21 +55,16 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Calculate
-import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -98,7 +93,6 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -126,7 +120,6 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -146,6 +139,7 @@ import app.aurora.launcher.core.data.usecase.LaunchTarget
 import app.aurora.launcher.core.designsystem.AppIconTile
 import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
+import app.aurora.launcher.core.designsystem.AuroraSearchPill
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
@@ -566,6 +560,7 @@ fun SpotlightOverlay(
     onShowMessage: (String) -> Unit = {},
     viewModel: SpotlightViewModel = hiltViewModel(),
     onLaunchShortcut: ((LaunchTarget) -> Unit)? = null,
+    onOpenIconSettings: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
@@ -743,22 +738,6 @@ fun SpotlightOverlay(
             }
         }
         val isCompactLandscape = spotlightLayout.isCompactLandscape
-        val pillShape = CircleShape
-        val pillBorderBrush = remember(palette.isDark, palette.glassHairline, palette.outline) {
-            Brush.verticalGradient(
-                colors = if (palette.isDark) {
-                    listOf(
-                        palette.glassHairline.copy(alpha = 0.42f),
-                        palette.outline.copy(alpha = 0.30f),
-                    )
-                } else {
-                    listOf(
-                        palette.glassHairline.copy(alpha = 0.85f),
-                        palette.outline.copy(alpha = 0.35f),
-                    )
-                },
-            )
-        }
         val headerSwipeModifier = Modifier.pointerInput(dismissThresholdPx, reduceMotion) {
             var dragAccumulator = 0f
             detectVerticalDragGestures(
@@ -888,121 +867,52 @@ fun SpotlightOverlay(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                                    .clip(pillShape)
-                                    .background(
-                                        palette.surfaceVariant.copy(
-                                            alpha = if (palette.isDark) 0.88f else 0.92f,
-                                        ),
-                                    )
-                                    .border(width = 1.dp, brush = pillBorderBrush, shape = pillShape)
-                                    .auroraFocusRing(pillShape)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) {
-                                        runCatching { focusRequester.requestFocus() }
-                                        keyboardController?.show()
+                            AuroraSearchPill(
+                                value = localQuery,
+                                onValueChange = { next ->
+                                    val textChanged = next.text != localQuery.text
+                                    localQuery = next
+                                    if (textChanged) {
+                                        viewModel.updateQuery(next.text)
                                     }
-                                    .padding(
-                                        start = AuroraSpacing.md,
-                                        end = if (localQuery.text.isNotEmpty()) AuroraSpacing.xs else AuroraSpacing.md,
-                                    ),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Search,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Box(
-                                    contentAlignment = Alignment.CenterStart,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(vertical = 10.dp),
-                                ) {
-                                    if (localQuery.text.isEmpty()) {
-                                        Text(
-                                            text = stringResource(R.string.spotlight_placeholder),
-                                            style = AuroraTypography.bodyLarge,
-                                            color = palette.onSurfaceSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = localQuery,
-                                        onValueChange = { next ->
-                                            val textChanged = next.text != localQuery.text
-                                            localQuery = next
-                                            if (textChanged) {
-                                                viewModel.updateQuery(next.text)
+                                },
+                                placeholder = stringResource(R.string.spotlight_placeholder),
+                                compact = isCompactLandscape,
+                                focusRequester = focusRequester,
+                                onSearch = {
+                                    val topApp = state.results.matchingApps.firstOrNull()
+                                    val topShortcut = state.results.matchingShortcuts.firstOrNull()
+                                    if (topApp != null) {
+                                        viewModel.commitQueryToHistoryIfEnabled()
+                                        dismissWithFocusClear()
+                                        onLaunchApp(topApp.key)
+                                    } else if (topShortcut != null) {
+                                        viewModel.commitQueryToHistoryIfEnabled()
+                                        dismissWithFocusClear()
+                                        if (onLaunchShortcut != null) {
+                                            onLaunchShortcut(LaunchTarget.Dynamic(topShortcut.shortcut))
+                                        } else {
+                                            viewModel.launchShortcut(topShortcut.shortcut)
+                                        }
+                                    } else {
+                                        val calc = state.results.calculationResult
+                                            ?: SpotlightSearchEngine.evaluateCalculationOrConversion(localQuery.text)
+                                        if (calc != null) {
+                                            viewModel.commitQueryToHistoryIfEnabled()
+                                            runCatching {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                val clip = ClipData.newPlainText("Calculation Result", calc.result)
+                                                clipboard?.setPrimaryClip(clip)
                                             }
-                                        },
-                                        singleLine = true,
-                                        textStyle = AuroraTypography.bodyLarge.copy(color = palette.onSurface),
-                                        cursorBrush = SolidColor(palette.accent),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                        keyboardActions = KeyboardActions(
-                                            onSearch = {
-                                                val topApp = state.results.matchingApps.firstOrNull()
-                                                val topShortcut = state.results.matchingShortcuts.firstOrNull()
-                                                if (topApp != null) {
-                                                    viewModel.commitQueryToHistoryIfEnabled()
-                                                    dismissWithFocusClear()
-                                                    onLaunchApp(topApp.key)
-                                                } else if (topShortcut != null) {
-                                                    viewModel.commitQueryToHistoryIfEnabled()
-                                                    dismissWithFocusClear()
-                                                    if (onLaunchShortcut != null) {
-                                                        onLaunchShortcut(LaunchTarget.Dynamic(topShortcut.shortcut))
-                                                    } else {
-                                                        viewModel.launchShortcut(topShortcut.shortcut)
-                                                    }
-                                                } else {
-                                                    val calc = state.results.calculationResult
-                                                        ?: SpotlightSearchEngine.evaluateCalculationOrConversion(localQuery.text)
-                                                    if (calc != null) {
-                                                        viewModel.commitQueryToHistoryIfEnabled()
-                                                        runCatching {
-                                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                            val clip = ClipData.newPlainText("Calculation Result", calc.result)
-                                                            clipboard?.setPrimaryClip(clip)
-                                                        }
-                                                        onShowMessage(calculationCopiedNotice)
-                                                        dismissWithFocusClear()
-                                                    }
-                                                }
-                                            },
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(focusRequester),
-                                    )
-                                }
-                                if (localQuery.text.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { updateSearchQuery("") },
-                                        modifier = Modifier
-                                            .defaultMinSize(
-                                                minWidth = 44.dp,
-                                                minHeight = 44.dp,
-                                            )
-                                            .auroraFocusRing(CircleShape),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Clear,
-                                            contentDescription = stringResource(R.string.action_clear),
-                                            tint = palette.onSurface,
-                                        )
+                                            onShowMessage(calculationCopiedNotice)
+                                            dismissWithFocusClear()
+                                        }
                                     }
-                                }
-                            }
+                                },
+                                onClear = { updateSearchQuery("") },
+                                clearContentDescription = stringResource(R.string.action_clear),
+                                modifier = Modifier.weight(1f),
+                            )
 
                             IconButton(
                                 onClick = dismissWithFocusClear,
@@ -1719,6 +1629,12 @@ fun SpotlightOverlay(
                 iconOverrideTargetApp = null
                 viewModel.clearIconOverride(currentIconOverrideApp.key)
                 onShowMessage(iconResetNotice)
+            },
+            onOpenIconSettings = onOpenIconSettings?.let { openSettings ->
+                {
+                    dismissWithFocusClear()
+                    openSettings()
+                }
             },
         )
     }

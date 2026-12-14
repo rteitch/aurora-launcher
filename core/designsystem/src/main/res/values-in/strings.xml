@@ -549,4 +549,16 @@
     <string name="widgets_swipe_dismiss_cd">Geser ke bawah untuk menutup widget</string>
     <string name="widgets_add_compact">Tambah</string>
     <string name="onboarding_privacy_compact">100% lokal &amp; offline. Tanpa iklan, tanpa pelacakan.</string>
+
+    <!-- v2.6 Preset Gaya Cepat, Pil Pencarian & Aksi Pengaturan Ikon -->
+    <string name="style_presets_title">Preset Gaya Cepat</string>
+    <string name="style_presets_subtitle">Terapkan wallpaper, tata letak, dan ikon dalam satu ketukan</string>
+    <string name="style_preset_aurora_flagship">Aurora Flagship</string>
+    <string name="style_preset_solar_thumb">Solar Ibu Jari</string>
+    <string name="style_preset_calm_focus">Fokus Tenang</string>
+    <string name="style_preset_daylight_silk">Sutra Siang</string>
+    <string name="style_preset_obsidian_minimal">Obsidian Minimalis</string>
+    <string name="style_preset_applied_notice">Gaya %1$s diterapkan</string>
+    <string name="icon_override_open_settings">Buka Pengaturan Ikon</string>
+    <string name="home_pinch_pages_hint">Cubit ke dalam di Home untuk membuka Edit Halaman</string>
 </resources>

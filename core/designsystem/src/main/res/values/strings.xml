@@ -549,4 +549,16 @@
     <string name="widgets_swipe_dismiss_cd">Swipe down to close widgets</string>
     <string name="widgets_add_compact">Add</string>
     <string name="onboarding_privacy_compact">100% local &amp; offline. Zero ads, zero tracking.</string>
+
+    <!-- v2.6 Quick Style Presets, Search Pill & Actionable Icon Settings -->
+    <string name="style_presets_title">Quick Style Presets</string>
+    <string name="style_presets_subtitle">Apply wallpaper, layout, and icons in one tap</string>
+    <string name="style_preset_aurora_flagship">Aurora Flagship</string>
+    <string name="style_preset_solar_thumb">Solar Thumb</string>
+    <string name="style_preset_calm_focus">Calm Focus</string>
+    <string name="style_preset_daylight_silk">Daylight Silk</string>
+    <string name="style_preset_obsidian_minimal">Obsidian Minimal</string>
+    <string name="style_preset_applied_notice">Applied %1$s style</string>
+    <string name="icon_override_open_settings">Open Icon Settings</string>
+    <string name="home_pinch_pages_hint">Pinch in on Home to open Edit Pages</string>
 </resources>

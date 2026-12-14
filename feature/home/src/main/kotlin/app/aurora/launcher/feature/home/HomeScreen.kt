@@ -46,6 +46,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -109,7 +110,6 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
@@ -141,7 +141,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -207,6 +206,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -225,6 +225,7 @@ import app.aurora.launcher.core.designsystem.AuroraDarkPalette
 import app.aurora.launcher.core.designsystem.AuroraLightPalette
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraRemoveBadge
+import app.aurora.launcher.core.designsystem.AuroraSearchPill
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
@@ -256,6 +257,7 @@ import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.LauncherStylePreset
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
@@ -932,6 +934,61 @@ fun HomeScreen(
         val latestTotalPagerPages = rememberUpdatedState(totalPagerPages)
         val latestWindowWidthPx = rememberUpdatedState(windowWidthPx)
         val latestOnShowMessage = rememberUpdatedState(onShowMessage)
+        val hasOpenHomeOverlay = onAppLibraryPage ||
+            showPageManagement ||
+            showQuickCustomizeSheet ||
+            showQuickWallpaperSheet ||
+            state.quickActionsTarget != null ||
+            state.mode is HomeUiMode.QuickActions ||
+            moveDialogTarget != null ||
+            uninstallConfirmTarget != null ||
+            iconOverrideTarget != null ||
+            swipeGestureTarget != null ||
+            renameAppTarget != null
+        val latestIsEditMode = rememberUpdatedState(isEditMode)
+        val latestHasOpenHomeOverlay = rememberUpdatedState(hasOpenHomeOverlay)
+
+        val pinchToEditPagesModifier = Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (latestIsEditMode.value || latestHasOpenHomeOverlay.value) {
+                    return@awaitEachGesture
+                }
+                var cumulativeZoom = 1f
+                var triggered = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val pressedCount = event.changes.count { it.pressed }
+                    if (pressedCount == 0) break
+                    if (triggered) {
+                        event.changes.forEach { it.consume() }
+                        continue
+                    }
+                    if (pressedCount >= 2) {
+                        val zoomChange = event.calculateZoom()
+                        if (zoomChange.isFinite() && zoomChange > 0f) {
+                            cumulativeZoom *= zoomChange
+                        }
+                        if (
+                            HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
+                                cumulativeZoom = cumulativeZoom,
+                                isEditMode = latestIsEditMode.value,
+                                hasOpenOverlay = latestHasOpenHomeOverlay.value,
+                            )
+                        ) {
+                            triggered = true
+                            event.changes.forEach { it.consume() }
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showPageManagement = true
+                        } else if (cumulativeZoom <= 0.94f) {
+                            event.changes.forEach { it.consume() }
+                        }
+                    } else {
+                        cumulativeZoom = 1f
+                    }
+                }
+            }
+        }
 
         val editModeRootDragModifier = if (isEditMode) {
             Modifier.pointerInput(isEditMode) {
@@ -1232,6 +1289,7 @@ fun HomeScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(pinchToEditPagesModifier)
                 .then(editModeRootDragModifier),
         ) {
         HorizontalPager(
@@ -3358,6 +3416,7 @@ fun HomeScreen(
                 onShowMessage(iconResetNotice)
                 iconOverrideTarget = null
             },
+            onOpenIconSettings = onOpenSettings,
         )
     }
 
@@ -3508,6 +3567,10 @@ fun HomeScreen(
     ) {
         HomeQuickWallpaperSheet(
             settings = state.settings,
+            onApplyStylePreset = { preset, appliedNotice ->
+                viewModel.applyStylePreset(preset)
+                onShowMessage(appliedNotice)
+            },
             onSelectWallpaperStyle = viewModel::setWallpaperStyle,
             onSelectHomeLayoutStyle = viewModel::setHomeLayoutStyle,
             onSelectIconVisualStyle = viewModel::setIconVisualStyle,
@@ -4092,11 +4155,13 @@ private fun PerAppSwipeGestureDialog(
     onSelectAction: (PerAppSwipeAction?) -> Unit,
 ) {
     val palette = AuroraTheme.palette
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val inputShape = RoundedCornerShape(AuroraRadii.input)
     var selectedType by remember(appLabel, currentAction) {
         mutableStateOf(currentAction?.type ?: AppSwipeActionType.NONE)
     }
-    var appSearchQuery by remember(appLabel) { mutableStateOf("") }
+    var appSearchQuery by remember(appLabel) { mutableStateOf(TextFieldValue("")) }
     val currentTargetKey = currentAction?.targetComponentKey()
 
     AlertDialog(
@@ -4180,48 +4245,20 @@ private fun PerAppSwipeGestureDialog(
                         color = palette.onSurface,
                         modifier = Modifier.padding(top = AuroraSpacing.xs),
                     )
-                    OutlinedTextField(
+                    AuroraSearchPill(
                         value = appSearchQuery,
                         onValueChange = { appSearchQuery = it },
-                        singleLine = true,
-                        shape = inputShape,
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.library_search_placeholder),
-                                style = AuroraTypography.bodyMedium,
-                                color = palette.onSurfaceSecondary,
-                            )
+                        placeholder = stringResource(R.string.library_search_placeholder),
+                        compact = true,
+                        onSearch = {
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
                         },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = null,
-                                tint = palette.onSurfaceSecondary,
-                            )
-                        },
-                        trailingIcon = if (appSearchQuery.isNotEmpty()) {
-                            {
-                                IconButton(
-                                    onClick = { appSearchQuery = "" },
-                                    modifier = Modifier
-                                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                                        .auroraFocusRing(CircleShape),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Clear,
-                                        contentDescription = stringResource(R.string.action_clear),
-                                        tint = palette.onSurfaceSecondary,
-                                    )
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .auroraFocusRing(inputShape),
+                        onClear = { appSearchQuery = TextFieldValue("") },
+                        clearContentDescription = stringResource(R.string.action_clear),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    val trimmed = appSearchQuery.trim()
+                    val trimmed = appSearchQuery.text.trim()
                     val filteredApps = remember(availableApps, trimmed, settings.customAppLabels) {
                         if (trimmed.isEmpty()) {
                             availableApps
@@ -7102,6 +7139,7 @@ private fun HomeQuickCustomizeActionRow(
 @Composable
 private fun HomeQuickWallpaperSheet(
     settings: LauncherSettings,
+    onApplyStylePreset: (LauncherStylePreset, String) -> Unit,
     onSelectWallpaperStyle: (WallpaperStyle) -> Unit,
     onSelectHomeLayoutStyle: (HomeLayoutStyle) -> Unit,
     onSelectIconVisualStyle: (IconVisualStyle) -> Unit,
@@ -7111,9 +7149,11 @@ private fun HomeQuickWallpaperSheet(
     val palette = AuroraTheme.palette
     val focusRequester = remember { FocusRequester() }
     val galleryState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val sheetShape = RoundedCornerShape(AuroraRadii.folder)
     val galleryItems = remember { WallpaperStyle.curatedPresets + WallpaperStyle.SYSTEM_WALLPAPER }
     val activeIconStyle = settings.effectiveIconVisualStyle()
+    val activeStylePreset = settings.matchingStylePreset()
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -7217,6 +7257,48 @@ private fun HomeQuickWallpaperSheet(
                         text = stringResource(R.string.action_done),
                         style = AuroraTypography.labelMedium,
                         fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = stringResource(R.string.style_presets_title),
+                    style = AuroraTypography.labelLarge,
+                    color = palette.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.style_presets_subtitle),
+                    style = AuroraTypography.bodySmall,
+                    color = palette.onSurfaceSecondary,
+                )
+            }
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                contentPadding = PaddingValues(vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(
+                    items = LauncherStylePreset.entries,
+                    key = { it.name },
+                ) { preset ->
+                    val presetLabel = stringResource(homeStylePresetLabelRes(preset))
+                    val appliedNotice = stringResource(R.string.style_preset_applied_notice, presetLabel)
+                    QuickStylePresetChip(
+                        label = presetLabel,
+                        swatchColors = homeStylePresetSwatchColors(preset),
+                        isLightSwatch = preset == LauncherStylePreset.DAYLIGHT_SILK,
+                        selected = activeStylePreset == preset,
+                        onClick = {
+                            onApplyStylePreset(preset, appliedNotice)
+                            val wpIdx = galleryItems.indexOf(homeStylePresetWallpaper(preset))
+                            if (wpIdx >= 0) {
+                                scope.launch { galleryState.animateScrollToItem(wpIdx) }
+                            }
+                        },
                     )
                 }
             }
@@ -7463,5 +7545,108 @@ private fun QuickStyleChip(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+private fun homeStylePresetLabelRes(preset: LauncherStylePreset): Int = when (preset) {
+    LauncherStylePreset.AURORA_FLAGSHIP -> R.string.style_preset_aurora_flagship
+    LauncherStylePreset.SOLAR_THUMB -> R.string.style_preset_solar_thumb
+    LauncherStylePreset.CALM_FOCUS -> R.string.style_preset_calm_focus
+    LauncherStylePreset.DAYLIGHT_SILK -> R.string.style_preset_daylight_silk
+    LauncherStylePreset.OBSIDIAN_MINIMAL -> R.string.style_preset_obsidian_minimal
+}
+
+private fun homeStylePresetWallpaper(preset: LauncherStylePreset): WallpaperStyle = when (preset) {
+    LauncherStylePreset.AURORA_FLAGSHIP -> WallpaperStyle.BOREALIS_TWILIGHT
+    LauncherStylePreset.SOLAR_THUMB -> WallpaperStyle.SOLAR_FLARE
+    LauncherStylePreset.CALM_FOCUS -> WallpaperStyle.AURA_FLOW
+    LauncherStylePreset.DAYLIGHT_SILK -> WallpaperStyle.PASTEL_SILK
+    LauncherStylePreset.OBSIDIAN_MINIMAL -> WallpaperStyle.MIDNIGHT_AURORA
+}
+
+private fun homeStylePresetSwatchColors(preset: LauncherStylePreset): Pair<Color, Color> = when (preset) {
+    LauncherStylePreset.AURORA_FLAGSHIP -> Color(0xFF0C2E4C) to Color(0xFF1AD6E8)
+    LauncherStylePreset.SOLAR_THUMB -> Color(0xFF4D163C) to Color(0xFFFFB347)
+    LauncherStylePreset.CALM_FOCUS -> Color(0xFF3B1A6E) to Color(0xFFD09BFF)
+    LauncherStylePreset.DAYLIGHT_SILK -> Color(0xFFBAE6FD) to Color(0xFFFBCFE8)
+    LauncherStylePreset.OBSIDIAN_MINIMAL -> Color(0xFF060E20) to Color(0xFF2DD4BF)
+}
+
+@Composable
+private fun QuickStylePresetChip(
+    label: String,
+    swatchColors: Pair<Color, Color>,
+    isLightSwatch: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = AuroraTheme.palette
+    val chipShape = RoundedCornerShape(AuroraRadii.input)
+    val containerColor = if (selected) {
+        palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.14f)
+    } else {
+        palette.surfaceVariant
+    }
+    val borderColor = if (selected) {
+        palette.accent
+    } else {
+        palette.outline.copy(alpha = 0.28f)
+    }
+    val swatchBorderColor = if (isLightSwatch) {
+        palette.outline.copy(alpha = 0.48f)
+    } else {
+        Color.White.copy(alpha = 0.45f)
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+            .clip(chipShape)
+            .background(containerColor)
+            .border(
+                width = if (selected) 1.5.dp else 0.75.dp,
+                color = borderColor,
+                shape = chipShape,
+            )
+            .auroraFocusRing(chipShape)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.linearGradient(
+                        0f to swatchColors.first,
+                        0.46f to swatchColors.first,
+                        0.54f to swatchColors.second,
+                        1f to swatchColors.second,
+                    ),
+                )
+                .border(1.dp, swatchBorderColor, CircleShape),
+        )
+        Text(
+            text = label,
+            style = AuroraTypography.labelLarge,
+            color = palette.onSurface,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(14.dp),
+            )
+        }
     }
 }

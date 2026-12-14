@@ -483,4 +483,44 @@ class ParallaxAndGlassTest {
         assertEquals(ThemeMode.entries.size, ThemeMode.entries.map { themeModeLabelRes(it) }.toSet().size)
         assertTrue(ThemeMode.entries.all { themeModeLabelRes(it) != 0 })
     }
+
+    @Test
+    fun `AuroraSearchPill helpers preserve single-line selection and resolve compact metrics`() {
+        assertEquals(48, resolveAuroraSearchPillMinHeightDp(compact = false))
+        assertEquals(44, resolveAuroraSearchPillMinHeightDp(compact = true))
+        assertEquals(0.78f, resolveAuroraSearchPillFillAlpha(isDark = true), 0.0001f)
+        assertEquals(0.92f, resolveAuroraSearchPillFillAlpha(isDark = false), 0.0001f)
+
+        val plain = TextFieldValue(
+            text = "clock widget",
+            selection = TextRange(2, 5),
+            composition = TextRange(0, 5),
+        )
+        assertEquals(plain, sanitizeSingleLineSearchValue(plain))
+
+        val multiline = TextFieldValue(
+            text = "hello\r\nworld\n!",
+            selection = TextRange(9, 13),
+        )
+        val sanitized = sanitizeSingleLineSearchValue(multiline)
+        assertEquals("helloworld!", sanitized.text)
+        assertEquals(TextRange(7, 10), sanitized.selection)
+
+        val onlyBreaks = TextFieldValue(text = "\n\r\n", selection = TextRange(3))
+        val empty = sanitizeSingleLineSearchValue(onlyBreaks)
+        assertEquals("", empty.text)
+        assertEquals(TextRange(0), empty.selection)
+    }
+
+    @Test
+    fun `shouldShowOpenIconSettingsAction triggers only when no icon pack is selected and callback is provided`() {
+        assertTrue(shouldShowOpenIconSettingsAction(activeIconPackPackage = null, hasOpenIconSettingsCallback = true))
+        assertTrue(shouldShowOpenIconSettingsAction(activeIconPackPackage = "", hasOpenIconSettingsCallback = true))
+        assertTrue(shouldShowOpenIconSettingsAction(activeIconPackPackage = "   ", hasOpenIconSettingsCallback = true))
+
+        assertFalse(shouldShowOpenIconSettingsAction(activeIconPackPackage = null, hasOpenIconSettingsCallback = false))
+        assertFalse(shouldShowOpenIconSettingsAction(activeIconPackPackage = "", hasOpenIconSettingsCallback = false))
+        assertFalse(shouldShowOpenIconSettingsAction(activeIconPackPackage = "com.example.iconpack", hasOpenIconSettingsCallback = true))
+        assertFalse(shouldShowOpenIconSettingsAction(activeIconPackPackage = "com.example.iconpack", hasOpenIconSettingsCallback = false))
+    }
 }

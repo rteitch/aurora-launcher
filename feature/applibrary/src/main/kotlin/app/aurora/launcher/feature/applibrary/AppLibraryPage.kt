@@ -6,9 +6,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +22,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,28 +54,24 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -96,7 +96,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -121,7 +120,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -140,6 +138,7 @@ import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.designsystem.AppIconTile
 import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
+import app.aurora.launcher.core.designsystem.AuroraSearchPill
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
@@ -539,6 +538,7 @@ fun AppLibraryPage(
     modifier: Modifier = Modifier,
     viewModel: AppLibraryViewModel = hiltViewModel(),
     onDismissModal: (() -> Unit)? = null,
+    onOpenIconSettings: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val workspacePages by viewModel.workspacePages.collectAsStateWithLifecycle()
@@ -580,6 +580,7 @@ fun AppLibraryPage(
     var categoryPickerTarget by remember { mutableStateOf<AppEntry?>(null) }
 
     val pageFocusRequester = remember { FocusRequester() }
+    val searchFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val iconUpdatedMsg = stringResource(R.string.icon_override_updated_notice)
@@ -886,15 +887,19 @@ fun AppLibraryPage(
                             overflow = TextOverflow.Ellipsis,
                         )
 
-                        CompactLibrarySearchField(
-                            query = localFilterQuery,
-                            onQueryChange = onFilterFieldValueChange,
+                        AuroraSearchPill(
+                            value = localFilterQuery,
+                            onValueChange = onFilterFieldValueChange,
+                            placeholder = stringResource(R.string.library_search_placeholder),
+                            compact = true,
+                            focusRequester = searchFocusRequester,
                             onSearch = dismissImeOnSearch,
                             onClear = {
                                 clearFilter()
                                 keyboardController?.hide()
                                 focusManager.clearFocus(force = true)
                             },
+                            clearContentDescription = stringResource(R.string.action_clear),
                             modifier = Modifier
                                 .weight(1f)
                                 .nestedScroll(consumeHorizontalSearchScroll),
@@ -1001,50 +1006,19 @@ fun AppLibraryPage(
                         }
                     }
 
-                    OutlinedTextField(
+                    AuroraSearchPill(
                         value = localFilterQuery,
                         onValueChange = onFilterFieldValueChange,
-                        singleLine = true,
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.library_search_placeholder),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        placeholder = stringResource(R.string.library_search_placeholder),
+                        compact = false,
+                        focusRequester = searchFocusRequester,
+                        onSearch = dismissImeOnSearch,
+                        onClear = {
+                            clearFilter()
+                            keyboardController?.hide()
+                            focusManager.clearFocus(force = true)
                         },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = null,
-                                tint = palette.accent,
-                            )
-                        },
-                        trailingIcon = {
-                            if (localFilterQuery.text.isNotEmpty()) {
-                                IconButton(
-                                    onClick = {
-                                        clearFilter()
-                                        keyboardController?.hide()
-                                        focusManager.clearFocus(force = true)
-                                    },
-                                    modifier = Modifier
-                                        .defaultMinSize(
-                                            minWidth = AuroraSpacing.minTouchTarget,
-                                            minHeight = AuroraSpacing.minTouchTarget,
-                                        )
-                                        .auroraFocusRing(CircleShape),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Clear,
-                                        contentDescription = stringResource(R.string.action_clear),
-                                        tint = palette.onSurface,
-                                    )
-                                }
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { dismissImeOnSearch() }),
-                        shape = RoundedCornerShape(AuroraRadii.input),
+                        clearContentDescription = stringResource(R.string.action_clear),
                         modifier = Modifier
                             .fillMaxWidth()
                             .nestedScroll(consumeHorizontalSearchScroll),
@@ -1296,13 +1270,7 @@ fun AppLibraryPage(
                 state.sortOrder == AppLibrarySortOrder.ALPHABETICAL &&
                 effectiveAlphaSections.size > 1
             val sectionIndexMap = remember(effectiveAlphaSections) {
-                buildMap {
-                    var idx = 0
-                    for ((section, apps) in effectiveAlphaSections) {
-                        put(section, idx)
-                        idx += 1 + apps.size
-                    }
-                }
+                buildAlphabeticalSectionIndexMap(effectiveAlphaSections)
             }
             val listState = rememberLazyListState()
             var activeScrubLetter by remember { mutableStateOf<String?>(null) }
@@ -1365,42 +1333,47 @@ fun AppLibraryPage(
                                 end = if (showScrubber) 44.dp else 0.dp,
                                 bottom = AuroraSpacing.xl,
                             ),
-                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                             modifier = Modifier
                                 .fillMaxSize()
                                 .nestedScroll(dismissImeOnUserScroll),
                         ) {
                             if (useAlphaSections) {
-                                for ((section, apps) in effectiveAlphaSections) {
+                                effectiveAlphaSections.forEachIndexed { sectionIdx, (section, apps) ->
                                     item(key = "sec_$section") {
                                         Text(
                                             text = section,
                                             style = AuroraTypography.titleMedium,
                                             color = palette.accent,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(top = AuroraSpacing.sm, bottom = AuroraSpacing.xs),
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(
+                                                start = AuroraSpacing.sm,
+                                                top = if (sectionIdx == 0) AuroraSpacing.xs else AuroraSpacing.md,
+                                                bottom = AuroraSpacing.xs,
+                                            ),
                                         )
                                     }
-                                    items(apps, key = { it.key.asCompactKey() }) { app ->
+                                    itemsIndexed(apps, key = { _, app -> app.key.asCompactKey() }) { appIdx, app ->
                                         AlphabeticalAppRow(
                                             app = app,
                                             settings = state.settings,
                                             badgeCount = badgeCounts[app.key.packageName] ?: 0,
                                             iconLoader = viewModel.iconLoader,
                                             overrideSpec = state.iconOverrides[app.key],
+                                            showDivider = shouldShowAlphabeticalRowDivider(appIdx, apps.size),
                                             onClick = { safeLaunchApp(app.key) },
                                             onLongClick = { actionTargetApp = app },
                                         )
                                     }
                                 }
                             } else {
-                                items(effectiveSortedApps, key = { it.key.asCompactKey() }) { app ->
+                                itemsIndexed(effectiveSortedApps, key = { _, app -> app.key.asCompactKey() }) { appIdx, app ->
                                     AlphabeticalAppRow(
                                         app = app,
                                         settings = state.settings,
                                         badgeCount = badgeCounts[app.key.packageName] ?: 0,
                                         iconLoader = viewModel.iconLoader,
                                         overrideSpec = state.iconOverrides[app.key],
+                                        showDivider = shouldShowAlphabeticalRowDivider(appIdx, effectiveSortedApps.size),
                                         onClick = { safeLaunchApp(app.key) },
                                         onLongClick = { actionTargetApp = app },
                                     )
@@ -1415,6 +1388,7 @@ fun AppLibraryPage(
                                                 onShowMessage(privateSpaceActionFailedMsg)
                                             }
                                         },
+                                        modifier = Modifier.padding(top = AuroraSpacing.md),
                                     )
                                 }
                             } else if (showUnlockedPrivateSpace) {
@@ -1428,13 +1402,14 @@ fun AppLibraryPage(
                                         modifier = Modifier.padding(top = AuroraSpacing.md),
                                     )
                                 }
-                                items(state.privateSpaceApps, key = { "priv_${it.key.asCompactKey()}" }) { app ->
+                                itemsIndexed(state.privateSpaceApps, key = { _, app -> "priv_${app.key.asCompactKey()}" }) { appIdx, app ->
                                     AlphabeticalAppRow(
                                         app = app,
                                         settings = state.settings,
                                         badgeCount = badgeCounts[app.key.packageName] ?: 0,
                                         iconLoader = viewModel.iconLoader,
                                         overrideSpec = state.iconOverrides[app.key],
+                                        showDivider = shouldShowAlphabeticalRowDivider(appIdx, state.privateSpaceApps.size),
                                         onClick = { safeLaunchApp(app.key) },
                                         onLongClick = { actionTargetApp = app },
                                     )
@@ -1767,6 +1742,18 @@ fun AppLibraryPage(
                 iconOverrideTargetApp = null
                 viewModel.clearIconOverride(currentIconOverrideApp.key)
                 onShowMessage(iconResetMsg)
+            },
+            onOpenIconSettings = onOpenIconSettings?.let { openSettings ->
+                {
+                    iconOverrideTargetApp = null
+                    if (dismissModalCleanly != null) {
+                        dismissModalCleanly()
+                    } else {
+                        keyboardController?.hide()
+                        focusManager.clearFocus(force = true)
+                    }
+                    openSettings()
+                }
             },
         )
     }
@@ -2109,88 +2096,6 @@ private fun LibraryModeTab(
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-@Composable
-private fun CompactLibrarySearchField(
-    query: TextFieldValue,
-    onQueryChange: (TextFieldValue) -> Unit,
-    onSearch: () -> Unit,
-    onClear: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = AuroraTheme.palette
-    val shape = RoundedCornerShape(AuroraRadii.input)
-    val searchFieldFocusRequester = remember { FocusRequester() }
-    val keyboardController = LocalSoftwareKeyboardController.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
-        modifier = modifier
-            .defaultMinSize(minHeight = 44.dp)
-            .clip(shape)
-            .background(palette.surfaceVariant)
-            .border(1.dp, palette.outline.copy(alpha = 0.4f), shape)
-            .auroraFocusRing(shape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {
-                runCatching { searchFieldFocusRequester.requestFocus() }
-                keyboardController?.show()
-            }
-            .padding(start = AuroraSpacing.sm, end = if (query.text.isNotEmpty()) 0.dp else AuroraSpacing.sm),
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.Search,
-            contentDescription = null,
-            tint = palette.accent,
-            modifier = Modifier.size(18.dp),
-        )
-        Box(
-            contentAlignment = Alignment.CenterStart,
-            modifier = Modifier
-                .weight(1f)
-                .padding(vertical = 8.dp),
-        ) {
-            if (query.text.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.library_search_placeholder),
-                    style = AuroraTypography.bodyMedium,
-                    color = palette.onSurfaceSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = AuroraTypography.bodyMedium.copy(color = palette.onSurface),
-                cursorBrush = SolidColor(palette.accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(searchFieldFocusRequester),
-            )
-        }
-        if (query.text.isNotEmpty()) {
-            IconButton(
-                onClick = onClear,
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                    .auroraFocusRing(CircleShape),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Clear,
-                    contentDescription = stringResource(R.string.action_clear),
-                    tint = palette.onSurface,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
     }
 }
 
@@ -2872,6 +2777,21 @@ private fun CategoryClusterCard(
     }
 }
 
+internal fun shouldShowAlphabeticalRowDivider(
+    itemIndex: Int,
+    sectionSize: Int,
+): Boolean = itemIndex >= 0 && itemIndex < sectionSize - 1
+
+internal fun <T> buildAlphabeticalSectionIndexMap(
+    sections: List<Pair<String, List<T>>>,
+): Map<String, Int> = buildMap {
+    var idx = 0
+    for ((section, items) in sections) {
+        put(section, idx)
+        idx += 1 + items.size
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AlphabeticalAppRow(
@@ -2880,10 +2800,12 @@ private fun AlphabeticalAppRow(
     badgeCount: Int,
     iconLoader: IconCacheAndLoader,
     overrideSpec: IconOverrideSpec?,
+    showDivider: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
+    val reduceMotion = AuroraTheme.reduceMotion
     val displayLabel = settings.effectiveAppLabel(app)
     val bmp = rememberAppIcon(
         iconLoader = iconLoader,
@@ -2891,47 +2813,79 @@ private fun AlphabeticalAppRow(
         iconPackPackage = settings.selectedIconPackPackage,
         overrideSpec = overrideSpec,
     )
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
-            .clip(RoundedCornerShape(AuroraRadii.input))
-            .background(palette.surface)
-            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.xs),
-    ) {
-        AppIconTile(
-            label = displayLabel,
-            iconBitmap = bmp,
-            iconSize = 44.dp,
-            showLabel = false,
-            iconShape = settings.iconShape,
-            monochromeEnabled = settings.monochromeIcons,
-            iconVisualStyle = settings.effectiveIconVisualStyle(),
-            isSuspendedOrPaused = app.isSuspended || app.isQuietModePaused,
-            isLocked = app.isLocked,
-            badgeCount = badgeCount,
-            profileBadge = app.profileBadge,
-            useWallpaperScrimForLabel = false,
-            enabled = false,
-            onClick = {},
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = displayLabel,
-                style = AuroraTypography.bodyLarge,
-                color = palette.onSurface,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    val rowShape = RoundedCornerShape(AuroraRadii.input)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressWashColor by animateColorAsState(
+        targetValue = if (isPressed) {
+            palette.onSurface.copy(alpha = if (palette.isDark) 0.08f else 0.05f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 110),
+        label = "alphabeticalRowPressWash",
+    )
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp)
+                .clip(rowShape)
+                .background(pressWashColor)
+                .auroraFocusRing(rowShape)
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                )
+                .padding(horizontal = AuroraSpacing.sm, vertical = 6.dp),
+        ) {
+            AppIconTile(
+                label = displayLabel,
+                iconBitmap = bmp,
+                iconSize = 44.dp,
+                showLabel = false,
+                iconShape = settings.iconShape,
+                monochromeEnabled = settings.monochromeIcons,
+                iconVisualStyle = settings.effectiveIconVisualStyle(),
+                isSuspendedOrPaused = app.isSuspended || app.isQuietModePaused,
+                isLocked = app.isLocked,
+                badgeCount = badgeCount,
+                profileBadge = app.profileBadge,
+                useWallpaperScrimForLabel = false,
+                enabled = false,
+                onClick = {},
             )
-            Text(
-                text = localizedGroupTitle(app.effectiveGroup),
-                style = AuroraTypography.labelMedium,
-                color = palette.onSurfaceSecondary,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = displayLabel,
+                    style = AuroraTypography.bodyLarge,
+                    color = palette.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = localizedGroupTitle(app.effectiveGroup),
+                    style = AuroraTypography.labelMedium,
+                    color = palette.onSurfaceSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = palette.outline.copy(alpha = 0.14f),
+                modifier = Modifier.padding(start = 72.dp, end = AuroraSpacing.sm),
             )
         }
     }

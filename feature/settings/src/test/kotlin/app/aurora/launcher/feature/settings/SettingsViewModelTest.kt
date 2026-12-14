@@ -11,6 +11,7 @@ import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
+import app.aurora.launcher.core.model.LauncherStylePreset
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.SwipeDownAction
@@ -671,6 +672,62 @@ class SettingsViewModelTest {
         val folderStyleResIds = FolderCoverStyle.entries.map { folderCoverStyleLabelRes(it) }
         assertEquals(FolderCoverStyle.entries.size, folderStyleResIds.toSet().size)
         assertTrue(folderStyleResIds.all { it != 0 })
+    }
+
+    @Test
+    fun `applyStylePreset updates settings cleanly across all presets and maps distinct labels`() = runTest(testDispatcher) {
+        val viewModel = createViewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val labelResIds = LauncherStylePreset.entries.map { stylePresetLabelRes(it) }
+        assertEquals(5, LauncherStylePreset.entries.size)
+        assertEquals(5, labelResIds.toSet().size)
+        assertTrue(labelResIds.all { it != 0 })
+
+        LauncherStylePreset.entries.forEach { preset ->
+            viewModel.applyStylePreset(preset)
+            advanceUntilIdle()
+            val updated = viewModel.uiState.value.settings
+            assertEquals("Expected matchingStylePreset() == $preset", preset, updated.matchingStylePreset())
+            assertTrue(updated.showBottomSearchPill)
+            assertTrue(updated.depthEffectEnabled)
+            assertTrue(updated.wallpaperAdaptiveAccent)
+        }
+
+        viewModel.applyStylePreset(LauncherStylePreset.OBSIDIAN_MINIMAL)
+        advanceUntilIdle()
+        val obsidian = viewModel.uiState.value.settings
+        assertEquals(WallpaperStyle.MIDNIGHT_AURORA, obsidian.wallpaperStyle)
+        assertEquals(HomeLayoutStyle.THUMB_REACH, obsidian.homeLayoutStyle)
+        assertEquals(IconVisualStyle.MONOCHROME, obsidian.effectiveIconVisualStyle())
+        assertTrue(obsidian.monochromeIcons)
+        assertEquals(FolderCoverStyle.COVER_FIRST_APP, obsidian.folderCoverStyle)
+        assertEquals(ThemeMode.DARK, obsidian.themeMode)
+
+        viewModel.applyStylePreset(LauncherStylePreset.DAYLIGHT_SILK)
+        advanceUntilIdle()
+        val daylight = viewModel.uiState.value.settings
+        assertEquals(WallpaperStyle.PASTEL_SILK, daylight.wallpaperStyle)
+        assertEquals(HomeLayoutStyle.CLASSIC_GRID, daylight.homeLayoutStyle)
+        assertEquals(IconVisualStyle.ORIGINAL, daylight.effectiveIconVisualStyle())
+        assertFalse(daylight.monochromeIcons)
+        assertEquals(ThemeMode.LIGHT, daylight.themeMode)
+    }
+
+    @Test
+    fun `filterSettingsSections indexes preset style theme and pinch gesture keywords in EN and ID`() {
+        assertTrue(SettingsSection.APPEARANCE in filterSettingsSections("preset"))
+        assertTrue(SettingsSection.APPEARANCE in filterSettingsSections("style"))
+        assertTrue(SettingsSection.APPEARANCE in filterSettingsSections("theme"))
+        assertTrue(SettingsSection.APPEARANCE in filterSettingsSections("quick style"))
+        assertTrue(SettingsSection.APPEARANCE in filterSettingsSections("gaya"))
+        assertTrue(SettingsSection.APPEARANCE in filterSettingsSections("tema"))
+        assertTrue(SettingsSection.APPEARANCE in filterSettingsSections("preset gaya"))
+        assertTrue(SettingsSection.GESTURES in filterSettingsSections("pinch"))
+        assertTrue(SettingsSection.GESTURES in filterSettingsSections("cubit"))
     }
 }
 

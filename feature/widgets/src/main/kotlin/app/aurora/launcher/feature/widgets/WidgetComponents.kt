@@ -56,22 +56,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AspectRatio
-import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Remove
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -98,10 +93,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -127,7 +120,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -144,6 +136,7 @@ import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraRemoveBadge
+import app.aurora.launcher.core.designsystem.AuroraSearchPill
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
@@ -611,22 +604,6 @@ fun WidgetPickerOverlay(
             ),
     ) {
         val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-        val searchPillShape = CircleShape
-        val searchPillBorderBrush = remember(palette.isDark, palette.glassHairline, palette.outline) {
-            Brush.verticalGradient(
-                colors = if (palette.isDark) {
-                    listOf(
-                        palette.glassHairline.copy(alpha = 0.42f),
-                        palette.outline.copy(alpha = 0.30f),
-                    )
-                } else {
-                    listOf(
-                        palette.glassHairline.copy(alpha = 0.85f),
-                        palette.outline.copy(alpha = 0.35f),
-                    )
-                },
-            )
-        }
         Column(
             modifier = Modifier
                 .widthIn(max = pickerMaxWidthDp.dp)
@@ -712,98 +689,29 @@ fun WidgetPickerOverlay(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                    .clip(searchPillShape)
-                    .background(
-                        palette.surfaceVariant.copy(
-                            alpha = if (palette.isDark) 0.88f else 0.92f,
-                        ),
-                    )
-                    .border(width = 1.dp, brush = searchPillBorderBrush, shape = searchPillShape)
-                    .auroraFocusRing(searchPillShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {
-                        runCatching { searchFocusRequester.requestFocus() }
-                        keyboardController?.show()
+            AuroraSearchPill(
+                value = localQuery,
+                onValueChange = { next ->
+                    val textChanged = next.text != localQuery.text
+                    localQuery = next
+                    if (textChanged) {
+                        viewModel.updateQuery(next.text)
                     }
-                    .padding(
-                        start = AuroraSpacing.md,
-                        end = if (localQuery.text.isNotEmpty()) AuroraSpacing.xs else AuroraSpacing.md,
-                    ),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = null,
-                    tint = palette.accent,
-                    modifier = Modifier.size(20.dp),
-                )
-                Box(
-                    contentAlignment = Alignment.CenterStart,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 10.dp),
-                ) {
-                    if (localQuery.text.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.widgets_search_placeholder),
-                            style = AuroraTypography.bodyLarge,
-                            color = palette.onSurfaceSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    BasicTextField(
-                        value = localQuery,
-                        onValueChange = { next ->
-                            val textChanged = next.text != localQuery.text
-                            localQuery = next
-                            if (textChanged) {
-                                viewModel.updateQuery(next.text)
-                            }
-                        },
-                        singleLine = true,
-                        textStyle = AuroraTypography.bodyLarge.copy(color = palette.onSurface),
-                        cursorBrush = SolidColor(palette.accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                keyboardController?.hide()
-                                focusManager.clearFocus()
-                            },
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(searchFocusRequester),
-                    )
-                }
-                if (localQuery.text.isNotEmpty()) {
-                    IconButton(
-                        onClick = {
-                            localQuery = TextFieldValue("")
-                            viewModel.updateQuery("")
-                        },
-                        modifier = Modifier
-                            .defaultMinSize(
-                                minWidth = 44.dp,
-                                minHeight = 44.dp,
-                            )
-                            .auroraFocusRing(CircleShape),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Clear,
-                            contentDescription = stringResource(R.string.action_clear),
-                            tint = palette.onSurface,
-                        )
-                    }
-                }
-            }
+                },
+                placeholder = stringResource(R.string.widgets_search_placeholder),
+                compact = isCompactLandscape,
+                focusRequester = searchFocusRequester,
+                onSearch = {
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                },
+                onClear = {
+                    localQuery = TextFieldValue("")
+                    viewModel.updateQuery("")
+                },
+                clearContentDescription = stringResource(R.string.action_clear),
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),

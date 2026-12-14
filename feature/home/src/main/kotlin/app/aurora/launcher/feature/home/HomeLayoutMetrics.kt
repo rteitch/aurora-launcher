@@ -74,6 +74,7 @@ object HomeLayoutMetricsCalculator {
     const val LANDSCAPE_MIN_GRID_WIDTH_DP = 360
     const val FOCUS_LIST_MAX_WIDTH_DP = 560f
     const val THUMB_REACH_HEADER_RATIO = 0.31f
+    const val PINCH_TO_EDIT_PAGES_ZOOM_THRESHOLD = 0.84f
 
     val FOCUS_LIST_ALPHABET_LETTERS: List<String> = ('A'..'Z').map { it.toString() } + "#"
 
@@ -112,6 +113,16 @@ object HomeLayoutMetricsCalculator {
         isEditMode: Boolean,
         showPageManagement: Boolean,
     ): Boolean = isEditMode && !showPageManagement
+
+    fun shouldTriggerPinchToEditPages(
+        cumulativeZoom: Float,
+        isEditMode: Boolean,
+        hasOpenOverlay: Boolean,
+    ): Boolean = !isEditMode &&
+        !hasOpenOverlay &&
+        cumulativeZoom.isFinite() &&
+        cumulativeZoom > 0f &&
+        cumulativeZoom <= PINCH_TO_EDIT_PAGES_ZOOM_THRESHOLD
 
     fun resolveSmartGlanceDateSkeleton(
         availableWidthDp: Float,
