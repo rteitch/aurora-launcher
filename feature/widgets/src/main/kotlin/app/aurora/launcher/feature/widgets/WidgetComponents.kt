@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +56,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -76,7 +79,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -87,6 +89,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -95,10 +98,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -107,14 +113,17 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -132,6 +141,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
+import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraRemoveBadge
 import app.aurora.launcher.core.designsystem.AuroraSpacing
@@ -230,6 +240,11 @@ internal fun resolveWidgetPickerMaxWidthDp(
         else -> 640
     }
 }
+
+internal fun shouldDismissWidgetPickerSwipeDown(
+    dragOffsetPx: Float,
+    thresholdPx: Float,
+): Boolean = dragOffsetPx >= thresholdPx
 
 internal fun groupAndFilterWidgetCandidates(
     candidates: List<WidgetProviderCandidate>,
@@ -390,6 +405,13 @@ fun WidgetPickerOverlay(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
+    val searchFocusRequester = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val reduceMotion = AuroraTheme.reduceMotion
+    val dragOffsetY = remember { Animatable(0f) }
+    val dismissThresholdPx = with(density) { 72.dp.toPx() }
+    val swipeDismissCd = stringResource(R.string.widgets_swipe_dismiss_cd)
     // Synchronous UI-owned search state prevents async ViewModel StateFlow emissions from overwriting IME composition or jumping the cursor backwards.
     var localQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(""))
@@ -402,10 +424,49 @@ fun WidgetPickerOverlay(
         viewModel.updateQuery("")
         onDismiss()
     }
+    val latestDismissWithClear by rememberUpdatedState(dismissWithClear)
+
+    val headerSwipeModifier = Modifier.pointerInput(dismissThresholdPx, reduceMotion) {
+        var dragAccumulator = 0f
+        detectVerticalDragGestures(
+            onDragStart = {
+                dragAccumulator = dragOffsetY.value
+            },
+            onVerticalDrag = { _, dragAmount ->
+                dragAccumulator = (dragAccumulator + dragAmount).coerceAtLeast(0f)
+                scope.launch { dragOffsetY.snapTo(dragAccumulator) }
+            },
+            onDragEnd = {
+                if (shouldDismissWidgetPickerSwipeDown(dragAccumulator, dismissThresholdPx)) {
+                    latestDismissWithClear()
+                } else {
+                    dragAccumulator = 0f
+                    scope.launch {
+                        if (reduceMotion) {
+                            dragOffsetY.snapTo(0f)
+                        } else {
+                            dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                        }
+                    }
+                }
+            },
+            onDragCancel = {
+                dragAccumulator = 0f
+                scope.launch {
+                    if (reduceMotion) {
+                        dragOffsetY.snapTo(0f)
+                    } else {
+                        dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                    }
+                }
+            },
+        )
+    }
 
     BackHandler(onBack = dismissWithClear)
 
     LaunchedEffect(Unit) {
+        dragOffsetY.snapTo(0f)
         viewModel.updateQuery(localQuery.text)
         runCatching { focusRequester.requestFocus() }
     }
@@ -550,11 +611,28 @@ fun WidgetPickerOverlay(
             ),
     ) {
         val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        val searchPillShape = CircleShape
+        val searchPillBorderBrush = remember(palette.isDark, palette.glassHairline, palette.outline) {
+            Brush.verticalGradient(
+                colors = if (palette.isDark) {
+                    listOf(
+                        palette.glassHairline.copy(alpha = 0.42f),
+                        palette.outline.copy(alpha = 0.30f),
+                    )
+                } else {
+                    listOf(
+                        palette.glassHairline.copy(alpha = 0.85f),
+                        palette.outline.copy(alpha = 0.35f),
+                    )
+                },
+            )
+        }
         Column(
             modifier = Modifier
                 .widthIn(max = pickerMaxWidthDp.dp)
                 .fillMaxWidth()
                 .fillMaxHeight(if (isCompactLandscape) 0.96f else 0.92f)
+                .graphicsLayer { translationY = dragOffsetY.value }
                 .clip(sheetShape)
                 .background(
                     palette.surface.copy(
@@ -581,105 +659,151 @@ fun WidgetPickerOverlay(
                 ),
             verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) AuroraSpacing.xs else AuroraSpacing.sm),
         ) {
-            // Drag handle pill (omitted in compact landscape to maximize vertical grid height)
-            if (!isCompactLandscape) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(headerSwipeModifier),
+                verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) AuroraSpacing.xs else AuroraSpacing.sm),
+            ) {
                 Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .width(36.dp)
-                        .height(5.dp)
-                        .clip(CircleShape)
-                        .background(palette.onSurfaceSecondary.copy(alpha = 0.35f)),
-                )
+                        .fillMaxWidth()
+                        .semantics { contentDescription = swipeDismissCd }
+                        .padding(vertical = 2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 36.dp, height = 4.dp)
+                            .clip(CircleShape)
+                            .background(palette.outline.copy(alpha = if (palette.isDark) 0.55f else 0.45f)),
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(R.string.widgets_picker_title),
+                        style = AuroraTypography.titleLarge,
+                        color = palette.onSurface,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = dismissWithClear,
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = AuroraSpacing.minTouchTarget,
+                                minHeight = AuroraSpacing.minTouchTarget,
+                            )
+                            .auroraFocusRing(CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = palette.onSurface,
+                        )
+                    }
+                }
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                    .clip(searchPillShape)
+                    .background(
+                        palette.surfaceVariant.copy(
+                            alpha = if (palette.isDark) 0.88f else 0.92f,
+                        ),
+                    )
+                    .border(width = 1.dp, brush = searchPillBorderBrush, shape = searchPillShape)
+                    .auroraFocusRing(searchPillShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        runCatching { searchFocusRequester.requestFocus() }
+                        keyboardController?.show()
+                    }
+                    .padding(
+                        start = AuroraSpacing.md,
+                        end = if (localQuery.text.isNotEmpty()) AuroraSpacing.xs else AuroraSpacing.md,
+                    ),
             ) {
-                Text(
-                    text = stringResource(R.string.widgets_picker_title),
-                    style = AuroraTypography.titleLarge,
-                    color = palette.onSurface,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(20.dp),
                 )
-                IconButton(
-                    onClick = dismissWithClear,
+                Box(
+                    contentAlignment = Alignment.CenterStart,
                     modifier = Modifier
-                        .defaultMinSize(
-                            minWidth = AuroraSpacing.minTouchTarget,
-                            minHeight = AuroraSpacing.minTouchTarget,
-                        )
-                        .auroraFocusRing(CircleShape),
+                        .weight(1f)
+                        .padding(vertical = 10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = stringResource(R.string.action_close),
-                        tint = palette.onSurface,
+                    if (localQuery.text.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.widgets_search_placeholder),
+                            style = AuroraTypography.bodyLarge,
+                            color = palette.onSurfaceSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = localQuery,
+                        onValueChange = { next ->
+                            val textChanged = next.text != localQuery.text
+                            localQuery = next
+                            if (textChanged) {
+                                viewModel.updateQuery(next.text)
+                            }
+                        },
+                        singleLine = true,
+                        textStyle = AuroraTypography.bodyLarge.copy(color = palette.onSurface),
+                        cursorBrush = SolidColor(palette.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(searchFocusRequester),
                     )
                 }
-            }
-
-            OutlinedTextField(
-                value = localQuery,
-                onValueChange = { next ->
-                    val textChanged = next.text != localQuery.text
-                    localQuery = next
-                    if (textChanged) {
-                        viewModel.updateQuery(next.text)
-                    }
-                },
-                singleLine = true,
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.widgets_search_placeholder),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = null,
-                        tint = palette.accent,
-                    )
-                },
-                trailingIcon = {
-                    if (localQuery.text.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                localQuery = TextFieldValue("")
-                                viewModel.updateQuery("")
-                            },
-                            modifier = Modifier
-                                .defaultMinSize(
-                                    minWidth = AuroraSpacing.minTouchTarget,
-                                    minHeight = AuroraSpacing.minTouchTarget,
-                                )
-                                .auroraFocusRing(CircleShape),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Clear,
-                                contentDescription = stringResource(R.string.action_clear),
-                                tint = palette.onSurface,
+                if (localQuery.text.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            localQuery = TextFieldValue("")
+                            viewModel.updateQuery("")
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(
+                                minWidth = 44.dp,
+                                minHeight = 44.dp,
                             )
-                        }
+                            .auroraFocusRing(CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Clear,
+                            contentDescription = stringResource(R.string.action_clear),
+                            tint = palette.onSurface,
+                        )
                     }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(
-                    onSearch = {
-                        keyboardController?.hide()
-                        focusManager.clearFocus()
-                    },
-                ),
-                shape = RoundedCornerShape(AuroraRadii.input),
-                modifier = Modifier.fillMaxWidth(),
-            )
+                }
+            }
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
@@ -958,72 +1082,70 @@ private fun WidgetCandidateCard(
 
     val previewImage = remember(previewBitmap) { previewBitmap?.asImageBitmap() }
     val appIconImage = remember(appIconBitmap) { appIconBitmap?.asImageBitmap() }
+    val cardShape = RoundedCornerShape(AuroraRadii.card)
+    val addCompactLabel = stringResource(R.string.widgets_add_compact)
+    val spanSummary = stringResource(
+        R.string.widgets_span_badge,
+        candidate.defaultSpanX,
+        candidate.defaultSpanY,
+    )
+    val addChipFill = remember(palette.surface, palette.accent, palette.isDark) {
+        lerp(palette.surface, palette.accent, if (palette.isDark) 0.16f else 0.10f)
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(AuroraRadii.card))
+            .clip(cardShape)
             .background(palette.surfaceVariant)
             .border(
                 width = 1.dp,
                 color = if (palette.isDark) palette.glassHairline.copy(alpha = 0.28f) else palette.outline.copy(alpha = 0.32f),
-                shape = RoundedCornerShape(AuroraRadii.card),
+                shape = cardShape,
             )
-            .padding(10.dp),
+            .auroraFocusRing(cardShape)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = addCompactLabel,
+                onClick = onAddWidget,
+            )
+            .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 32.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            if (appIconImage != null) {
+                Image(
+                    bitmap = appIconImage,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(5.dp)),
+                )
+            }
+            Text(
+                text = candidate.widgetLabel,
+                style = AuroraTypography.labelMedium,
+                color = palette.onSurface,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
-            ) {
-                if (appIconImage != null) {
-                    Image(
-                        bitmap = appIconImage,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        filterQuality = FilterQuality.High,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(RoundedCornerShape(5.dp)),
-                    )
-                }
-                Text(
-                    text = candidate.widgetLabel,
-                    style = AuroraTypography.labelMedium,
-                    color = palette.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(palette.surface)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = "${candidate.defaultSpanX}×${candidate.defaultSpanY}",
-                    style = AuroraTypography.labelSmall,
-                    color = palette.accent,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-            }
+            )
         }
 
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(100.dp)
+                .height(108.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(palette.surface)
                 .border(0.5.dp, palette.outline.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
@@ -1032,7 +1154,7 @@ private fun WidgetCandidateCard(
             if (previewImage != null) {
                 Image(
                     bitmap = previewImage,
-                    contentDescription = candidate.widgetLabel,
+                    contentDescription = null,
                     contentScale = ContentScale.Fit,
                     filterQuality = FilterQuality.High,
                     modifier = Modifier.fillMaxSize(),
@@ -1064,27 +1186,79 @@ private fun WidgetCandidateCard(
             }
         }
 
-        Button(
-            onClick = onAddWidget,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = palette.accent,
-                contentColor = palette.onAccent,
-            ),
-            shape = RoundedCornerShape(AuroraRadii.input),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                .defaultMinSize(minHeight = 44.dp),
         ) {
-            Text(
-                text = stringResource(R.string.widgets_add_button),
-                style = AuroraTypography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Box(
+                modifier = Modifier
+                    .semantics { contentDescription = spanSummary }
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.surface)
+                    .border(
+                        width = 0.75.dp,
+                        color = palette.outline.copy(alpha = 0.24f),
+                        shape = RoundedCornerShape(8.dp),
+                    )
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "${candidate.defaultSpanX}×${candidate.defaultSpanY}",
+                    style = AuroraTypography.labelSmall,
+                    color = palette.onSurfaceSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    .clip(CircleShape)
+                    .auroraFocusRing(CircleShape)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = addCompactLabel,
+                        onClick = onAddWidget,
+                    ),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(addChipFill)
+                        .border(
+                            width = 1.dp,
+                            color = palette.accent.copy(alpha = if (palette.isDark) 0.42f else 0.30f),
+                            shape = CircleShape,
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = addCompactLabel,
+                        style = AuroraTypography.labelMedium,
+                        color = palette.accent,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

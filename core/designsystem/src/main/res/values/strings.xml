@@ -541,4 +541,12 @@
     <string name="library_category_count_cd">%1$s, %2$d apps</string>
     <string name="onboarding_preview_caption">Updates live as you customize</string>
     <string name="a11y_swipe_up_gesture_badge">Has swipe-up shortcut</string>
+
+    <!-- v2.5 Polish: Pages Manager, Widget Picker & Compact Onboarding -->
+    <string name="pages_manager_item_count">%1$d items</string>
+    <string name="pages_manager_tap_to_open_cd">Open Page %1$d</string>
+    <string name="home_search_short_placeholder">Search...</string>
+    <string name="widgets_swipe_dismiss_cd">Swipe down to close widgets</string>
+    <string name="widgets_add_compact">Add</string>
+    <string name="onboarding_privacy_compact">100% local &amp; offline. Zero ads, zero tracking.</string>
 </resources>

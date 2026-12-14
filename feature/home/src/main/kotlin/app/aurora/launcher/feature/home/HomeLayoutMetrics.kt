@@ -68,6 +68,10 @@ object HomeLayoutMetricsCalculator {
     const val BOTTOM_SEARCH_PILL_HEIGHT_DP = 48f
     const val BOTTOM_SEARCH_PILL_RESERVE_DP = 58f
     const val BOTTOM_SEARCH_PILL_MAX_WIDTH_DP = 520f
+    const val EDIT_BOTTOM_BAR_HEIGHT_DP = 56f
+    const val EDIT_BOTTOM_BAR_RESERVE_DP = 66f
+    const val LANDSCAPE_CELL_MAX_WIDTH_DP = 116
+    const val LANDSCAPE_MIN_GRID_WIDTH_DP = 360
     const val FOCUS_LIST_MAX_WIDTH_DP = 560f
     const val THUMB_REACH_HEADER_RATIO = 0.31f
 
@@ -91,6 +95,23 @@ object HomeLayoutMetricsCalculator {
         } else {
             availableWidthDp.coerceAtLeast(1f)
         }
+
+    fun resolveLandscapeDesktopMaxWidthDp(
+        screenWidthDp: Int,
+        columns: Int,
+    ): Int {
+        val safeAvailableWidth = screenWidthDp.coerceAtLeast(1)
+        val safeColumns = columns.coerceAtLeast(1)
+        val proportionalWidth = safeColumns * LANDSCAPE_CELL_MAX_WIDTH_DP
+        val minFloor = min(safeAvailableWidth, LANDSCAPE_MIN_GRID_WIDTH_DP)
+        val maxCeiling = min(safeAvailableWidth, TABLET_GRID_MAX_WIDTH_DP.toInt())
+        return proportionalWidth.coerceIn(minFloor, maxCeiling)
+    }
+
+    fun shouldShowEditChrome(
+        isEditMode: Boolean,
+        showPageManagement: Boolean,
+    ): Boolean = isEditMode && !showPageManagement
 
     fun resolveSmartGlanceDateSkeleton(
         availableWidthDp: Float,
@@ -263,19 +284,28 @@ object HomeLayoutMetricsCalculator {
         showBottomSearchPill: Boolean,
         hasPageIndicator: Boolean,
         isLandscapeCompactHeight: Boolean,
+        showEditBottomBar: Boolean = false,
     ): Float {
         if (dockMetrics.placement == DockPlacement.END) {
             return when {
+                showEditBottomBar -> EDIT_BOTTOM_BAR_HEIGHT_DP + 10f
                 showDock -> dockMetrics.workspaceReserveBottomDp
                 hasPageIndicator -> 48f
                 else -> 4f
             }
         }
-        val pillReserve = if (showBottomSearchPill) BOTTOM_SEARCH_PILL_RESERVE_DP else 0f
+        val extraBarReserve = when {
+            showEditBottomBar -> EDIT_BOTTOM_BAR_RESERVE_DP
+            showBottomSearchPill -> BOTTOM_SEARCH_PILL_RESERVE_DP
+            else -> 0f
+        }
         return if (showDock) {
             dockMetrics.workspaceReserveBottomDp +
                 (if (showDockLabels) 18f else 0f) +
-                pillReserve
+                extraBarReserve
+        } else if (showEditBottomBar) {
+            val indicatorReserve = if (hasPageIndicator) 44f else 0f
+            indicatorReserve + EDIT_BOTTOM_BAR_HEIGHT_DP + 20f
         } else if (showBottomSearchPill) {
             val indicatorReserve = if (hasPageIndicator) 44f else 0f
             indicatorReserve + BOTTOM_SEARCH_PILL_HEIGHT_DP + 20f

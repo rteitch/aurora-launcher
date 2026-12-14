@@ -541,4 +541,12 @@
     <string name="library_category_count_cd">%1$s, %2$d aplikasi</string>
     <string name="onboarding_preview_caption">Berubah langsung saat Anda memilih</string>
     <string name="a11y_swipe_up_gesture_badge">Memiliki gestur geser ke atas</string>
+
+    <!-- v2.5 Penyempurnaan: Kelola Halaman, Pemilih Widget & Onboarding Ringkas -->
+    <string name="pages_manager_item_count">%1$d item</string>
+    <string name="pages_manager_tap_to_open_cd">Buka Halaman %1$d</string>
+    <string name="home_search_short_placeholder">Cari...</string>
+    <string name="widgets_swipe_dismiss_cd">Geser ke bawah untuk menutup widget</string>
+    <string name="widgets_add_compact">Tambah</string>
+    <string name="onboarding_privacy_compact">100% lokal &amp; offline. Tanpa iklan, tanpa pelacakan.</string>
 </resources>

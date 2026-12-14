@@ -92,6 +92,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -369,6 +370,10 @@ fun HomeScreen(
     val isDragging = activeDrag != null
 
     var showPageManagement by remember { mutableStateOf(false) }
+    val showEditChrome = HomeLayoutMetricsCalculator.shouldShowEditChrome(
+        isEditMode = isEditMode,
+        showPageManagement = showPageManagement,
+    )
     var showQuickCustomizeSheet by remember { mutableStateOf(false) }
     var showQuickWallpaperSheet by remember { mutableStateOf(false) }
     var pendingScrollPageId by remember { mutableStateOf<PageId?>(null) }
@@ -390,6 +395,7 @@ fun HomeScreen(
     }
     val totalPagerPages = workspacePages.size + if (showAppLibrary) 1 else 0
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { totalPagerPages.coerceAtLeast(1) })
+    val currentVisiblePageId = workspacePages.getOrNull(pagerState.currentPage)?.id
     var savedPageIndex by rememberSaveable { mutableIntStateOf(-1) }
     var hasInitializedPage by remember { mutableStateOf(false) }
 
@@ -517,6 +523,7 @@ fun HomeScreen(
     var gridBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
     var dockBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
     var editTopBarBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
+    var editBottomBarBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
     var homeRootSize by remember { mutableStateOf(IntSize.Zero) }
     var homeRootOriginInWindow by remember { mutableStateOf(Offset.Zero) }
     var dockOriginInRoot by remember { mutableStateOf(Offset.Zero) }
@@ -545,11 +552,19 @@ fun HomeScreen(
     LaunchedEffect(isEditMode) {
         if (!isEditMode) {
             editTopBarBoundsInWindow = null
+            editBottomBarBoundsInWindow = null
             edgeScrollJob?.cancel()
             hoveredItemId = null
             hoverStartTimeMs = 0L
             isHoverHaloActive = false
             dragGrabOffset = Offset.Zero
+        }
+    }
+
+    LaunchedEffect(showEditChrome) {
+        if (!showEditChrome) {
+            editTopBarBoundsInWindow = null
+            editBottomBarBoundsInWindow = null
         }
     }
 
@@ -924,7 +939,10 @@ fun HomeScreen(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downWindowPos = homeRootOriginInWindow + down.position
 
-                    if (editTopBarBoundsInWindow?.contains(downWindowPos) == true) {
+                    if (
+                        editTopBarBoundsInWindow?.contains(downWindowPos) == true ||
+                        editBottomBarBoundsInWindow?.contains(downWindowPos) == true
+                    ) {
                         return@awaitEachGesture
                     }
 
@@ -1246,6 +1264,7 @@ fun HomeScreen(
                     showBottomSearchPill = showBottomSearchPill,
                     hasPageIndicator = hasPageIndicator,
                     isLandscapeCompactHeight = isLandscapeCompactHeight,
+                    showEditBottomBar = showEditChrome,
                 ).dp
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1309,16 +1328,12 @@ fun HomeScreen(
                         )
                     }
 
-                    if (isEditMode) {
+                    if (showEditChrome) {
                         EditModeTopBar(
-                            onAddWidget = { onOpenWidgetPicker(page?.id) },
                             canUndo = canUndo,
                             canRedo = canRedo,
                             onUndo = viewModel::undo,
                             onRedo = viewModel::redo,
-                            onOpenWallpaperGallery = { showQuickWallpaperSheet = true },
-                            onTidyUp = viewModel::packWorkspace,
-                            onOpenPageManager = { showPageManagement = true },
                             onOpenSettings = {
                                 viewModel.exitEditMode()
                                 onOpenSettings()
@@ -1448,12 +1463,28 @@ fun HomeScreen(
                                 }
                             }
                         } else {
-                            val capWideDesktopGrid = configuration.screenWidthDp >= HomeLayoutMetricsCalculator.WIDE_TABLET_MIN_WIDTH_DP
+                            val cols = state.workspace.gridSpec.columns
+                            val desktopGridMaxWidthDp: Dp? = when {
+                                isLandscapeCompactHeight && !isTabletViewport -> {
+                                    val availableLandscapeGridWidthDp = (
+                                        safeWidthDp.value -
+                                            AuroraSpacing.md.value -
+                                            workspaceEndReserve.value
+                                        ).roundToInt().coerceAtLeast(1)
+                                    HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
+                                        screenWidthDp = availableLandscapeGridWidthDp,
+                                        columns = cols,
+                                    ).dp
+                                }
+                                configuration.screenWidthDp >= HomeLayoutMetricsCalculator.WIDE_TABLET_MIN_WIDTH_DP ->
+                                    HomeLayoutMetricsCalculator.TABLET_GRID_MAX_WIDTH_DP.dp
+                                else -> null
+                            }
                             BoxWithConstraints(
                                 modifier = Modifier
                                     .then(
-                                        if (capWideDesktopGrid) {
-                                            Modifier.widthIn(max = HomeLayoutMetricsCalculator.TABLET_GRID_MAX_WIDTH_DP.dp)
+                                        if (desktopGridMaxWidthDp != null) {
+                                            Modifier.widthIn(max = desktopGridMaxWidthDp)
                                         } else {
                                             Modifier
                                         },
@@ -1466,7 +1497,6 @@ fun HomeScreen(
                                         }
                                     },
                             ) {
-                                val cols = state.workspace.gridSpec.columns
                                 val rows = state.workspace.gridSpec.rows
                                 val visiblePageItems = remember(page.items, state.catalogByKey) {
                                     page.items.filter { item ->
@@ -2351,7 +2381,29 @@ fun HomeScreen(
             }
 
             if (dockMetrics.placement == DockPlacement.END) {
-                if (showHomePageIndicator) {
+                if (showEditChrome) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .windowInsetsPadding(safeAreaInsets)
+                            .padding(
+                                start = AuroraSpacing.md,
+                                end = if (showDock) dockMetrics.workspaceReserveEndDp.dp else AuroraSpacing.md,
+                                bottom = AuroraSpacing.xs,
+                            ),
+                    ) {
+                        EditModeBottomBar(
+                            onAddWidget = { onOpenWidgetPicker(currentVisiblePageId) },
+                            onOpenWallpaperGallery = { showQuickWallpaperSheet = true },
+                            onOpenPageManager = { showPageManagement = true },
+                            onTidyUp = viewModel::packWorkspace,
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                editBottomBarBoundsInWindow = coords.boundsInWindow()
+                            },
+                        )
+                    }
+                } else if (showHomePageIndicator && !showPageManagement) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -2435,7 +2487,7 @@ fun HomeScreen(
                         .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
                         .then(dockSwipeUpModifier),
                 ) {
-                    if (showHomePageIndicator) {
+                    if (showHomePageIndicator && !showPageManagement) {
                         PageIndicatorRow(
                             workspacePageCount = workspacePages.size,
                             hasAppLibrary = showAppLibrary,
@@ -2457,6 +2509,18 @@ fun HomeScreen(
                                     context = homeContext,
                                     onFallback = { launchSpotlight() },
                                 )
+                            },
+                        )
+                    }
+
+                    if (showEditChrome) {
+                        EditModeBottomBar(
+                            onAddWidget = { onOpenWidgetPicker(currentVisiblePageId) },
+                            onOpenWallpaperGallery = { showQuickWallpaperSheet = true },
+                            onOpenPageManager = { showPageManagement = true },
+                            onTidyUp = viewModel::packWorkspace,
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                editBottomBarBoundsInWindow = coords.boundsInWindow()
                             },
                         )
                     }
@@ -2735,7 +2799,7 @@ fun HomeScreen(
                         anchor == null -> effectiveWindowHeightPx - marginPx * 4f
                         isLowerHalf -> anchor.top - marginPx * 2f
                         else -> effectiveWindowHeightPx - anchor.bottom - marginPx * 2f
-                    }.coerceIn(180.dp.toPx(), 440.dp.toPx())
+                    }.coerceIn(180.dp.toPx(), 496.dp.toPx())
                     availablePx.toDp()
                 }
                 val popupShape = RoundedCornerShape(AuroraRadii.card)
@@ -2743,6 +2807,7 @@ fun HomeScreen(
                 val fallbackInitial = remember(label) {
                     label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "A"
                 }
+                val quickActionsScrollState = rememberScrollState()
 
                 Box(
                     modifier = Modifier
@@ -2776,20 +2841,21 @@ fun HomeScreen(
                         .background(palette.surface)
                         .border(1.dp, palette.outline.copy(alpha = 0.35f), popupShape)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-                        .padding(AuroraSpacing.sm),
+                        .padding(horizontal = AuroraSpacing.sm, vertical = 6.dp),
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            .quickActionsBottomFade(quickActionsScrollState)
+                            .verticalScroll(quickActionsScrollState),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = AuroraSpacing.xs, vertical = AuroraSpacing.xs),
+                                .padding(horizontal = AuroraSpacing.xs, vertical = 2.dp),
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -2854,7 +2920,7 @@ fun HomeScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 2.dp)
+                                    .padding(vertical = 1.dp)
                                     .height(IntrinsicSize.Min),
                             ) {
                                 QuickActionCompactTile(
@@ -2911,7 +2977,7 @@ fun HomeScreen(
                             HorizontalDivider(
                                 thickness = 0.75.dp,
                                 color = dividerColor,
-                                modifier = Modifier.padding(vertical = 2.dp),
+                                modifier = Modifier.padding(vertical = 1.dp),
                             )
                             QuickMenuSectionHeader(stringResource(R.string.quick_actions_section_shortcuts))
                             qaTarget.shortcuts.forEach { sc ->
@@ -2920,7 +2986,7 @@ fun HomeScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                        .defaultMinSize(minHeight = 44.dp)
                                         .clip(RoundedCornerShape(AuroraRadii.input))
                                         .background(palette.surfaceVariant)
                                         .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
@@ -2991,7 +3057,7 @@ fun HomeScreen(
                             HorizontalDivider(
                                 thickness = 0.75.dp,
                                 color = dividerColor,
-                                modifier = Modifier.padding(vertical = 2.dp),
+                                modifier = Modifier.padding(vertical = 1.dp),
                             )
                             QuickMenuSectionHeader(stringResource(R.string.quick_actions_section_customize))
                             QuickMenuActionRow(
@@ -3023,7 +3089,7 @@ fun HomeScreen(
                         HorizontalDivider(
                             thickness = 0.75.dp,
                             color = dividerColor,
-                            modifier = Modifier.padding(vertical = 2.dp),
+                            modifier = Modifier.padding(vertical = 1.dp),
                         )
                         QuickMenuSectionHeader(stringResource(R.string.quick_actions_section_manage))
 
@@ -3347,7 +3413,6 @@ fun HomeScreen(
         )
     }
 
-    val currentVisiblePageId = workspacePages.getOrNull(pagerState.currentPage)?.id
     val effectiveMainPageId = workspacePages.getOrNull(defaultHomePageIndex)?.id
         ?: state.workspace.pages.firstOrNull()?.id
     AnimatedVisibility(
@@ -3361,6 +3426,20 @@ fun HomeScreen(
             currentPageId = currentVisiblePageId,
             defaultHomePageId = effectiveMainPageId,
             gridSpec = state.workspace.gridSpec,
+            onJumpToPage = { pageId ->
+                showPageManagement = false
+                val targetIndex = workspacePages.indexOfFirst { it.id == pageId }
+                if (targetIndex >= 0) {
+                    scope.launch {
+                        pagerState.animateScrollToPage(
+                            targetIndex,
+                            animationSpec = tween(260, easing = FastOutSlowInEasing),
+                        )
+                    }
+                } else {
+                    pendingScrollPageId = pageId
+                }
+            },
             onToggleVisibility = viewModel::togglePageVisibility,
             onReorderPage = viewModel::reorderPage,
             onSetDefaultHomePage = { pageId ->
@@ -3498,64 +3577,35 @@ private fun PreviewModeBanner(
 
 @Composable
 private fun EditModeTopBar(
-    onAddWidget: () -> Unit,
     canUndo: Boolean,
     canRedo: Boolean,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
-    onOpenWallpaperGallery: () -> Unit,
-    onTidyUp: () -> Unit,
-    onOpenPageManager: () -> Unit,
     onOpenSettings: () -> Unit,
     onFinishEdit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = AuroraTheme.palette
-    val disabledIconTint = palette.onSurfaceSecondary.copy(alpha = 0.48f)
+    val disabledIconTint = palette.onSurfaceSecondary.copy(alpha = if (palette.isDark) 0.38f else 0.42f)
+    val barShape = RoundedCornerShape(AuroraRadii.card)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
-            .clip(RoundedCornerShape(AuroraRadii.card))
-            .background(palette.surface.copy(alpha = 0.95f))
-            .border(1.dp, palette.outline.copy(alpha = 0.35f), RoundedCornerShape(AuroraRadii.card))
+            .clip(barShape)
+            .background(palette.surface.copy(alpha = 0.96f))
+            .border(
+                width = 1.dp,
+                color = palette.outline.copy(alpha = if (palette.isDark) 0.38f else 0.28f),
+                shape = barShape,
+            )
             .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .defaultMinSize(minHeight = 44.dp)
-                .clip(RoundedCornerShape(AuroraRadii.input))
-                .background(palette.surfaceVariant)
-                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
-                .clickable(role = Role.Button, onClick = onAddWidget)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Widgets,
-                contentDescription = null,
-                tint = palette.accent,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = stringResource(R.string.edit_bar_widgets),
-                style = AuroraTypography.labelMedium,
-                color = palette.onSurface,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState()),
         ) {
             IconButton(
                 onClick = onUndo,
@@ -3586,45 +3636,6 @@ private fun EditModeTopBar(
                 )
             }
             IconButton(
-                onClick = onOpenWallpaperGallery,
-                modifier = Modifier
-                    .size(44.dp)
-                    .auroraFocusRing(CircleShape),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Wallpaper,
-                    contentDescription = stringResource(R.string.edit_bar_wallpaper),
-                    tint = palette.onSurface,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            IconButton(
-                onClick = onTidyUp,
-                modifier = Modifier
-                    .size(44.dp)
-                    .auroraFocusRing(CircleShape),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.AutoAwesome,
-                    contentDescription = stringResource(R.string.edit_bar_tidy),
-                    tint = palette.accent,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            IconButton(
-                onClick = onOpenPageManager,
-                modifier = Modifier
-                    .size(44.dp)
-                    .auroraFocusRing(CircleShape),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Layers,
-                    contentDescription = stringResource(R.string.edit_bar_pages),
-                    tint = palette.accent,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            IconButton(
                 onClick = onOpenSettings,
                 modifier = Modifier
                     .size(44.dp)
@@ -3639,6 +3650,8 @@ private fun EditModeTopBar(
             }
         }
 
+        Spacer(modifier = Modifier.weight(1f))
+
         Button(
             onClick = onFinishEdit,
             colors = ButtonDefaults.buttonColors(
@@ -3646,7 +3659,7 @@ private fun EditModeTopBar(
                 contentColor = palette.onAccent,
             ),
             shape = RoundedCornerShape(AuroraRadii.input),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
             modifier = Modifier
                 .defaultMinSize(minHeight = 44.dp)
                 .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
@@ -3656,15 +3669,105 @@ private fun EditModeTopBar(
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
             )
-            Spacer(Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = stringResource(R.string.action_done),
-                style = AuroraTypography.labelMedium,
+                style = AuroraTypography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
             )
         }
+    }
+}
+
+@Composable
+private fun EditModeBottomBar(
+    onAddWidget: () -> Unit,
+    onOpenWallpaperGallery: () -> Unit,
+    onOpenPageManager: () -> Unit,
+    onTidyUp: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = AuroraTheme.palette
+    val barShape = RoundedCornerShape(AuroraRadii.card)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+            .widthIn(max = HomeLayoutMetricsCalculator.BOTTOM_SEARCH_PILL_MAX_WIDTH_DP.dp)
+            .fillMaxWidth()
+            .clip(barShape)
+            .background(palette.surface.copy(alpha = 0.96f))
+            .border(
+                width = 1.dp,
+                color = palette.outline.copy(alpha = if (palette.isDark) 0.38f else 0.28f),
+                shape = barShape,
+            )
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+    ) {
+        EditModeBottomTile(
+            icon = Icons.Outlined.Widgets,
+            label = stringResource(R.string.edit_bar_widgets),
+            onClick = onAddWidget,
+            modifier = Modifier.weight(1f),
+        )
+        EditModeBottomTile(
+            icon = Icons.Outlined.Wallpaper,
+            label = stringResource(R.string.edit_bar_wallpaper),
+            onClick = onOpenWallpaperGallery,
+            modifier = Modifier.weight(1f),
+        )
+        EditModeBottomTile(
+            icon = Icons.Outlined.Layers,
+            label = stringResource(R.string.edit_bar_pages),
+            onClick = onOpenPageManager,
+            modifier = Modifier.weight(1f),
+        )
+        EditModeBottomTile(
+            icon = Icons.Outlined.AutoAwesome,
+            label = stringResource(R.string.edit_bar_tidy),
+            onClick = onTidyUp,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun EditModeBottomTile(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = AuroraTheme.palette
+    val tileShape = RoundedCornerShape(AuroraRadii.input)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+        modifier = modifier
+            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+            .clip(tileShape)
+            .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.65f else 0.75f))
+            .auroraFocusRing(tileShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = palette.accent,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = label,
+            style = AuroraTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = palette.onSurface,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -3748,6 +3851,28 @@ private fun PageIndicatorRow(
     }
 }
 
+private fun Modifier.quickActionsBottomFade(scrollState: ScrollState): Modifier = this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        if (scrollState.canScrollForward) {
+            val fadeBottomPx = 20.dp.toPx().coerceAtMost(size.height * 0.25f)
+            if (fadeBottomPx > 0f) {
+                val startY = (size.height - fadeBottomPx).coerceAtLeast(0f)
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Black, Color.Transparent),
+                        startY = startY,
+                        endY = size.height,
+                    ),
+                    topLeft = Offset(0f, startY),
+                    size = Size(size.width, fadeBottomPx),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+        }
+    }
+
 @Composable
 private fun QuickMenuSectionHeader(title: String) {
     val palette = AuroraTheme.palette
@@ -3760,7 +3885,7 @@ private fun QuickMenuSectionHeader(title: String) {
         color = palette.onSurfaceSecondary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(horizontal = AuroraSpacing.sm, vertical = 2.dp),
+        modifier = Modifier.padding(start = AuroraSpacing.sm, end = AuroraSpacing.sm, top = 2.dp, bottom = 0.dp),
     )
 }
 
@@ -3781,16 +3906,16 @@ private fun QuickActionCompactTile(
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
         modifier = modifier
-            .defaultMinSize(minWidth = AuroraSpacing.minTouchTarget, minHeight = 56.dp)
+            .defaultMinSize(minWidth = AuroraSpacing.minTouchTarget, minHeight = 54.dp)
             .clip(tileShape)
             .background(bgColor)
             .border(0.75.dp, borderColor, tileShape)
             .auroraFocusRing(tileShape)
             .semantics { contentDescription = label }
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 5.dp),
     ) {
         Icon(
             imageVector = icon,
@@ -3827,11 +3952,11 @@ private fun QuickMenuActionRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+            .defaultMinSize(minHeight = 44.dp)
             .clip(RoundedCornerShape(AuroraRadii.input))
             .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = AuroraSpacing.sm, vertical = 6.dp),
+            .padding(horizontal = AuroraSpacing.sm, vertical = 4.dp),
     ) {
         if (leadingIcon != null) {
             Icon(
@@ -4250,6 +4375,7 @@ private fun SmartGlanceBatteryBadge(
     percent: Int,
     isLightHomeChrome: Boolean,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val fill = if (isLightHomeChrome) Color(0xCCEAE8E0) else Color(0x8C141C2B)
     val border = if (isLightHomeChrome) Color(0x2E11161F) else Color(0x33FFFFFF)
@@ -4258,21 +4384,29 @@ private fun SmartGlanceBatteryBadge(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp),
         modifier = modifier
             .clip(CircleShape)
             .background(fill)
             .border(0.75.dp, border, CircleShape)
             .semantics(mergeDescendants = true) {}
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .padding(
+                horizontal = if (compact) 7.dp else 10.dp,
+                vertical = if (compact) 2.dp else 5.dp,
+            ),
     ) {
-        Canvas(modifier = Modifier.size(width = 16.dp, height = 9.dp)) {
-            val strokePx = 1.2.dp.toPx()
-            val capW = 1.6.dp.toPx()
-            val capGap = 1.dp.toPx()
+        Canvas(
+            modifier = Modifier.size(
+                width = if (compact) 13.dp else 16.dp,
+                height = if (compact) 7.5.dp else 9.dp,
+            ),
+        ) {
+            val strokePx = (if (compact) 1.05.dp else 1.2.dp).toPx()
+            val capW = (if (compact) 1.3.dp else 1.6.dp).toPx()
+            val capGap = (if (compact) 0.8.dp else 1.dp).toPx()
             val bodyW = (size.width - capW - capGap).coerceAtLeast(4f)
             val bodyH = size.height
-            val radius = 2.dp.toPx()
+            val radius = (if (compact) 1.6.dp else 2.dp).toPx()
             drawRoundRect(
                 color = contentColor.copy(alpha = 0.85f),
                 topLeft = Offset(strokePx / 2f, strokePx / 2f),
@@ -4302,7 +4436,7 @@ private fun SmartGlanceBatteryBadge(
         }
         Text(
             text = "$percent%",
-            style = AuroraTypography.labelMedium.copy(
+            style = (if (compact) AuroraTypography.labelSmall else AuroraTypography.labelMedium).copy(
                 fontWeight = FontWeight.SemiBold,
                 fontFeatureSettings = "tnum",
             ),
@@ -4335,6 +4469,7 @@ private fun SmartGlanceHeader(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val isCompact = layoutMode == SmartGlanceLayoutMode.COMPACT_ROW
+    val isLandscapeViewport = configuration.screenWidthDp > configuration.screenHeightDp
     val dateSkeleton = remember(availableWidthDp, isCompact, showInlineSearchBar) {
         if (!showInlineSearchBar && !isCompact) {
             "EEEEdMMMM"
@@ -4348,9 +4483,15 @@ private fun SmartGlanceHeader(
     var timeText by remember { mutableStateOf("") }
     var dateText by remember { mutableStateOf("") }
     var batteryPercent by remember { mutableStateOf<Int?>(null) }
-    val searchHint = stringResource(R.string.smart_glance_search_hint)
+    val searchHintA11y = stringResource(R.string.smart_glance_search_hint)
+    val useShortSearchPlaceholder = isCompact || isLandscapeViewport || availableWidthDp < 440f
+    val searchDisplayHint = if (useShortSearchPlaceholder) {
+        stringResource(R.string.home_search_short_placeholder)
+    } else {
+        searchHintA11y
+    }
 
-    LaunchedEffect(configuration, dateSkeleton, showInlineSearchBar) {
+    LaunchedEffect(configuration, dateSkeleton) {
         var tick = 0
         while (true) {
             val now = Date()
@@ -4360,7 +4501,7 @@ private fun SmartGlanceHeader(
             val datePattern = AndroidDateFormat.getBestDateTimePattern(locale, dateSkeleton)
             timeText = SimpleDateFormat(timePattern, locale).format(now)
             dateText = SimpleDateFormat(datePattern, locale).format(now)
-            if (!showInlineSearchBar && tick % 30 == 0) {
+            if (tick % 30 == 0) {
                 batteryPercent = readBatteryPercentSafe(context)
             }
             tick++
@@ -4647,6 +4788,7 @@ private fun SmartGlanceHeader(
                         bottom = 2.dp,
                     ),
             ) {
+                val inlineBattery = batteryPercent
                 if (isCompact) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -4683,6 +4825,7 @@ private fun SmartGlanceHeader(
                             Box(
                                 contentAlignment = Alignment.CenterStart,
                                 modifier = Modifier
+                                    .weight(1f, fill = false)
                                     .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .auroraFocusRing(RoundedCornerShape(8.dp))
@@ -4697,6 +4840,14 @@ private fun SmartGlanceHeader(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                        }
+                        if (inlineBattery != null) {
+                            Spacer(modifier = Modifier.width(2.dp))
+                            SmartGlanceBatteryBadge(
+                                percent = inlineBattery,
+                                isLightHomeChrome = isLightHomeChrome,
+                                compact = true,
+                            )
                         }
                     }
                 } else {
@@ -4724,23 +4875,38 @@ private fun SmartGlanceHeader(
                                 softWrap = false,
                             )
                         }
-                        if (dateText.isNotEmpty()) {
-                            Box(
-                                contentAlignment = Alignment.TopStart,
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .auroraFocusRing(RoundedCornerShape(8.dp))
-                                    .clickable(role = Role.Button, onClick = openCalendar)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                        if (dateText.isNotEmpty() || inlineBattery != null) {
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text = dateText,
-                                    style = if (availableWidthDp >= 600f) AuroraTypography.labelMedium else AuroraTypography.labelSmall,
-                                    color = cardSecondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                if (dateText.isNotEmpty()) {
+                                    Box(
+                                        contentAlignment = Alignment.TopStart,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .auroraFocusRing(RoundedCornerShape(8.dp))
+                                            .clickable(role = Role.Button, onClick = openCalendar)
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = dateText,
+                                            style = if (availableWidthDp >= 600f) AuroraTypography.labelMedium else AuroraTypography.labelSmall,
+                                            color = cardSecondaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (inlineBattery != null) {
+                                    SmartGlanceBatteryBadge(
+                                        percent = inlineBattery,
+                                        isLightHomeChrome = isLightHomeChrome,
+                                        compact = true,
+                                    )
+                                }
                             }
                         }
                     }
@@ -4780,17 +4946,22 @@ private fun SmartGlanceHeader(
                 }
 
                 val searchShape = RoundedCornerShape(AuroraRadii.input)
+                val maxSearchCapsuleWidth = when {
+                    isCompact -> 168.dp
+                    availableWidthDp < 440f -> 156.dp
+                    else -> 210.dp
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 6.dp),
                     modifier = Modifier
-                        .widthIn(max = if (isCompact) 180.dp else 210.dp)
+                        .widthIn(max = maxSearchCapsuleWidth)
                         .defaultMinSize(minHeight = 44.dp)
                         .clip(searchShape)
                         .background(searchPillBg)
                         .border(0.75.dp, searchPillBorder, searchShape)
                         .auroraFocusRing(searchShape)
-                        .semantics { contentDescription = searchHint }
+                        .semantics { contentDescription = searchHintA11y }
                         .clickable(role = Role.Button) {
                             if (isEditMode) return@clickable
                             launchGoogleWebSearch()
@@ -4807,11 +4978,12 @@ private fun SmartGlanceHeader(
                         modifier = Modifier.size(if (isCompact) 16.dp else 18.dp),
                     )
                     Text(
-                        text = searchHint,
+                        text = searchDisplayHint,
                         style = AuroraTypography.labelMedium,
                         color = searchPillText,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
+                        softWrap = !useShortSearchPlaceholder,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
@@ -4853,6 +5025,7 @@ private fun PageManagementOverlay(
     currentPageId: PageId?,
     defaultHomePageId: PageId?,
     gridSpec: GridSpec,
+    onJumpToPage: (PageId) -> Unit,
     onToggleVisibility: (PageId) -> Unit,
     onReorderPage: (PageId, Int) -> Unit,
     onSetDefaultHomePage: (PageId) -> Unit,
@@ -4861,7 +5034,7 @@ private fun PageManagementOverlay(
     onDismiss: () -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
-    val darkPalette = AuroraDarkPalette
+    val palette = AuroraTheme.palette
     val focusRequester = remember { FocusRequester() }
     var pagePendingDelete by remember { mutableStateOf<WorkspacePage?>(null) }
 
@@ -4873,7 +5046,7 @@ private fun PageManagementOverlay(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.78f))
+            .background(palette.background)
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
             .focusRequester(focusRequester)
             .focusable()
@@ -4917,21 +5090,21 @@ private fun PageManagementOverlay(
                     Text(
                         text = stringResource(R.string.pages_manager_title),
                         style = AuroraTypography.titleLarge,
-                        color = darkPalette.onSurface,
+                        color = palette.onBackground,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = stringResource(R.string.pages_manager_hint),
                         style = AuroraTypography.bodySmall,
-                        color = darkPalette.onSurfaceSecondary,
+                        color = palette.onSurfaceSecondary,
                     )
                 }
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = darkPalette.accent,
-                        contentColor = darkPalette.onAccent,
+                        containerColor = palette.accent,
+                        contentColor = palette.onAccent,
                     ),
                     shape = RoundedCornerShape(AuroraRadii.input),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -4941,8 +5114,10 @@ private fun PageManagementOverlay(
                 ) {
                     Text(
                         text = stringResource(R.string.action_done),
-                        style = AuroraTypography.labelMedium,
+                        style = AuroraTypography.labelLarge,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -4974,6 +5149,36 @@ private fun PageManagementOverlay(
                         set
                     }
                     val cardShape = RoundedCornerShape(AuroraRadii.card)
+                    val tapToOpenCd = stringResource(R.string.pages_manager_tap_to_open_cd, idx + 1)
+                    val itemCountLabel = if (itemCount > 0) {
+                        stringResource(R.string.pages_manager_item_count, itemCount)
+                    } else {
+                        stringResource(R.string.pages_manager_empty)
+                    }
+                    val cardFillColor = if (isHidden) {
+                        palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.55f else 0.70f)
+                    } else {
+                        palette.surface
+                    }
+                    val cardBorderColor = if (isCurrent) {
+                        palette.accent
+                    } else {
+                        palette.outline.copy(alpha = if (palette.isDark) 0.45f else 0.32f)
+                    }
+                    val emptyCellColor = palette.surfaceVariant.copy(
+                        alpha = if (palette.isDark) 0.50f else 0.78f,
+                    )
+                    val cardTapModifier = if (!isHidden) {
+                        Modifier
+                            .semantics { contentDescription = tapToOpenCd }
+                            .clickable(role = Role.Button) {
+                                onJumpToPage(page.id)
+                            }
+                    } else {
+                        Modifier.clickable(role = Role.Checkbox) {
+                            onToggleVisibility(page.id)
+                        }
+                    }
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -4983,68 +5188,78 @@ private fun PageManagementOverlay(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(190.dp),
+                                .height(194.dp),
                         ) {
-                            Box(
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .clip(cardShape)
-                                    .background(darkPalette.surface.copy(alpha = if (isHidden) 0.55f else 0.94f))
+                                    .background(cardFillColor)
                                     .border(
                                         width = if (isCurrent) 2.dp else 1.dp,
-                                        color = if (isCurrent) darkPalette.accent else darkPalette.outline.copy(alpha = 0.55f),
+                                        color = cardBorderColor,
                                         shape = cardShape,
                                     )
                                     .auroraFocusRing(cardShape)
-                                    .clickable(role = Role.Checkbox) {
-                                        onToggleVisibility(page.id)
-                                    }
+                                    .then(cardTapModifier)
                                     .padding(10.dp),
                             ) {
-                                if (itemCount == 0) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.fillMaxSize(),
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.pages_manager_empty),
-                                            style = AuroraTypography.labelMedium,
-                                            color = darkPalette.onSurfaceSecondary,
-                                        )
-                                    }
-                                } else {
-                                    val previewRows = gridSpec.rows.coerceIn(1, 7)
-                                    val previewCols = gridSpec.columns.coerceIn(1, 7)
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.fillMaxSize(),
-                                    ) {
-                                        for (r in 0 until previewRows) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxWidth(),
-                                            ) {
-                                                for (c in 0 until previewCols) {
-                                                    val hasItem = (c to r) in occupiedCells
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .fillMaxHeight()
-                                                            .clip(RoundedCornerShape(4.dp))
-                                                            .background(
-                                                                if (hasItem) {
-                                                                    darkPalette.accent.copy(alpha = if (isHidden) 0.35f else 0.78f)
-                                                                } else {
-                                                                    darkPalette.surfaceVariant.copy(alpha = 0.35f)
-                                                                },
-                                                            ),
-                                                    )
-                                                }
+                                val previewRows = gridSpec.rows.coerceIn(1, 7)
+                                val previewCols = gridSpec.columns.coerceIn(1, 7)
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                ) {
+                                    for (r in 0 until previewRows) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth(),
+                                        ) {
+                                            for (c in 0 until previewCols) {
+                                                val hasItem = (c to r) in occupiedCells
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .fillMaxHeight()
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(
+                                                            if (hasItem) {
+                                                                palette.accent.copy(alpha = if (isHidden) 0.34f else 0.82f)
+                                                            } else {
+                                                                emptyCellColor
+                                                            },
+                                                        ),
+                                                )
                                             }
                                         }
                                     }
+                                }
+
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            palette.surfaceVariant.copy(
+                                                alpha = if (isHidden) 0.60f else 0.90f,
+                                            ),
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = itemCountLabel,
+                                        style = AuroraTypography.labelSmall,
+                                        color = palette.onSurfaceSecondary,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
 
@@ -5057,19 +5272,19 @@ private fun PageManagementOverlay(
                                         .padding(8.dp)
                                         .zIndex(15f)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(darkPalette.accent)
+                                        .background(palette.accent)
                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Home,
                                         contentDescription = null,
-                                        tint = darkPalette.onAccent,
+                                        tint = palette.onAccent,
                                         modifier = Modifier.size(13.dp),
                                     )
                                     Text(
                                         text = stringResource(R.string.pages_main_badge),
                                         style = AuroraTypography.labelSmall,
-                                        color = darkPalette.onAccent,
+                                        color = palette.onAccent,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                     )
@@ -5078,6 +5293,7 @@ private fun PageManagementOverlay(
 
                             if (pages.size > 1) {
                                 val deleteCd = stringResource(R.string.pages_manager_delete)
+                                val deleteIconTint = if (palette.isDark) Color(0xFF2B0704) else Color.White
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
@@ -5099,13 +5315,13 @@ private fun PageManagementOverlay(
                                         modifier = Modifier
                                             .size(28.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFFC62828))
-                                            .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                                            .background(palette.error)
+                                            .border(1.dp, palette.surface, CircleShape),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.DeleteOutline,
                                             contentDescription = deleteCd,
-                                            tint = Color.White,
+                                            tint = deleteIconTint,
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
@@ -5130,13 +5346,13 @@ private fun PageManagementOverlay(
                             Icon(
                                 imageVector = if (!isHidden) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                                 contentDescription = null,
-                                tint = if (!isHidden) darkPalette.accent else darkPalette.onSurfaceSecondary,
+                                tint = if (!isHidden) palette.accent else palette.onSurfaceSecondary,
                                 modifier = Modifier.size(20.dp),
                             )
                             Text(
                                 text = stringResource(R.string.pages_manager_page_number, idx + 1),
                                 style = AuroraTypography.labelMedium,
-                                color = darkPalette.onSurface,
+                                color = palette.onSurface,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -5156,14 +5372,14 @@ private fun PageManagementOverlay(
                                         .size(44.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (canMoveLeft) darkPalette.surfaceVariant else darkPalette.surfaceVariant.copy(alpha = 0.35f),
+                                            if (canMoveLeft) palette.surfaceVariant else palette.surfaceVariant.copy(alpha = 0.42f),
                                         )
                                         .auroraFocusRing(CircleShape),
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                                         contentDescription = stringResource(R.string.pages_move_left_cd),
-                                        tint = if (canMoveLeft) darkPalette.onSurface else darkPalette.onSurfaceSecondary.copy(alpha = 0.45f),
+                                        tint = if (canMoveLeft) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.42f),
                                         modifier = Modifier.size(22.dp),
                                     )
                                 }
@@ -5174,14 +5390,14 @@ private fun PageManagementOverlay(
                                         .size(44.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (canMoveRight) darkPalette.surfaceVariant else darkPalette.surfaceVariant.copy(alpha = 0.35f),
+                                            if (canMoveRight) palette.surfaceVariant else palette.surfaceVariant.copy(alpha = 0.42f),
                                         )
                                         .auroraFocusRing(CircleShape),
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                                         contentDescription = stringResource(R.string.pages_move_right_cd),
-                                        tint = if (canMoveRight) darkPalette.onSurface else darkPalette.onSurfaceSecondary.copy(alpha = 0.45f),
+                                        tint = if (canMoveRight) palette.onSurface else palette.onSurfaceSecondary.copy(alpha = 0.42f),
                                         modifier = Modifier.size(22.dp),
                                     )
                                 }
@@ -5197,21 +5413,21 @@ private fun PageManagementOverlay(
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 44.dp)
                                     .clip(mainActionShape)
-                                    .background(darkPalette.accent.copy(alpha = 0.16f))
-                                    .border(1.dp, darkPalette.accent, mainActionShape)
+                                    .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.12f))
+                                    .border(1.dp, palette.accent, mainActionShape)
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Home,
                                     contentDescription = null,
-                                    tint = darkPalette.accent,
+                                    tint = palette.accent,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = stringResource(R.string.pages_main_badge),
                                     style = AuroraTypography.labelMedium,
-                                    color = darkPalette.accent,
+                                    color = palette.accent,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -5224,8 +5440,12 @@ private fun PageManagementOverlay(
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 44.dp)
                                     .clip(mainActionShape)
-                                    .background(darkPalette.surfaceVariant)
-                                    .border(1.dp, darkPalette.outline.copy(alpha = 0.55f), mainActionShape)
+                                    .background(palette.surfaceVariant)
+                                    .border(
+                                        width = 1.dp,
+                                        color = palette.outline.copy(alpha = if (palette.isDark) 0.45f else 0.32f),
+                                        shape = mainActionShape,
+                                    )
                                     .auroraFocusRing(mainActionShape)
                                     .clickable(role = Role.Button) {
                                         onSetDefaultHomePage(page.id)
@@ -5235,7 +5455,7 @@ private fun PageManagementOverlay(
                                 Text(
                                     text = stringResource(R.string.pages_set_main_action),
                                     style = AuroraTypography.labelMedium,
-                                    color = darkPalette.onSurface,
+                                    color = palette.onSurface,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -5256,12 +5476,12 @@ private fun PageManagementOverlay(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(190.dp)
+                                .height(194.dp)
                                 .clip(addShape)
-                                .background(darkPalette.surfaceVariant.copy(alpha = 0.85f))
+                                .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.80f else 0.90f))
                                 .border(
                                     width = 1.dp,
-                                    color = darkPalette.accent.copy(alpha = 0.7f),
+                                    color = palette.accent.copy(alpha = 0.70f),
                                     shape = addShape,
                                 )
                                 .auroraFocusRing(addShape)
@@ -5274,13 +5494,13 @@ private fun PageManagementOverlay(
                                 Icon(
                                     imageVector = Icons.Outlined.Add,
                                     contentDescription = null,
-                                    tint = darkPalette.accent,
+                                    tint = palette.accent,
                                     modifier = Modifier.size(36.dp),
                                 )
                                 Text(
                                     text = stringResource(R.string.page_manager_add_page),
                                     style = AuroraTypography.labelMedium,
-                                    color = darkPalette.onSurface,
+                                    color = palette.onSurface,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
@@ -5294,9 +5514,11 @@ private fun PageManagementOverlay(
 
     val deleteTarget = pagePendingDelete
     if (deleteTarget != null) {
-        val themePalette = AuroraTheme.palette
         AlertDialog(
             onDismissRequest = { pagePendingDelete = null },
+            containerColor = palette.surface,
+            titleContentColor = palette.onSurface,
+            textContentColor = palette.onSurfaceSecondary,
             title = { Text(stringResource(R.string.page_manager_delete_confirm_title)) },
             text = { Text(stringResource(R.string.page_manager_delete_confirm_body)) },
             confirmButton = {
@@ -5307,12 +5529,12 @@ private fun PageManagementOverlay(
                         onDeletePage(target.id)
                     },
                 ) {
-                    Text(stringResource(R.string.pages_manager_delete), color = themePalette.error)
+                    Text(stringResource(R.string.pages_manager_delete), color = palette.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pagePendingDelete = null }) {
-                    Text(stringResource(R.string.action_cancel))
+                    Text(stringResource(R.string.action_cancel), color = palette.onSurface)
                 }
             },
         )

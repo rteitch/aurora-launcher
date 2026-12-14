@@ -120,8 +120,8 @@ internal fun computeOnboardingLayoutMetrics(
         useHorizontalActionBar = isCompactLandscape || isTablet,
         useCompactLivePreview = isCompactLandscape,
         horizontalPaddingDp = if (isCompactLandscape) 20 else 24,
-        topPaddingDp = if (isCompactLandscape) 10 else 20,
-        sectionSpacingDp = if (isCompactLandscape) 10 else 16,
+        topPaddingDp = if (isCompactLandscape) 10 else 12,
+        sectionSpacingDp = if (isCompactLandscape) 10 else 12,
         wallpaperCardWidthDp = when {
             isCompactLandscape -> 88
             isTablet -> 112
@@ -247,6 +247,34 @@ fun OnboardingScreen(
                     color = palette.onSurfaceSecondary,
                 )
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.72f else 0.85f))
+                        .border(
+                            width = 0.75.dp,
+                            color = palette.outline.copy(alpha = 0.22f),
+                            shape = CircleShape,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.onboarding_privacy_compact),
+                        style = AuroraTypography.labelMedium,
+                        color = palette.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
                 LiveHomePreviewCard(
                     settings = state.settings,
                     hasValidCustomWallpaper = !state.settings.customWallpaperPath.isNullOrBlank(),
@@ -255,31 +283,6 @@ fun OnboardingScreen(
                     compact = layoutMetrics.useCompactLivePreview,
                     showGridAndThemeSummary = true,
                 )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(AuroraRadii.card))
-                        .background(palette.surface)
-                        .border(1.dp, palette.outline.copy(alpha = 0.35f), RoundedCornerShape(AuroraRadii.card))
-                        .padding(
-                            horizontal = AuroraSpacing.md,
-                            vertical = if (layoutMetrics.isCompactLandscape) AuroraSpacing.sm else AuroraSpacing.md,
-                        ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Lock,
-                        contentDescription = null,
-                        tint = palette.accent,
-                    )
-                    Text(
-                        text = stringResource(R.string.onboarding_privacy_badge),
-                        style = AuroraTypography.bodyMedium,
-                        color = palette.onSurface,
-                    )
-                }
 
                 // Home Layout Style selector (Classic Grid, Thumb-Reach, Focus List)
                 Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs)) {

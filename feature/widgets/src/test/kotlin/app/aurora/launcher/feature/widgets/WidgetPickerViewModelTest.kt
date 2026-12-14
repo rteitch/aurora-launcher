@@ -370,4 +370,13 @@ class WidgetPickerViewModelTest {
         )
         assertEquals(listOf("com.oem.notes"), searchedByPkg.keys.toList())
     }
+
+    @Test
+    fun `shouldDismissWidgetPickerSwipeDown validates vertical threshold accurately`() {
+        assertFalse(shouldDismissWidgetPickerSwipeDown(dragOffsetPx = -16f, thresholdPx = 72f))
+        assertFalse(shouldDismissWidgetPickerSwipeDown(dragOffsetPx = 0f, thresholdPx = 72f))
+        assertFalse(shouldDismissWidgetPickerSwipeDown(dragOffsetPx = 71.9f, thresholdPx = 72f))
+        assertTrue(shouldDismissWidgetPickerSwipeDown(dragOffsetPx = 72f, thresholdPx = 72f))
+        assertTrue(shouldDismissWidgetPickerSwipeDown(dragOffsetPx = 144f, thresholdPx = 72f))
+    }
 }

@@ -207,6 +207,8 @@ class OnboardingViewModelTest {
         assertFalse(portrait.useHorizontalActionBar)
         assertFalse(portrait.useCompactLivePreview)
         assertEquals(560, portrait.maxContentWidthDp)
+        assertEquals(12, portrait.topPaddingDp)
+        assertEquals(12, portrait.sectionSpacingDp)
 
         val compactLandscape = computeOnboardingLayoutMetrics(screenWidthDp = 800, screenHeightDp = 360)
         assertTrue(compactLandscape.isCompactLandscape)
@@ -214,6 +216,8 @@ class OnboardingViewModelTest {
         assertTrue(compactLandscape.useHorizontalActionBar)
         assertTrue(compactLandscape.useCompactLivePreview)
         assertEquals(720, compactLandscape.maxContentWidthDp)
+        assertEquals(10, compactLandscape.topPaddingDp)
+        assertEquals(10, compactLandscape.sectionSpacingDp)
         assertTrue(compactLandscape.wallpaperCardHeightDp < portrait.wallpaperCardHeightDp)
 
         val tablet = computeOnboardingLayoutMetrics(screenWidthDp = 1280, screenHeightDp = 800)
@@ -222,6 +226,8 @@ class OnboardingViewModelTest {
         assertTrue(tablet.useHorizontalActionBar)
         assertFalse(tablet.useCompactLivePreview)
         assertEquals(760, tablet.maxContentWidthDp)
+        assertEquals(12, tablet.topPaddingDp)
+        assertEquals(12, tablet.sectionSpacingDp)
         assertTrue(ONBOARDING_FEATURED_WALLPAPERS.contains(WallpaperStyle.SOLAR_FLARE))
         assertTrue(ONBOARDING_FEATURED_WALLPAPERS.contains(WallpaperStyle.MIDNIGHT_AURORA))
         assertTrue(ONBOARDING_FEATURED_WALLPAPERS.contains(WallpaperStyle.IVORY_MIST))

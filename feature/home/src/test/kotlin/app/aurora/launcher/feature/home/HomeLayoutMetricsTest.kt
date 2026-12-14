@@ -804,4 +804,168 @@ class HomeLayoutMetricsTest {
         assertEquals("A", denseShort.first())
         assertEquals("#", denseShort.last())
     }
+
+    @Test
+    fun `shouldShowEditChrome hides edit bars whenever page management overlay is open`() {
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldShowEditChrome(
+                isEditMode = false,
+                showPageManagement = false,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldShowEditChrome(
+                isEditMode = false,
+                showPageManagement = true,
+            ),
+        )
+        assertTrue(
+            HomeLayoutMetricsCalculator.shouldShowEditChrome(
+                isEditMode = true,
+                showPageManagement = false,
+            ),
+        )
+        assertFalse(
+            HomeLayoutMetricsCalculator.shouldShowEditChrome(
+                isEditMode = true,
+                showPageManagement = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveLandscapeDesktopMaxWidthDp constrains landscape grid proportionally and clamps safely`() {
+        assertEquals(
+            464,
+            HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
+                screenWidthDp = 752,
+                columns = 4,
+            ),
+        )
+        assertEquals(
+            580,
+            HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
+                screenWidthDp = 915,
+                columns = 5,
+            ),
+        )
+        assertEquals(
+            696,
+            HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
+                screenWidthDp = 915,
+                columns = 6,
+            ),
+        )
+        // Narrower available width clamps cleanly without exceeding available space
+        assertEquals(
+            420,
+            HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
+                screenWidthDp = 420,
+                columns = 4,
+            ),
+        )
+        assertEquals(
+            320,
+            HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
+                screenWidthDp = 320,
+                columns = 4,
+            ),
+        )
+        // Small column count respects minimum floor; huge column count caps at tablet grid max width
+        assertEquals(
+            HomeLayoutMetricsCalculator.LANDSCAPE_MIN_GRID_WIDTH_DP,
+            HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
+                screenWidthDp = 800,
+                columns = 2,
+            ),
+        )
+        assertEquals(
+            HomeLayoutMetricsCalculator.TABLET_GRID_MAX_WIDTH_DP.toInt(),
+            HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
+                screenWidthDp = 1280,
+                columns = 10,
+            ),
+        )
+        // Defensive non-positive bounds never throw
+        assertEquals(
+            1,
+            HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
+                screenWidthDp = 0,
+                columns = 0,
+            ),
+        )
+    }
+
+    @Test
+    fun `computeWorkspaceBottomReserveDp accounts for edit mode bottom bar in portrait and landscape`() {
+        val portraitDock = HomeLayoutMetricsCalculator.computeDockMetrics(
+            safeWidthDp = 360f,
+            safeHeightDp = 748f,
+            preferredIconSizeDp = 60,
+            dockSlotCount = 4,
+            isTabletViewport = false,
+            isLandscapeCompactHeight = false,
+        )
+        val portraitBaseline = HomeLayoutMetricsCalculator.computeWorkspaceBottomReserveDp(
+            dockMetrics = portraitDock,
+            showDock = true,
+            showDockLabels = false,
+            showBottomSearchPill = false,
+            hasPageIndicator = true,
+            isLandscapeCompactHeight = false,
+            showEditBottomBar = false,
+        )
+        val portraitWithEditBar = HomeLayoutMetricsCalculator.computeWorkspaceBottomReserveDp(
+            dockMetrics = portraitDock,
+            showDock = true,
+            showDockLabels = false,
+            showBottomSearchPill = false,
+            hasPageIndicator = true,
+            isLandscapeCompactHeight = false,
+            showEditBottomBar = true,
+        )
+        assertEquals(
+            portraitBaseline + HomeLayoutMetricsCalculator.EDIT_BOTTOM_BAR_RESERVE_DP,
+            portraitWithEditBar,
+            0.01f,
+        )
+
+        val portraitNoDockEditBar = HomeLayoutMetricsCalculator.computeWorkspaceBottomReserveDp(
+            dockMetrics = portraitDock,
+            showDock = false,
+            showDockLabels = false,
+            showBottomSearchPill = false,
+            hasPageIndicator = true,
+            isLandscapeCompactHeight = false,
+            showEditBottomBar = true,
+        )
+        assertEquals(
+            44f + HomeLayoutMetricsCalculator.EDIT_BOTTOM_BAR_HEIGHT_DP + 20f,
+            portraitNoDockEditBar,
+            0.01f,
+        )
+
+        val landscapeDock = HomeLayoutMetricsCalculator.computeDockMetrics(
+            safeWidthDp = 752f,
+            safeHeightDp = 336f,
+            preferredIconSizeDp = 60,
+            dockSlotCount = 4,
+            isTabletViewport = false,
+            isLandscapeCompactHeight = true,
+        )
+        val landscapeEditReserve = HomeLayoutMetricsCalculator.computeWorkspaceBottomReserveDp(
+            dockMetrics = landscapeDock,
+            showDock = true,
+            showDockLabels = false,
+            showBottomSearchPill = false,
+            hasPageIndicator = true,
+            isLandscapeCompactHeight = true,
+            showEditBottomBar = true,
+        )
+        assertEquals(
+            HomeLayoutMetricsCalculator.EDIT_BOTTOM_BAR_HEIGHT_DP + 10f,
+            landscapeEditReserve,
+            0.01f,
+        )
+    }
 }
