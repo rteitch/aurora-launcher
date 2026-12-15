@@ -13,6 +13,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PaintFlagsDrawFilter
 import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
@@ -52,6 +54,7 @@ open class IconCacheAndLoader(
     private val context: Context? = null,
     private val iconPackGateway: IconPackGateway? = null,
     private val dispatchers: AuroraDispatchers? = null,
+    private val defaultAppResolver: DefaultAppResolver? = null,
 ) {
     private val launcherApps = context?.getSystemService(LauncherApps::class.java)
     private val userManager = context?.getSystemService(UserManager::class.java)
@@ -110,7 +113,20 @@ open class IconCacheAndLoader(
         internal const val CUSTOM_ICONS_DIR = "custom_icons"
         private const val CUSTOM_ICON_TARGET_PX = 256
         private const val DISK_PRUNE_INTERVAL = 50
+        private const val NEUTRAL_ICON_BACKING_COLOR = 0xFFF6F5F0.toInt()
         private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
+        internal fun isEmptyDrawableDimensions(intrinsicWidth: Int, intrinsicHeight: Int): Boolean {
+            return intrinsicWidth == 0 || intrinsicHeight == 0
+        }
+
+        internal fun <T : Any> resolveFirstValid(vararg providers: () -> T?): T? {
+            for (provider in providers) {
+                val candidate = safeSystemCall { provider() }.getOrNull()
+                if (candidate != null) return candidate
+            }
+            return null
+        }
 
         internal fun resolveTrimAction(level: Int, isLowRamDevice: Boolean): MemoryTrimAction = when {
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
@@ -300,11 +316,13 @@ open class IconCacheAndLoader(
                 null
             }
 
-            val customDrawable = overrideDrawable ?: if (!iconPackPackage.isNullOrBlank()) {
-                iconPackGateway?.loadCustomDrawable(iconPackPackage, key)
+            val customDrawable = (overrideDrawable ?: if (!iconPackPackage.isNullOrBlank()) {
+                val aliasPackages = defaultAppResolver?.resolveCanonicalIconPackAliases(key)
+                    ?: DefaultAppResolver.canonicalIconPackAliasesFor(key.packageName)
+                iconPackGateway?.loadCustomDrawable(iconPackPackage, key, aliasPackages = aliasPackages)
             } else {
                 null
-            }
+            })?.takeUnless(::isDegenerateDrawable)
 
             val drawable = customDrawable ?: resolveSystemDrawable(key, targetSizePx) ?: return@deduplicatedLoad null
             val rawBitmap = rasterizeDrawable(
@@ -636,42 +654,94 @@ open class IconCacheAndLoader(
                 activityClass = firstActivity.componentName.className,
                 userSerial = userSerial,
             )
-            val custom = iconPackGateway?.loadCustomDrawable(iconPackPackage, key)
+            val aliasPackages = defaultAppResolver?.resolveCanonicalIconPackAliases(key)
+                ?: DefaultAppResolver.canonicalIconPackAliasesFor(key.packageName)
+            val custom = iconPackGateway?.loadCustomDrawable(iconPackPackage, key, aliasPackages = aliasPackages)
+                ?.takeUnless(::isDegenerateDrawable)
             if (custom != null) return custom to true
         }
         val requestDpi = requestDensityDpi(targetSizePx)
-        val badged = safeSystemCall { firstActivity?.getBadgedIcon(requestDpi) }.getOrNull()
-        if (badged != null) return badged to false
+        val pm = safeSystemCall { context?.packageManager }.getOrNull()
+        val resolved = resolveFirstValid(
+            { firstActivity?.getBadgedIcon(requestDpi)?.takeUnless(::isDegenerateDrawable) },
+            { firstActivity?.getBadgedIcon(0)?.takeUnless(::isDegenerateDrawable) },
+            { firstActivity?.getIcon(requestDpi)?.takeUnless(::isDegenerateDrawable) },
+            { firstActivity?.getIcon(0)?.takeUnless(::isDegenerateDrawable) },
+            { pm?.let { loadHighDensityApplicationDrawable(it, packageName, requestDpi) }?.takeUnless(::isDegenerateDrawable) },
+            { pm?.getApplicationIcon(packageName)?.takeUnless(::isDegenerateDrawable) },
+            { pm?.defaultActivityIcon },
+        )
+        return resolved to false
+    }
 
-        val fallback = safeSystemCall {
-            val pm = context?.packageManager ?: return@safeSystemCall null
-            loadHighDensityApplicationDrawable(pm, packageName, requestDpi)
-                ?: pm.getApplicationIcon(packageName)
-        }.getOrNull()
-        return fallback to false
+    private fun isDegenerateDrawable(drawable: Drawable): Boolean {
+        if (isEmptyDrawableDimensions(drawable.intrinsicWidth, drawable.intrinsicHeight)) {
+            return true
+        }
+        if (drawable is BitmapDrawable) {
+            val bmp = drawable.bitmap
+            if (bmp == null || bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) {
+                return true
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && drawable is AdaptiveIconDrawable) {
+            if (drawable.background == null && drawable.foreground == null) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun resolveSystemDrawable(
         key: ComponentKey,
         targetSizePx: Int,
     ): Drawable? {
-        return safeSystemCall {
-            val requestDpi = requestDensityDpi(targetSizePx)
-            val handle = userManager?.getUserForSerialNumber(key.userSerial)
-                ?: android.os.Process.myUserHandle()
-            val activities = launcherApps?.getActivityList(key.packageName, handle).orEmpty()
-            val match = activities.firstOrNull {
-                it.componentName.className == key.activityClass
-            } ?: activities.firstOrNull()
-            if (match != null) {
-                match.getBadgedIcon(requestDpi)
-            } else {
-                val pm = context?.packageManager ?: return@safeSystemCall null
-                val component = ComponentName(key.packageName, key.activityClass)
-                loadHighDensityActivityDrawable(pm, component, requestDpi)
-                    ?: pm.getActivityIcon(component)
-            }
-        }.getOrNull()
+        val ctx = context ?: return null
+        val requestDpi = requestDensityDpi(targetSizePx)
+        val handle = safeSystemCall {
+            userManager?.getUserForSerialNumber(key.userSerial)
+        }.getOrNull() ?: android.os.Process.myUserHandle()
+        val activities = safeSystemCall {
+            launcherApps?.getActivityList(key.packageName, handle)
+        }.getOrNull().orEmpty()
+        val match = activities.firstOrNull {
+            it.componentName.className == key.activityClass
+        } ?: activities.firstOrNull()
+        val pm = safeSystemCall { ctx.packageManager }.getOrNull()
+        val component = ComponentName(key.packageName, key.activityClass)
+        val resolvedComponent = match?.componentName ?: component
+
+        return resolveFirstValid(
+            // Tier 1: LauncherActivityInfo.getBadgedIcon(requestDpi)
+            { match?.getBadgedIcon(requestDpi)?.takeUnless(::isDegenerateDrawable) },
+            // Tier 2: LauncherActivityInfo.getBadgedIcon(0)
+            { match?.getBadgedIcon(0)?.takeUnless(::isDegenerateDrawable) },
+            // Tier 3: LauncherActivityInfo.getIcon(requestDpi)
+            { match?.getIcon(requestDpi)?.takeUnless(::isDegenerateDrawable) },
+            // Tier 4: LauncherActivityInfo.getIcon(0)
+            { match?.getIcon(0)?.takeUnless(::isDegenerateDrawable) },
+            // Tier 5: PackageManager activity icon (high-density -> default)
+            { pm?.let { loadHighDensityActivityDrawable(it, resolvedComponent, requestDpi) }?.takeUnless(::isDegenerateDrawable) },
+            {
+                if (resolvedComponent != component) {
+                    pm?.let { loadHighDensityActivityDrawable(it, component, requestDpi) }?.takeUnless(::isDegenerateDrawable)
+                } else {
+                    null
+                }
+            },
+            { pm?.getActivityIcon(resolvedComponent)?.takeUnless(::isDegenerateDrawable) },
+            {
+                if (resolvedComponent != component) {
+                    pm?.getActivityIcon(component)?.takeUnless(::isDegenerateDrawable)
+                } else {
+                    null
+                }
+            },
+            // Tier 6: PackageManager application icon (high-density -> default -> defaultActivityIcon)
+            { pm?.let { loadHighDensityApplicationDrawable(it, key.packageName, requestDpi) }?.takeUnless(::isDegenerateDrawable) },
+            { pm?.getApplicationIcon(key.packageName)?.takeUnless(::isDegenerateDrawable) },
+            { pm?.defaultActivityIcon },
+        )
     }
 
     private fun rasterizeDrawable(
@@ -679,7 +749,8 @@ open class IconCacheAndLoader(
         sizePx: Int,
         fromIconPack: Boolean = false,
     ): Bitmap {
-        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val safeSizePx = sizePx.coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(safeSizePx, safeSizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap).apply {
             drawFilter = PaintFlagsDrawFilter(0, Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         }
@@ -691,27 +762,37 @@ open class IconCacheAndLoader(
         }
         when {
             adaptiveDrawable != null -> {
+                val bg = adaptiveDrawable.background
+                val hasVisibleBackground = bg != null &&
+                    !isEmptyDrawableDimensions(bg.intrinsicWidth, bg.intrinsicHeight) &&
+                    !(bg is ColorDrawable && Color.alpha(bg.color) == 0)
+                if (!hasVisibleBackground) {
+                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = NEUTRAL_ICON_BACKING_COLOR
+                    }
+                    canvas.drawRect(0f, 0f, safeSizePx.toFloat(), safeSizePx.toFloat(), bgPaint)
+                }
                 safeSystemCall { adaptiveDrawable.background?.isFilterBitmap = true }
                 safeSystemCall { adaptiveDrawable.foreground?.isFilterBitmap = true }
                 // Slight overscan avoids transparent seams around OEM adaptive icon masks when clipped to SquircleShape.
-                val overscan = (sizePx * 0.08f).roundToInt()
-                adaptiveDrawable.setBounds(-overscan, -overscan, sizePx + overscan, sizePx + overscan)
-                adaptiveDrawable.draw(canvas)
+                val overscan = (safeSizePx * 0.08f).roundToInt()
+                adaptiveDrawable.setBounds(-overscan, -overscan, safeSizePx + overscan, safeSizePx + overscan)
+                safeSystemCall { adaptiveDrawable.draw(canvas) }
             }
             fromIconPack -> {
                 // Third-party icon pack drawables are already pre-masked artwork; draw full-bleed without legacy backing.
-                drawable.setBounds(0, 0, sizePx, sizePx)
-                drawable.draw(canvas)
+                drawable.setBounds(0, 0, safeSizePx, safeSizePx)
+                safeSystemCall { drawable.draw(canvas) }
             }
             else -> {
                 // Non-adaptive legacy icons sit on a neutral Warm Ivory surface with inset padding (E8).
                 val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#F6F5F0")
+                    color = NEUTRAL_ICON_BACKING_COLOR
                 }
-                canvas.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), bgPaint)
-                val inset = (sizePx * 0.15f).roundToInt()
-                drawable.setBounds(inset, inset, sizePx - inset, sizePx - inset)
-                drawable.draw(canvas)
+                canvas.drawRect(0f, 0f, safeSizePx.toFloat(), safeSizePx.toFloat(), bgPaint)
+                val inset = (safeSizePx * 0.15f).roundToInt()
+                drawable.setBounds(inset, inset, safeSizePx - inset, safeSizePx - inset)
+                safeSystemCall { drawable.draw(canvas) }
             }
         }
         return bitmap

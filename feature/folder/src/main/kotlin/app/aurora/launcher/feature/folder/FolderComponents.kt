@@ -145,6 +145,7 @@ import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.GlassSurface
 import app.aurora.launcher.core.designsystem.IconOverridePickerDialog
+import app.aurora.launcher.core.designsystem.LocalEditJiggleAngle
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.RenameAppDialog
 import app.aurora.launcher.core.designsystem.WallpaperLabelBackdropMode
@@ -390,19 +391,22 @@ fun FolderTilePreview(
             .border(1.dp, standardBorderColor, shape)
     }
 
-    val rotationAnim = if (isEditMode && !reduceMotion) {
-        val transition = rememberInfiniteTransition(label = "folderJiggle")
-        transition.animateFloat(
-            initialValue = -1.5f,
-            targetValue = 1.5f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 140, easing = EaseInOutSine),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "folderDeg",
-        )
-    } else {
-        null
+    val sharedJiggle = if (isEditMode && !reduceMotion) LocalEditJiggleAngle.current else null
+    val rotationAnim = when {
+        !isEditMode || reduceMotion -> null
+        sharedJiggle != null -> sharedJiggle
+        else -> {
+            val transition = rememberInfiniteTransition(label = "folderJiggle")
+            transition.animateFloat(
+                initialValue = -1.5f,
+                targetValue = 1.5f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 140, easing = EaseInOutSine),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "folderDeg",
+            )
+        }
     }
 
     val folderClickModifier = if (isEditMode) {
@@ -744,7 +748,7 @@ fun FolderTilePreview(
                     onClick = onRemoveClick,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .offset(x = (-10).dp, y = (-10).dp),
+                        .offset(x = (-8).dp, y = (-8).dp),
                 )
             } else if (badgeCount > 0) {
                 val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()

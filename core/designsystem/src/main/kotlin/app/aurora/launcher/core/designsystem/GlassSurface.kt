@@ -600,7 +600,7 @@ fun Modifier.auroraFocusRing(
 ): Modifier = this then AuroraFocusRingElement(shape)
 
 /**
- * Unified Edit Mode remove badge with an accessible 44 dp touch target wrapping a 24 dp high-contrast indicator.
+ * Unified Edit Mode remove badge with a compact 32 dp corner hit-box wrapping a 22 dp high-contrast indicator.
  */
 @Composable
 fun AuroraRemoveBadge(
@@ -611,7 +611,7 @@ fun AuroraRemoveBadge(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(44.dp)
+            .size(32.dp)
             .clip(CircleShape)
             .auroraFocusRing(CircleShape)
             .clickable(
@@ -623,7 +623,7 @@ fun AuroraRemoveBadge(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(24.dp)
+                .size(22.dp)
                 .clip(CircleShape)
                 .background(Color(0xFFC62828))
                 .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape),
@@ -632,7 +632,7 @@ fun AuroraRemoveBadge(
                 imageVector = Icons.Outlined.Remove,
                 contentDescription = contentDescription,
                 tint = Color.White,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(14.dp),
             )
         }
     }

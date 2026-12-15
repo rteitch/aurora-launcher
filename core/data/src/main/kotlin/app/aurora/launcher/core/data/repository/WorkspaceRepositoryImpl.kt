@@ -24,6 +24,7 @@ import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.PageSortOrder
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WidgetStatus
 import app.aurora.launcher.core.model.WorkspaceItem
@@ -50,21 +51,44 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class WorkspaceRepositoryImpl @Inject constructor(
-    @ApplicationContext private val context: Context,
-    private val database: AuroraDatabase,
+class WorkspaceRepositoryImpl internal constructor(
+    private val cloudBackupFileProvider: () -> File,
     private val dao: AuroraDao,
     private val dispatchers: AuroraDispatchers,
+    private val transactionExecutor: suspend (suspend () -> Unit) -> Unit,
 ) : WorkspaceRepository {
 
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        database: AuroraDatabase,
+        dao: AuroraDao,
+        dispatchers: AuroraDispatchers,
+    ) : this(
+        cloudBackupFileProvider = { File(context.filesDir, "cloud_backup/workspace_layout.json") },
+        dao = dao,
+        dispatchers = dispatchers,
+        transactionExecutor = { block -> database.withTransaction { block() } },
+    )
+
     private val cloudBackupFile: File
-        get() = File(context.filesDir, "cloud_backup/workspace_layout.json")
+        get() = cloudBackupFileProvider()
+
+    private suspend fun <T> withTransaction(block: suspend () -> T): T {
+        var result: Any? = null
+        transactionExecutor {
+            result = block()
+        }
+        @Suppress("UNCHECKED_CAST")
+        return result as T
+    }
 
     private val repoScope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val dragMutex = Mutex()
@@ -190,7 +214,8 @@ class WorkspaceRepositoryImpl @Inject constructor(
         installedApps: List<AppEntry>,
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean,
-    ) {
+        preferredDockKeys: List<ComponentKey>,
+    ): Boolean {
         val cloudJson = withContext(dispatchers.io) {
             if (dao.getPages().isEmpty() && cloudBackupFile.exists()) {
                 runCatching { cloudBackupFile.readText(Charsets.UTF_8) }.getOrNull()
@@ -201,10 +226,10 @@ class WorkspaceRepositoryImpl @Inject constructor(
         if (cloudJson != null) {
             val restored = runCatching { restoreFromJsonBlobWithSpec(cloudJson) != null }
                 .getOrDefault(false)
-            if (restored) return
+            if (restored) return false
         }
         var seeded = false
-        database.withTransaction {
+        withTransaction {
             if (dao.getPages().isNotEmpty() && dao.getWorkspaceItems().isNotEmpty()) {
                 return@withTransaction
             }
@@ -212,22 +237,13 @@ class WorkspaceRepositoryImpl @Inject constructor(
             val now = System.currentTimeMillis()
             val visible = installedApps.filter { !it.isHidden }
 
-            // Select up to dockSlots primary daily apps (dialer, messages, browser, camera)
-            val dockPriorityKeywords = listOf("dialer", "phone", "messaging", "whatsapp", "chrome", "browser", "camera")
-            val dockCandidates = mutableListOf<AppEntry>()
-            for (keyword in dockPriorityKeywords) {
-                if (dockCandidates.size >= gridSpec.dockSlots) break
-                val match = visible.firstOrNull { app ->
-                    app !in dockCandidates && app.key.packageName.lowercase().contains(keyword)
-                }
-                if (match != null) dockCandidates.add(match)
-            }
-            for (app in visible) {
-                if (dockCandidates.size >= gridSpec.dockSlots) break
-                if (app !in dockCandidates) dockCandidates.add(app)
-            }
-
-            val desktopApps = visible.filter { it !in dockCandidates }
+            val dockCandidates = selectInitialDockApps(
+                visibleApps = visible,
+                dockSlots = gridSpec.dockSlots,
+                preferredDockKeys = preferredDockKeys,
+            )
+            val dockKeys = dockCandidates.mapTo(HashSet(dockCandidates.size * 2)) { it.key }
+            val desktopApps = visible.filter { it.key !in dockKeys }
             val reserveTopRow = reservePage0TopRow && gridSpec.rows > 1
             val page0Capacity = gridSpec.columns * if (reserveTopRow) (gridSpec.rows - 1) else gridSpec.rows
             val subsequentCapacity = gridSpec.columns * gridSpec.rows
@@ -296,11 +312,12 @@ class WorkspaceRepositoryImpl @Inject constructor(
         if (seeded) {
             scheduleCloudLayoutMirror()
         }
+        return seeded
     }
 
     override suspend fun applyDrop(snapshot: WorkspaceSnapshot, resolution: DropResolution) {
         if (resolution is DropResolution.Reject) return
-        database.withTransaction {
+        withTransaction {
             saveSnapshotInternal(snapshot, reason = "Before layout edit")
             val updated = applyDropToSnapshot(snapshot, resolution)
             persistSnapshotInternal(GridOccupancyEngine.normalizeSnapshot(updated, pruneEmptyPages = false))
@@ -314,7 +331,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         reservePage0TopRow: Boolean,
     ) {
         if (resolution is DropResolution.Reject) return
-        database.withTransaction {
+        withTransaction {
             saveSnapshotInternal(snapshot, reason = "Before layout edit")
             val updated = applyDropToSnapshot(snapshot, resolution)
             val normalized = GridOccupancyEngine.normalizeSnapshot(updated, pruneEmptyPages = false)
@@ -335,56 +352,25 @@ class WorkspaceRepositoryImpl @Inject constructor(
         component: ComponentKey,
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean,
+        allowDuplicate: Boolean,
     ): Boolean {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
-
-            for (page in current.pages.sortedBy { it.position }) {
-                val minRow = if (page.position == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
-                val free = GridOccupancyEngine.findFirstFreeSpan(
-                    items = page.items,
-                    columns = gridSpec.columns,
-                    rows = gridSpec.rows,
-                    spanX = 1,
-                    spanY = 1,
-                    minRow = minRow,
-                )
-                if (free != null) {
-                    val newItem = WorkspaceItem.App(
-                        id = nextItemId(),
-                        placement = LeafPlacement.Desktop(page.id, free.first, free.second),
-                        component = component,
-                    )
-                    val updatedPages = current.pages.map {
-                        if (it.id == page.id) it.copy(items = it.items + newItem) else it
-                    }
-                    persistSnapshotInternal(current.copy(pages = updatedPages))
-                    return@withTransaction true
-                }
-            }
-
-            if (current.pages.size >= GridOccupancyEngine.MAX_PAGES) {
-                return@withTransaction false
-            }
-
-            val newPageId = PageId(nextItemId().value)
-            val newApp = WorkspaceItem.App(
-                id = nextItemId(),
-                placement = LeafPlacement.Desktop(newPageId, 0, 0),
+            val updated = computeAddAppToHome(
+                current = current,
                 component = component,
-            )
-            val newPage = WorkspacePage(
-                id = newPageId,
-                position = current.pages.size,
-                items = listOf(newApp),
-            )
-            persistSnapshotInternal(current.copy(pages = current.pages + newPage))
+                gridSpec = gridSpec,
+                reservePage0TopRow = reservePage0TopRow,
+                allowDuplicate = allowDuplicate,
+                nextItemId = ::nextItemId,
+            ) ?: return@withTransaction false
+            persistSnapshotInternal(updated)
             true
         }
     }
 
     override suspend fun removeItemFromHome(itemId: ItemId): List<AppWidgetId> {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(activeGridSpec)
             saveSnapshotInternal(current, reason = "Before item removal")
             val (normalized, removedSystemWidgetIds) = computeItemRemoval(current, itemId)
@@ -397,7 +383,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         childItemId: ItemId,
         reservePage0TopRow: Boolean,
     ): Boolean {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(activeGridSpec)
             var parentFolder: WorkspaceItem.Folder? = null
             var targetChild: WorkspaceItem.App? = null
@@ -494,7 +480,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
     override suspend fun sortFolderAlphabetically(folderId: ItemId) {
         var changed = false
-        database.withTransaction {
+        withTransaction {
             val allItems = dao.getWorkspaceItems()
             val folderChildren = selectFolderChildrenForSort(allItems, folderId.value)
             if (folderChildren.size <= 1) return@withTransaction
@@ -521,7 +507,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
     override suspend fun addAppsToFolder(folderId: ItemId, components: List<ComponentKey>): Int {
         if (components.isEmpty()) return 0
-        val addedCount = database.withTransaction {
+        val addedCount = withTransaction {
             val allItems = dao.getWorkspaceItems()
             val folderExists = allItems.any { it.id == folderId.value && it.type == "FOLDER" }
             if (!folderExists) return@withTransaction 0
@@ -556,7 +542,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         needsConfig: Boolean,
         reservePage0TopRow: Boolean,
     ): ItemId? {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             saveSnapshotInternal(current, reason = "Before widget placement")
             val isBuiltIn = AuroraBuiltInWidget.isBuiltIn(candidate.provider)
@@ -652,7 +638,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         newSpanY: Int,
         gridSpec: GridSpec,
     ): Boolean {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             val page = current.pages.firstOrNull { p -> p.items.any { it.id == itemId } } ?: return@withTransaction false
             val target = page.items.first { it.id == itemId }
@@ -693,7 +679,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
     }
 
     override suspend fun reorderWidgetStack(stackId: ItemId, fromIndex: Int, toIndex: Int): Boolean {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(activeGridSpec)
             val updated = GridOccupancyEngine.reorderWidgetStack(
                 snapshot = current,
@@ -714,7 +700,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean,
     ): Boolean {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             val updated = GridOccupancyEngine.unstackWidget(
                 snapshot = current,
@@ -737,52 +723,25 @@ class WorkspaceRepositoryImpl @Inject constructor(
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean,
     ): Boolean {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
-            for (page in current.pages.sortedBy { it.position }) {
-                val minRow = if (page.position == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
-                val free = GridOccupancyEngine.findFirstFreeSpan(
-                    items = page.items,
-                    columns = gridSpec.columns,
-                    rows = gridSpec.rows,
-                    spanX = 1,
-                    spanY = 1,
-                    minRow = minRow,
-                )
-                if (free != null) {
-                    val item = WorkspaceItem.PinnedShortcut(
-                        id = nextItemId(),
-                        placement = LeafPlacement.Desktop(page.id, free.first, free.second),
-                        shortcutId = shortcutId,
-                        packageName = packageName,
-                        userSerial = userSerial,
-                        label = label,
-                    )
-                    val updatedPages = current.pages.map {
-                        if (it.id == page.id) it.copy(items = it.items + item) else it
-                    }
-                    persistSnapshotInternal(current.copy(pages = updatedPages))
-                    return@withTransaction true
-                }
-            }
-            if (current.pages.size >= GridOccupancyEngine.MAX_PAGES) return@withTransaction false
-            val newPageId = PageId(nextItemId().value)
-            val item = WorkspaceItem.PinnedShortcut(
-                id = nextItemId(),
-                placement = LeafPlacement.Desktop(newPageId, 0, 0),
+            val updated = computePinShortcut(
+                current = current,
                 shortcutId = shortcutId,
                 packageName = packageName,
                 userSerial = userSerial,
                 label = label,
-            )
-            val newPage = WorkspacePage(newPageId, current.pages.size, listOf(item))
-            persistSnapshotInternal(current.copy(pages = current.pages + newPage))
+                gridSpec = gridSpec,
+                reservePage0TopRow = reservePage0TopRow,
+                nextItemId = ::nextItemId,
+            ) ?: return@withTransaction false
+            persistSnapshotInternal(updated)
             true
         }
     }
 
     override suspend fun packWorkspace(gridSpec: GridSpec, reservePage0TopRow: Boolean) {
-        database.withTransaction {
+        withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             saveSnapshotInternal(current, reason = "Before workspace tidy")
             val packed = GridOccupancyEngine.packWorkspace(
@@ -794,8 +753,32 @@ class WorkspaceRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun sortPage(
+        pageId: PageId,
+        order: PageSortOrder,
+        labelByItemId: Map<ItemId, String>,
+        categoryByItemId: Map<ItemId, String>,
+        reservePage0TopRow: Boolean,
+    ): Boolean {
+        return withTransaction {
+            val current = loadCurrentSnapshot(activeGridSpec)
+            val sorted = GridOccupancyEngine.sortPageItems(
+                snapshot = current,
+                pageId = pageId,
+                order = order,
+                labelByItemId = labelByItemId,
+                categoryByItemId = categoryByItemId,
+                reservePage0TopRow = reservePage0TopRow,
+            )
+            if (sorted == current) return@withTransaction false
+            saveSnapshotInternal(current, reason = "Before page sort")
+            persistSnapshotInternal(sorted)
+            true
+        }
+    }
+
     override suspend fun clearPage0TopRowForSmartHeader(gridSpec: GridSpec) {
-        database.withTransaction {
+        withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             val shifted = GridOccupancyEngine.shiftPage0TopRowDown(
                 snapshot = current,
@@ -815,7 +798,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
     }
 
     override suspend fun addPageIfBelowLimit(gridSpec: GridSpec): PageId? {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             if (current.pages.size >= GridOccupancyEngine.MAX_PAGES) {
                 return@withTransaction null
@@ -837,7 +820,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean,
     ): Boolean {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             val updated = relocatePageForDeletion(
                 current = current,
@@ -852,7 +835,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
     }
 
     override suspend fun reorderPage(pageId: PageId, targetIndex: Int): Boolean {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(activeGridSpec)
             val updated = computeReorderedSnapshot(current, pageId, targetIndex)
                 ?: return@withTransaction false
@@ -868,7 +851,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean,
     ): Boolean {
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             val targetPage = current.pages.firstOrNull { it.id == pageId } ?: return@withTransaction false
             val minRow = if (targetPage.position == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
@@ -896,7 +879,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
     }
 
     override suspend fun restoreSnapshot(snapshot: WorkspaceSnapshot): Boolean {
-        return database.withTransaction {
+        return withTransaction {
             persistSnapshotInternal(snapshot)
             true
         }
@@ -908,7 +891,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         reservePage0TopRow: Boolean,
     ) {
         if (currentSpec == targetSpec) return
-        database.withTransaction {
+        withTransaction {
             val current = loadCurrentSnapshot(currentSpec)
             saveSnapshotInternal(current, reason = "Grid reflow ${currentSpec.columns}x${currentSpec.rows} to ${targetSpec.columns}x${targetSpec.rows}")
             val reflowed = GridOccupancyEngine.reflowWorkspace(
@@ -1014,7 +997,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         if (readNormalized == readSnapshot) {
             return readOrphaned
         }
-        return database.withTransaction {
+        return withTransaction {
             val current = loadCurrentSnapshot(activeGridSpec)
             val (normalized, orphanedWidgetIds) = computeReconciliation(
                 current = current,
@@ -1032,7 +1015,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
     private suspend fun restoreFromJsonBlobWithSpec(jsonBlob: String): GridSpec? {
         val parsed = BackupPayloadCodec.decodeAndValidate(jsonBlob).getOrNull() ?: return null
         val restoredSpec = GridSpec(parsed.gridColumns, parsed.gridRows, parsed.dockSlots)
-        database.withTransaction {
+        withTransaction {
             val restored = WorkspaceSnapshot(
                 pages = parsed.pages.map { WorkspacePage(PageId(it.id), it.position, it.items) },
                 dockItems = parsed.dockItems,
@@ -1521,6 +1504,230 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
     companion object {
         private const val CLOUD_MIRROR_DEBOUNCE_MS = 2_000L
+
+        private val DOCK_FALLBACK_ROLE_BUCKETS: List<List<String>> = listOf(
+            listOf("caller", "dialer", "phone"),
+            listOf("mms", "messaging", "sms", "whatsapp"),
+            listOf("phoenix", "chrome", "browser"),
+            listOf("camera"),
+            listOf("gallery"),
+        )
+
+        private val DOCK_PRIORITY_KEYWORDS: List<String> = listOf(
+            "caller",
+            "dialer",
+            "phone",
+            "mms",
+            "messaging",
+            "sms",
+            "whatsapp",
+            "phoenix",
+            "chrome",
+            "browser",
+            "camera",
+            "gallery",
+        )
+
+        internal fun selectInitialDockApps(
+            visibleApps: List<AppEntry>,
+            dockSlots: Int,
+            preferredDockKeys: List<ComponentKey> = emptyList(),
+        ): List<AppEntry> {
+            val visible = visibleApps.filter { !it.isHidden }
+            if (dockSlots <= 0 || visible.isEmpty()) return emptyList()
+
+            val dockCandidates = ArrayList<AppEntry>(minOf(dockSlots, visible.size))
+            val usedKeys = HashSet<ComponentKey>()
+
+            fun tryAdd(app: AppEntry?): Boolean {
+                if (app == null || dockCandidates.size >= dockSlots) return false
+                if (!usedKeys.add(app.key)) return false
+                dockCandidates.add(app)
+                return true
+            }
+
+            // 1. Prioritize dynamically resolved device default apps (OEM dialer, SMS, browser, camera, gallery, email)
+            val visibleByKey = visible.associateBy { it.key }
+            for (preferredKey in preferredDockKeys) {
+                if (dockCandidates.size >= dockSlots) break
+                val exact = visibleByKey[preferredKey]
+                val resolved = exact ?: visible.firstOrNull { candidate ->
+                    candidate.key !in usedKeys &&
+                        candidate.key.packageName == preferredKey.packageName &&
+                        candidate.key.userSerial == preferredKey.userSerial
+                }
+                tryAdd(resolved)
+            }
+
+            // 2. Role-balanced fallback keywords so dialer/messaging/browser/camera/gallery get one slot each first
+            for (bucket in DOCK_FALLBACK_ROLE_BUCKETS) {
+                if (dockCandidates.size >= dockSlots) break
+                val roleAlreadyCovered = dockCandidates.any { existing ->
+                    val pkg = existing.key.packageName.lowercase(Locale.ROOT)
+                    bucket.any { keyword -> pkg.contains(keyword) }
+                }
+                if (roleAlreadyCovered) continue
+                for (keyword in bucket) {
+                    val match = visible.firstOrNull { app ->
+                        app.key !in usedKeys && app.key.packageName.lowercase(Locale.ROOT).contains(keyword)
+                    }
+                    if (tryAdd(match)) break
+                }
+            }
+
+            // 3. Secondary keyword fill for wider docks (e.g. 5-6 slots on phones/tablets)
+            for (keyword in DOCK_PRIORITY_KEYWORDS) {
+                if (dockCandidates.size >= dockSlots) break
+                val match = visible.firstOrNull { app ->
+                    app.key !in usedKeys && app.key.packageName.lowercase(Locale.ROOT).contains(keyword)
+                }
+                tryAdd(match)
+            }
+
+            // 4. Final fallback from remaining visible apps so dock slots are never left empty
+            for (app in visible) {
+                if (dockCandidates.size >= dockSlots) break
+                tryAdd(app)
+            }
+
+            return dockCandidates
+        }
+
+        internal fun containsComponent(
+            snapshot: WorkspaceSnapshot,
+            component: ComponentKey,
+        ): Boolean {
+            fun listContains(items: List<WorkspaceItem>): Boolean = items.any { item ->
+                when (item) {
+                    is WorkspaceItem.App -> item.component == component
+                    is WorkspaceItem.Folder -> item.children.any { it.component == component }
+                    else -> false
+                }
+            }
+            return snapshot.pages.any { listContains(it.items) } || listContains(snapshot.dockItems)
+        }
+
+        internal fun containsPinnedShortcut(
+            snapshot: WorkspaceSnapshot,
+            packageName: String,
+            shortcutId: String,
+            userSerial: Long,
+        ): Boolean {
+            fun listContains(items: List<WorkspaceItem>): Boolean = items.any { item ->
+                item is WorkspaceItem.PinnedShortcut &&
+                    item.packageName == packageName &&
+                    item.shortcutId == shortcutId &&
+                    item.userSerial == userSerial
+            }
+            return snapshot.pages.any { listContains(it.items) } || listContains(snapshot.dockItems)
+        }
+
+        internal fun computeAddAppToHome(
+            current: WorkspaceSnapshot,
+            component: ComponentKey,
+            gridSpec: GridSpec,
+            reservePage0TopRow: Boolean,
+            allowDuplicate: Boolean,
+            nextItemId: () -> ItemId,
+        ): WorkspaceSnapshot? {
+            if (!allowDuplicate && containsComponent(current, component)) {
+                return null
+            }
+
+            for (page in current.pages.sortedBy { it.position }) {
+                val minRow = if (page.position == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
+                val free = GridOccupancyEngine.findFirstFreeSpan(
+                    items = page.items,
+                    columns = gridSpec.columns,
+                    rows = gridSpec.rows,
+                    spanX = 1,
+                    spanY = 1,
+                    minRow = minRow,
+                )
+                if (free != null) {
+                    val newItem = WorkspaceItem.App(
+                        id = nextItemId(),
+                        placement = LeafPlacement.Desktop(page.id, free.first, free.second),
+                        component = component,
+                    )
+                    val updatedPages = current.pages.map {
+                        if (it.id == page.id) it.copy(items = it.items + newItem) else it
+                    }
+                    return current.copy(pages = updatedPages)
+                }
+            }
+
+            if (current.pages.size >= GridOccupancyEngine.MAX_PAGES) {
+                return null
+            }
+
+            val newPageId = PageId(nextItemId().value)
+            val newApp = WorkspaceItem.App(
+                id = nextItemId(),
+                placement = LeafPlacement.Desktop(newPageId, 0, 0),
+                component = component,
+            )
+            val newPage = WorkspacePage(
+                id = newPageId,
+                position = current.pages.size,
+                items = listOf(newApp),
+            )
+            return current.copy(pages = current.pages + newPage)
+        }
+
+        internal fun computePinShortcut(
+            current: WorkspaceSnapshot,
+            shortcutId: String,
+            packageName: String,
+            userSerial: Long,
+            label: String,
+            gridSpec: GridSpec,
+            reservePage0TopRow: Boolean,
+            nextItemId: () -> ItemId,
+        ): WorkspaceSnapshot? {
+            if (containsPinnedShortcut(current, packageName, shortcutId, userSerial)) {
+                return null
+            }
+
+            for (page in current.pages.sortedBy { it.position }) {
+                val minRow = if (page.position == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
+                val free = GridOccupancyEngine.findFirstFreeSpan(
+                    items = page.items,
+                    columns = gridSpec.columns,
+                    rows = gridSpec.rows,
+                    spanX = 1,
+                    spanY = 1,
+                    minRow = minRow,
+                )
+                if (free != null) {
+                    val item = WorkspaceItem.PinnedShortcut(
+                        id = nextItemId(),
+                        placement = LeafPlacement.Desktop(page.id, free.first, free.second),
+                        shortcutId = shortcutId,
+                        packageName = packageName,
+                        userSerial = userSerial,
+                        label = label,
+                    )
+                    val updatedPages = current.pages.map {
+                        if (it.id == page.id) it.copy(items = it.items + item) else it
+                    }
+                    return current.copy(pages = updatedPages)
+                }
+            }
+
+            if (current.pages.size >= GridOccupancyEngine.MAX_PAGES) return null
+            val newPageId = PageId(nextItemId().value)
+            val item = WorkspaceItem.PinnedShortcut(
+                id = nextItemId(),
+                placement = LeafPlacement.Desktop(newPageId, 0, 0),
+                shortcutId = shortcutId,
+                packageName = packageName,
+                userSerial = userSerial,
+                label = label,
+            )
+            val newPage = WorkspacePage(newPageId, current.pages.size, listOf(item))
+            return current.copy(pages = current.pages + newPage)
+        }
 
         internal fun collectAllWidgetIds(snapshot: WorkspaceSnapshot): Set<Int> {
             val ids = HashSet<Int>()

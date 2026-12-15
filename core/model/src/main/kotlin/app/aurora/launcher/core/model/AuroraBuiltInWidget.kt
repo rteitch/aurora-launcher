@@ -75,6 +75,78 @@ enum class BuiltInWidgetKind(
         maxSpanY = 4,
         sizePresets = listOf(2 to 2, 4 to 2, 4 to 4),
     ),
+    IOS_WORLD_CLOCK(
+        className = "IosWorldClockWidget",
+        defaultLabel = "World Clock",
+        subtitle = "Live multi-city analog dials with day & night faces",
+        defaultSpanX = 4,
+        defaultSpanY = 2,
+        minSpanX = 2,
+        minSpanY = 2,
+        maxSpanX = 4,
+        maxSpanY = 2,
+        sizePresets = listOf(2 to 2, 4 to 2),
+    ),
+    IOS_PHOTOS(
+        className = "IosPhotosWidget",
+        defaultLabel = "Photos",
+        subtitle = "Featured photo frame from your gallery",
+        defaultSpanX = 2,
+        defaultSpanY = 2,
+        minSpanX = 2,
+        minSpanY = 2,
+        maxSpanX = 4,
+        maxSpanY = 4,
+        sizePresets = listOf(2 to 2, 4 to 2, 4 to 4),
+    ),
+    IOS_MEDIA_CONTROLS(
+        className = "IosMediaControlsWidget",
+        defaultLabel = "Music & Media",
+        subtitle = "Now Playing controls for your active player",
+        defaultSpanX = 4,
+        defaultSpanY = 2,
+        minSpanX = 2,
+        minSpanY = 2,
+        maxSpanX = 4,
+        maxSpanY = 2,
+        sizePresets = listOf(2 to 2, 4 to 2),
+    ),
+    IOS_FOCUS_TIMER(
+        className = "IosFocusTimerWidget",
+        defaultLabel = "Focus Timer",
+        subtitle = "Interactive circular Pomodoro & countdown ring",
+        defaultSpanX = 2,
+        defaultSpanY = 2,
+        minSpanX = 2,
+        minSpanY = 2,
+        maxSpanX = 4,
+        maxSpanY = 2,
+        sizePresets = listOf(2 to 2, 4 to 2),
+    ),
+    IOS_COUNTDOWN(
+        className = "IosCountdownWidget",
+        defaultLabel = "Countdown",
+        subtitle = "Days remaining until your key event",
+        defaultSpanX = 2,
+        defaultSpanY = 2,
+        minSpanX = 2,
+        minSpanY = 2,
+        maxSpanX = 4,
+        maxSpanY = 2,
+        sizePresets = listOf(2 to 2, 4 to 2),
+    ),
+    IOS_SHORTCUTS(
+        className = "IosShortcutsWidget",
+        defaultLabel = "Quick Controls",
+        subtitle = "One-tap iOS tiles for flashlight, Wi-Fi & tools",
+        defaultSpanX = 2,
+        defaultSpanY = 2,
+        minSpanX = 2,
+        minSpanY = 2,
+        maxSpanX = 4,
+        maxSpanY = 2,
+        sizePresets = listOf(2 to 2, 4 to 2),
+    ),
 }
 
 @Serializable
@@ -83,6 +155,19 @@ data class QuickNoteItem(
     val text: String,
     val completed: Boolean = false,
     val updatedAtEpochMs: Long = 0L,
+)
+
+@Serializable
+data class CountdownWidgetConfig(
+    val title: String = "Target Day",
+    val targetEpochDay: Long = 0L,
+    val accentIndex: Int = 0,
+)
+
+@Serializable
+data class PhotoWidgetConfig(
+    val imagePath: String? = null,
+    val caption: String = "",
 )
 
 object AuroraBuiltInWidget {

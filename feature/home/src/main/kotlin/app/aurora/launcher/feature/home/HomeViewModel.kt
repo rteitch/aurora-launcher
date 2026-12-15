@@ -7,6 +7,7 @@ import app.aurora.launcher.core.data.repository.AppCatalogRepository
 import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.model.AppEntry
+import app.aurora.launcher.core.model.AppLibraryClassifier
 import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.AppSwipeActionType
 import app.aurora.launcher.core.model.ComponentKey
@@ -22,7 +23,9 @@ import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LauncherStylePreset
 import app.aurora.launcher.core.model.LeafPlacement
+import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.PageSortOrder
 import app.aurora.launcher.core.model.PerAppSwipeAction
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
@@ -690,6 +693,75 @@ class HomeViewModel @Inject constructor(
         pushUndo(uiState.value.workspace)
         viewModelScope.launch {
             workspaceRepository.packWorkspace(spec, reservePage0TopRow = reserveTopRow)
+        }
+    }
+
+    fun sortCurrentPage(
+        pageId: PageId,
+        order: PageSortOrder,
+        onResult: ((Boolean) -> Unit)? = null,
+    ) {
+        if (uiState.value.settings.desktopLocked) {
+            onResult?.invoke(false)
+            return
+        }
+        val currentSnap = uiState.value.workspace
+        val settings = uiState.value.settings
+        val catalog = uiState.value.catalogByKey
+        val targetPage = currentSnap.pages.firstOrNull { it.id == pageId }
+        if (targetPage == null) {
+            onResult?.invoke(false)
+            return
+        }
+
+        val labelByItemId = HashMap<ItemId, String>(targetPage.items.size)
+        val categoryByItemId = HashMap<ItemId, String>(targetPage.items.size)
+        for (item in targetPage.items) {
+            when (item) {
+                is WorkspaceItem.App -> {
+                    val entry = catalog[item.component]
+                    val fallbackLabel = entry?.label ?: item.component.packageName.substringAfterLast('.')
+                    labelByItemId[item.id] = settings.effectiveAppLabel(item.component, fallbackLabel)
+                    val userOverride = entry?.userGroupOverride
+                    val group = when {
+                        entry == null -> AppLibraryClassifier.classify(packageName = item.component.packageName)
+                        userOverride != null -> userOverride
+                        entry.libraryGroup != LibraryGroup.OTHER -> entry.libraryGroup
+                        else -> AppLibraryClassifier.classify(
+                            packageName = item.component.packageName,
+                            userOverride = null,
+                            systemCategory = entry.systemCategory,
+                        )
+                    }
+                    categoryByItemId[item.id] = group.name
+                }
+                is WorkspaceItem.Folder -> {
+                    labelByItemId[item.id] = item.title
+                    categoryByItemId[item.id] = "0_FOLDERS"
+                }
+                is WorkspaceItem.PinnedShortcut -> {
+                    labelByItemId[item.id] = item.label
+                    categoryByItemId[item.id] = "SHORTCUTS"
+                }
+                is WorkspaceItem.Widget,
+                is WorkspaceItem.WidgetStack,
+                -> Unit
+            }
+        }
+
+        val reserveTopRow = settings.showSmartHeaderOnPage1
+        viewModelScope.launch {
+            val changed = workspaceRepository.sortPage(
+                pageId = pageId,
+                order = order,
+                labelByItemId = labelByItemId,
+                categoryByItemId = categoryByItemId,
+                reservePage0TopRow = reserveTopRow,
+            )
+            if (changed) {
+                pushUndo(currentSnap)
+            }
+            onResult?.invoke(changed)
         }
     }
 

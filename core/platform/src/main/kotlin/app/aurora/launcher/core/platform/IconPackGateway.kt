@@ -25,6 +25,11 @@ data class IconPackCandidate(
     val label: String,
 )
 
+internal data class ParsedAppFilter(
+    val componentMapping: Map<String, String>,
+    val packagePrefixIndex: Map<String, String>,
+)
+
 internal object IconPackXmlParser {
     private val componentRegex = Regex("""ComponentInfo\{([^/]+)/([^}]+)\}""")
 
@@ -38,22 +43,64 @@ internal object IconPackXmlParser {
         return pkg to fullCls
     }
 
-    fun parseAppFilter(parser: XmlPullParser): Map<String, String> {
-        val mapping = HashMap<String, String>()
+    fun parseAppFilterWithIndex(parser: XmlPullParser): ParsedAppFilter {
+        val mapping = LinkedHashMap<String, String>()
+        val packageIndex = LinkedHashMap<String, String>()
         var eventType = parser.eventType
         while (eventType != XmlPullParser.END_DOCUMENT) {
             if (eventType == XmlPullParser.START_TAG && parser.name == "item") {
                 val component = parser.getAttributeValue(null, "component")
-                val drawable = parser.getAttributeValue(null, "drawable")
+                val drawable = parser.getAttributeValue(null, "drawable")?.trim()
                 val parsed = parseComponentAttr(component)
-                if (parsed != null && !drawable.isNullOrBlank()) {
+                if (parsed != null && !drawable.isNullOrEmpty()) {
                     mapping["${parsed.first}/${parsed.second}"] = drawable
+                    packageIndex.putIfAbsent(parsed.first, drawable)
                 }
             }
             eventType = parser.next()
         }
-        return mapping
+        return ParsedAppFilter(
+            componentMapping = mapping,
+            packagePrefixIndex = packageIndex,
+        )
     }
+
+    fun parseAppFilter(parser: XmlPullParser): Map<String, String> =
+        parseAppFilterWithIndex(parser).componentMapping
+
+    fun buildPackagePrefixIndex(componentMapping: Map<String, String>): Map<String, String> {
+        val packageIndex = LinkedHashMap<String, String>()
+        for ((componentKey, drawable) in componentMapping) {
+            val slash = componentKey.indexOf('/')
+            if (slash > 0 && drawable.isNotBlank()) {
+                val pkg = componentKey.substring(0, slash)
+                packageIndex.putIfAbsent(pkg, drawable.trim())
+            }
+        }
+        return packageIndex
+    }
+
+    fun resolveDrawableCandidates(
+        parsed: ParsedAppFilter,
+        key: ComponentKey,
+        aliasPackages: List<String> = emptyList(),
+    ): List<String> {
+        val candidates = LinkedHashSet<String>()
+        parsed.componentMapping["${key.packageName}/${key.activityClass}"]?.let { candidates.add(it) }
+        parsed.packagePrefixIndex[key.packageName]?.let { candidates.add(it) }
+        for (aliasPkg in aliasPackages) {
+            if (aliasPkg.isNotBlank()) {
+                parsed.packagePrefixIndex[aliasPkg]?.let { candidates.add(it) }
+            }
+        }
+        return candidates.toList()
+    }
+
+    fun resolveDrawableName(
+        parsed: ParsedAppFilter,
+        key: ComponentKey,
+        aliasPackages: List<String> = emptyList(),
+    ): String? = resolveDrawableCandidates(parsed, key, aliasPackages).firstOrNull()
 
     fun parseDrawableCatalog(parser: XmlPullParser): List<String> {
         val drawables = LinkedHashSet<String>()
@@ -75,7 +122,7 @@ open class IconPackGateway(
     private val context: Context? = null,
     private val dispatchers: AuroraDispatchers? = null,
 ) {
-    private val parsedPacks = ConcurrentHashMap<String, Map<String, String>>()
+    private val parsedPacks = ConcurrentHashMap<String, ParsedAppFilter>()
     private val parsedDrawableCatalogs = ConcurrentHashMap<String, List<String>>()
     private val packResourcesCache = ConcurrentHashMap<String, Resources>()
     private val packMappingLocks = ConcurrentHashMap<String, Mutex>()
@@ -111,10 +158,10 @@ open class IconPackGateway(
     ): List<String> = withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
         if (packPackage.isBlank() || limit <= 0 || context == null) return@withContext emptyList()
         val catalog = getOrLoadDrawableCatalog(packPackage)
-        val mapping = getOrLoadPackMapping(packPackage)
+        val parsed = getOrLoadPackMapping(packPackage)
         val combined = LinkedHashSet<String>()
         catalog.forEach { if (it.isNotBlank()) combined.add(it) }
-        mapping.values.forEach { if (it.isNotBlank()) combined.add(it) }
+        parsed.componentMapping.values.forEach { if (it.isNotBlank()) combined.add(it) }
         combined
             .sortedWith(String.CASE_INSENSITIVE_ORDER)
             .take(limit)
@@ -144,11 +191,15 @@ open class IconPackGateway(
     open suspend fun loadCustomDrawable(
         packPackage: String,
         key: ComponentKey,
+        aliasPackages: List<String> = emptyList(),
     ): Drawable? = withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
         if (packPackage.isBlank() || context == null) return@withContext null
-        val mapping = getOrLoadPackMapping(packPackage)
-        val drawableName = mapping["${key.packageName}/${key.activityClass}"] ?: return@withContext null
-        loadSpecificDrawable(packPackage, drawableName)
+        val parsed = getOrLoadPackMapping(packPackage)
+        val candidates = IconPackXmlParser.resolveDrawableCandidates(parsed, key, aliasPackages)
+        for (drawableName in candidates) {
+            loadSpecificDrawable(packPackage, drawableName)?.let { return@withContext it }
+        }
+        null
     }
 
     fun clearCache() {
@@ -166,7 +217,7 @@ open class IconPackGateway(
         return packResourcesCache.putIfAbsent(packPackage, loaded) ?: loaded
     }
 
-    private suspend fun getOrLoadPackMapping(packPackage: String): Map<String, String> {
+    private suspend fun getOrLoadPackMapping(packPackage: String): ParsedAppFilter {
         parsedPacks[packPackage]?.let { return it }
         val lock = packMappingLocks.computeIfAbsent(packPackage) { Mutex() }
         return lock.withLock {
@@ -186,14 +237,15 @@ open class IconPackGateway(
         }
     }
 
-    private fun loadPackMapping(packPackage: String): Map<String, String> {
-        if (context == null) return emptyMap()
+    private fun loadPackMapping(packPackage: String): ParsedAppFilter {
+        val empty = ParsedAppFilter(emptyMap(), emptyMap())
+        if (context == null) return empty
         return safeSystemCall {
-            val packRes = getPackResources(packPackage) ?: return@safeSystemCall emptyMap()
+            val packRes = getPackResources(packPackage) ?: return@safeSystemCall empty
             val xmlId = packRes.getIdentifier("appfilter", "xml", packPackage)
             if (xmlId != 0) {
                 packRes.getXml(xmlId).use { parser ->
-                    return@safeSystemCall IconPackXmlParser.parseAppFilter(parser)
+                    return@safeSystemCall IconPackXmlParser.parseAppFilterWithIndex(parser)
                 }
             }
             packRes.assets.open("appfilter.xml").use { stream ->
@@ -202,9 +254,9 @@ open class IconPackGateway(
                 }
                 val parser = factory.newPullParser()
                 parser.setInput(stream, Charsets.UTF_8.name())
-                IconPackXmlParser.parseAppFilter(parser)
+                IconPackXmlParser.parseAppFilterWithIndex(parser)
             }
-        }.getOrNull().orEmpty()
+        }.getOrNull() ?: empty
     }
 
     private fun loadDrawableCatalog(packPackage: String): List<String> {

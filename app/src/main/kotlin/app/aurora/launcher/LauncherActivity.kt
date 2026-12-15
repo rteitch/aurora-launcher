@@ -222,6 +222,36 @@ private fun LauncherShell(
         viewModel.onActivityResumed(force = true)
     }
 
+    val wallpaperPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.onActivityResumed(force = true)
+    }
+
+    val wallpaperChooserTitle = resources.getString(R.string.wallpaper_chooser_title)
+    val openSystemWallpaperPicker: () -> Unit = {
+        val chooserIntent = viewModel.buildSystemWallpaperChooserIntent(wallpaperChooserTitle)
+        val launched = runCatching {
+            wallpaperPickerLauncher.launch(chooserIntent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            runCatching {
+                activity.startActivity(Intent(Intent.ACTION_SET_WALLPAPER))
+            }
+        }
+    }
+    val openLiveWallpaperPicker: () -> Unit = {
+        val liveIntent = viewModel.buildLiveWallpaperChooserIntent()
+        val launched = runCatching {
+            wallpaperPickerLauncher.launch(liveIntent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            openSystemWallpaperPicker()
+        }
+    }
+
     val biometricRequest by viewModel.biometricPromptFlow.collectAsStateWithLifecycle()
     LaunchedEffect(biometricRequest) {
         val req = biometricRequest ?: return@LaunchedEffect
@@ -413,6 +443,7 @@ private fun LauncherShell(
                     win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
                 } else {
                     win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+                    win.setFormat(PixelFormat.OPAQUE)
                     win.setBackgroundDrawable(ColorDrawable(backgroundArgb))
                 }
             }
@@ -672,6 +703,7 @@ private fun LauncherShell(
                                 onRemove = viewModel::removeWidgetItem,
                                 onLongPressEnterEdit = onEnterEdit,
                                 modifier = mod,
+                                onShowMessage = viewModel::showMessage,
                                 suggestedApps = state.suggestedApps,
                                 iconLoader = viewModel.iconLoader,
                                 iconPackPackage = state.settings.selectedIconPackPackage,
@@ -681,6 +713,12 @@ private fun LauncherShell(
                                 onToggleQuickNote = viewModel::toggleQuickNote,
                                 onAddQuickNote = viewModel::addQuickNote,
                                 onDeleteQuickNote = viewModel::deleteQuickNote,
+                                worldClockZones = state.settings.worldClockZones,
+                                countdownWidget = state.settings.countdownWidget,
+                                photoWidget = state.settings.photoWidget,
+                                onUpdateWorldClockZones = viewModel::updateWorldClockZones,
+                                onUpdateCountdownWidget = viewModel::updateCountdownWidget,
+                                onUpdatePhotoWidget = viewModel::updatePhotoWidget,
                             )
                         },
                         widgetStackSlot = { stack, isEditMode, isDragging, onEnterEdit, mod ->
@@ -721,6 +759,12 @@ private fun LauncherShell(
                                 onToggleQuickNote = viewModel::toggleQuickNote,
                                 onAddQuickNote = viewModel::addQuickNote,
                                 onDeleteQuickNote = viewModel::deleteQuickNote,
+                                worldClockZones = state.settings.worldClockZones,
+                                countdownWidget = state.settings.countdownWidget,
+                                photoWidget = state.settings.photoWidget,
+                                onUpdateWorldClockZones = viewModel::updateWorldClockZones,
+                                onUpdateCountdownWidget = viewModel::updateCountdownWidget,
+                                onUpdatePhotoWidget = viewModel::updatePhotoWidget,
                             )
                         },
                         appLibrarySlot = {
@@ -737,6 +781,9 @@ private fun LauncherShell(
                         wallpaperParallaxState = wallpaperParallaxState,
                         isCustomWallpaperAvailable = state.isCustomWallpaperAvailable,
                         systemWallpaperIsLight = state.systemWallpaperIsLight,
+                        systemWallpaperPreview = state.systemWallpaperPreview,
+                        onOpenSystemWallpaperPicker = openSystemWallpaperPicker,
+                        onOpenLiveWallpaperPicker = openLiveWallpaperPicker,
                         suppressDockBackdropBlur = isBlurOverlayOpen,
                     )
                 }
@@ -894,6 +941,9 @@ private fun LauncherShell(
                 iconPackPackage = state.settings.selectedIconPackPackage,
                 iconOverrides = state.iconOverrides,
                 quickNotes = state.settings.quickNotes,
+                worldClockZones = state.settings.worldClockZones,
+                countdownWidget = state.settings.countdownWidget,
+                photoWidget = state.settings.photoWidget,
             )
 
             SettingsOverlay(

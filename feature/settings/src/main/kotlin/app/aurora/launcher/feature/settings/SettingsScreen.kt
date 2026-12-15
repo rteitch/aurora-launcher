@@ -99,6 +99,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -178,6 +180,7 @@ import app.aurora.launcher.core.platform.IconPackCandidate
 import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.NotificationBadgeGateway
 import app.aurora.launcher.core.platform.RoleGateway
+import app.aurora.launcher.core.platform.SystemWallpaperPreviewInfo
 import app.aurora.launcher.core.platform.WallpaperGateway
 import app.aurora.launcher.core.platform.rememberAppIcon
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -227,7 +230,7 @@ enum class SettingsSection(
             "flagship", "calm", "daylight", "obsidian", "color", "dark", "light", "system", "glass",
             "blur", "tier", "accent", "adaptive", "parallax", "depth", "tilt", "dim", "dimming",
             "photo", "custom", "status bar", "borealis", "solar", "midnight", "ivory", "pastel",
-            "glacier", "dune", "pine", "ember", "slate", "preview",
+            "glacier", "dune", "pine", "ember", "slate", "preview", "live", "live wallpaper", "phone wallpaper",
             "tampilan", "tema", "gaya", "preset gaya", "warna", "gelap", "terang", "sistem", "kaca", "aksen", "adaptif",
             "paralaks", "kedalaman", "miring", "redup", "foto", "bilah status", "pratinjau",
         ),
@@ -338,6 +341,7 @@ data class SettingsUiState(
     val isBiometricAvailable: Boolean = false,
     val hasValidCustomWallpaper: Boolean = false,
     val isCustomWallpaperMissing: Boolean = false,
+    val systemWallpaperPreview: SystemWallpaperPreviewInfo = SystemWallpaperPreviewInfo(),
     val statusBanner: String? = null,
     val canUndoLastGridChange: Boolean = false,
 )
@@ -372,6 +376,7 @@ class SettingsViewModel @Inject constructor(
             isLiveWallpaperActive = false,
             systemReduceMotionEnabled = false,
         ),
+        val systemWallpaperPreview: SystemWallpaperPreviewInfo = SystemWallpaperPreviewInfo(),
     )
 
     private val externalCapabilitiesFlow = MutableStateFlow(ExternalPlatformCapabilities())
@@ -421,6 +426,7 @@ class SettingsViewModel @Inject constructor(
             isBiometricAvailable = capabilities.isBiometricAvailable,
             hasValidCustomWallpaper = hasCustomFile,
             isCustomWallpaperMissing = customMissing,
+            systemWallpaperPreview = capabilities.systemWallpaperPreview,
             statusBanner = banner,
             canUndoLastGridChange = canUndo,
         )
@@ -462,6 +468,7 @@ class SettingsViewModel @Inject constructor(
                 val contacts = contactsAndSettingsGateway.isContactsPermissionDeclaredInPackage()
                 val biometric = biometricGateway.isAuthenticationAvailable()
                 val signals = wallpaperGateway.readEnvironmentSignals()
+                val sysWallpaperPreview = wallpaperGateway.readSystemWallpaperPreviewInfo()
                 val customPresent = wallpaperGateway.isCustomWallpaperPresent(currentPath)
                 ExternalPlatformCapabilities(
                     iconPacks = packs,
@@ -469,6 +476,7 @@ class SettingsViewModel @Inject constructor(
                     isContactsSupported = contacts,
                     isBiometricAvailable = biometric,
                     envSignals = signals,
+                    systemWallpaperPreview = sysWallpaperPreview,
                 ) to customPresent
             }
             externalCapabilitiesFlow.value = capabilities
@@ -649,6 +657,12 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun createSystemWallpaperPickerIntent(): Intent = wallpaperGateway.createSystemWallpaperPickerIntent()
+
+    fun createSystemWallpaperChooserIntent(chooserTitle: String): Intent =
+        wallpaperGateway.createSystemWallpaperChooserIntent(chooserTitle)
+
+    fun createLiveWallpaperChooserIntent(): Intent =
+        wallpaperGateway.createLiveWallpaperChooserIntent()
 
     fun authenticateForProtectedAction(
         activity: FragmentActivity?,
@@ -1067,6 +1081,14 @@ private fun SettingsMainContent(
         }
     }
 
+    val systemWallpaperPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.refreshExternalState(force = true)
+    }
+
+    val wallpaperChooserTitle = stringResource(R.string.wallpaper_chooser_title)
+
     val activeTierDisplayName = when (state.activeGlassTier) {
         GlassTier.TIER_A_AGSL -> stringResource(R.string.settings_glass_tier_a)
         GlassTier.TIER_B_BLUR -> stringResource(R.string.settings_glass_tier_b)
@@ -1396,15 +1418,42 @@ private fun SettingsMainContent(
                             }
 
                             item(key = WallpaperStyle.SYSTEM_WALLPAPER.name) {
+                                val sysPreview = state.systemWallpaperPreview
+                                val hasExtractedColors = sysPreview.primaryColorArgb != null
+                                val sysPreviewColors = remember(sysPreview, palette) {
+                                    val primary = sysPreview.primaryColorArgb
+                                    if (primary != null) {
+                                        val c1 = Color(primary)
+                                        val c2 = sysPreview.secondaryColorArgb?.let { Color(it) }
+                                            ?: lerp(c1, palette.surface, 0.32f)
+                                        val c3 = sysPreview.tertiaryColorArgb?.let { Color(it) }
+                                            ?: lerp(c2, Color.Black, 0.28f)
+                                        listOf(c1, c2, c3)
+                                    } else {
+                                        listOf(
+                                            palette.surfaceVariant,
+                                            palette.accent.copy(alpha = 0.28f),
+                                            palette.surface,
+                                        )
+                                    }
+                                }
+                                val sysToneTag = if (sysPreview.isLiveWallpaper) {
+                                    sysPreview.liveWallpaperLabel?.trim()?.takeIf { it.isNotEmpty() }
+                                        ?: stringResource(R.string.wallpaper_live_badge)
+                                } else {
+                                    val isLight = sysPreview.primaryColorArgb?.let { Color(it).luminance() >= 0.22f }
+                                        ?: !palette.isDark
+                                    stringResource(
+                                        if (isLight) {
+                                            R.string.settings_wallpaper_light_tag
+                                        } else {
+                                            R.string.settings_wallpaper_dark_tag
+                                        },
+                                    )
+                                }
                                 WallpaperPreviewCard(
                                     label = stringResource(R.string.settings_wallpaper_system),
-                                    toneTag = stringResource(
-                                        if (palette.isDark) {
-                                            R.string.settings_wallpaper_dark_tag
-                                        } else {
-                                            R.string.settings_wallpaper_light_tag
-                                        },
-                                    ),
+                                    toneTag = sysToneTag,
                                     selected = state.settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER,
                                     onClick = {
                                         viewModel.updateSettings {
@@ -1416,15 +1465,7 @@ private fun SettingsMainContent(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .background(
-                                                Brush.linearGradient(
-                                                    colors = listOf(
-                                                        palette.surfaceVariant,
-                                                        palette.accent.copy(alpha = 0.28f),
-                                                        palette.surface,
-                                                    ),
-                                                ),
-                                            ),
+                                            .background(Brush.linearGradient(colors = sysPreviewColors)),
                                     ) {
                                         if (effectiveWallpaperDimAlpha > 0f) {
                                             Box(
@@ -1437,12 +1478,29 @@ private fun SettingsMainContent(
                                                     ),
                                             )
                                         }
-                                        Icon(
-                                            imageVector = Icons.Outlined.Wallpaper,
-                                            contentDescription = null,
-                                            tint = palette.accent,
-                                            modifier = Modifier.size(30.dp),
-                                        )
+                                        if (hasExtractedColors) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.iconLabelScrim.copy(alpha = 0.72f)),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Wallpaper,
+                                                    contentDescription = null,
+                                                    tint = palette.iconLabelText,
+                                                    modifier = Modifier.size(24.dp),
+                                                )
+                                            }
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Wallpaper,
+                                                contentDescription = null,
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(30.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1517,24 +1575,67 @@ private fun SettingsMainContent(
                             )
                         }
 
-                        if (state.settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER) {
-                            OutlinedButton(
-                                onClick = {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.updateSettings {
+                                    it.copy(wallpaperStyle = WallpaperStyle.SYSTEM_WALLPAPER)
+                                }
+                                val chooserIntent = viewModel.createSystemWallpaperChooserIntent(wallpaperChooserTitle)
+                                val launched = runCatching {
+                                    systemWallpaperPickerLauncher.launch(chooserIntent)
+                                    true
+                                }.getOrDefault(false)
+                                if (!launched) {
                                     runCatching {
-                                        context.startActivity(viewModel.createSystemWallpaperPickerIntent())
+                                        context.startActivity(Intent(Intent.ACTION_SET_WALLPAPER))
                                     }
-                                },
-                                shape = RoundedCornerShape(AuroraRadii.input),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.settings_wallpaper_system_picker_cta),
-                                    color = palette.accent,
-                                )
-                            }
+                                }
+                            },
+                            shape = RoundedCornerShape(AuroraRadii.input),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_wallpaper_system_picker_cta),
+                                color = palette.accent,
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.updateSettings {
+                                    it.copy(wallpaperStyle = WallpaperStyle.SYSTEM_WALLPAPER)
+                                }
+                                val liveIntent = viewModel.createLiveWallpaperChooserIntent()
+                                val launchedLive = runCatching {
+                                    systemWallpaperPickerLauncher.launch(liveIntent)
+                                    true
+                                }.getOrDefault(false)
+                                if (!launchedLive) {
+                                    val fallbackChooser = viewModel.createSystemWallpaperChooserIntent(wallpaperChooserTitle)
+                                    val launchedFallback = runCatching {
+                                        systemWallpaperPickerLauncher.launch(fallbackChooser)
+                                        true
+                                    }.getOrDefault(false)
+                                    if (!launchedFallback) {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_SET_WALLPAPER))
+                                        }
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(AuroraRadii.input),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_wallpaper_live_picker_cta),
+                                color = palette.accent,
+                            )
                         }
 
                         OutlinedButton(

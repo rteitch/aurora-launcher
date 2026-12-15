@@ -11,6 +11,7 @@ import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.BuiltInWidgetKind
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
+import app.aurora.launcher.core.model.CountdownWidgetConfig
 import app.aurora.launcher.core.model.FolderCoverStyle
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
@@ -22,6 +23,7 @@ import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.PhotoWidgetConfig
 import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.ShellOverlay
 import app.aurora.launcher.core.model.WallpaperStyle
@@ -30,6 +32,7 @@ import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.ControlPanelGateway
+import app.aurora.launcher.core.platform.DefaultAppResolver
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.InstalledCatalogSnapshot
@@ -37,12 +40,14 @@ import app.aurora.launcher.core.platform.LauncherAppsGateway
 import app.aurora.launcher.core.platform.NotificationBadgeGateway
 import app.aurora.launcher.core.platform.NotificationBadgeStore
 import app.aurora.launcher.core.platform.RoleGateway
+import app.aurora.launcher.core.platform.SystemWallpaperPreviewInfo
 import app.aurora.launcher.core.platform.WallpaperGateway
 import app.aurora.launcher.core.testing.FakeAppCatalogRepository
 import app.aurora.launcher.core.testing.FakeLauncherAppsGateway
 import app.aurora.launcher.core.testing.FakeSettingsRepository
 import app.aurora.launcher.core.testing.FakeWorkspaceRepository
 import dagger.Lazy
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -54,6 +59,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -80,6 +86,7 @@ class LauncherShellViewModelTest {
     private val launcherAppsGateway = FakeLauncherAppsGateway()
     private val wallpaperGateway = WallpaperGateway(null, testDispatchers)
     private val roleGateway = RoleGateway(null)
+    private val defaultAppResolver = DefaultAppResolver(null)
     private val launchAppUseCase = LaunchAppUseCase(appCatalogRepository, settingsRepository, launcherAppsGateway)
     private val badgeStore = NotificationBadgeStore()
 
@@ -143,6 +150,7 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = launcherAppsGateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
             launchAppUseCaseProvider = Lazy { launchAppUseCase },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
@@ -277,6 +285,7 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = seededGateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
             launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, settingsRepository, seededGateway) },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
@@ -317,6 +326,7 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = launcherAppsGateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
             launchAppUseCaseProvider = Lazy { launchAppUseCase },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
@@ -659,6 +669,7 @@ class LauncherShellViewModelTest {
                 component: ComponentKey,
                 gridSpec: GridSpec,
                 reservePage0TopRow: Boolean,
+                allowDuplicate: Boolean,
             ): Boolean {
                 addedToHome.add(component to reservePage0TopRow)
                 return true
@@ -674,6 +685,7 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = dynamicGateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
             launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, dynamicGateway) },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
@@ -770,6 +782,7 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = gateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
             launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, gateway) },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
@@ -933,6 +946,7 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = gateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
             launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, gateway) },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
@@ -1016,6 +1030,7 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = gateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
             launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, gateway) },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
@@ -1167,6 +1182,7 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = gateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
             launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, settingsRepository, gateway) },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
@@ -1273,6 +1289,320 @@ class LauncherShellViewModelTest {
                     gridSpec = GridSpec(4, 6, 4),
                 ),
             ),
+        )
+    }
+
+    @Test
+    fun `freshlySeeded workspace skips duplicate autoAddNewAppsToHome and passes OEM preferredDockKeys`() = runTest {
+        val dialerApp = AppEntry(
+            key = ComponentKey("com.transsion.dialer", "DialerActivity", 0L),
+            label = "Phone",
+            sortKey = "phone",
+            libraryGroup = LibraryGroup.SOCIAL,
+            isSystemApp = true,
+        )
+        val smsApp = AppEntry(
+            key = ComponentKey("com.transsion.messaging", "SmsActivity", 0L),
+            label = "Messages",
+            sortKey = "messages",
+            libraryGroup = LibraryGroup.SOCIAL,
+            isSystemApp = true,
+        )
+        val browserApp = AppEntry(
+            key = ComponentKey("com.transsion.phoenix", "BrowserActivity", 0L),
+            label = "Phoenix",
+            sortKey = "phoenix",
+            libraryGroup = LibraryGroup.UTILITIES,
+            isSystemApp = true,
+        )
+        val cameraApp = AppEntry(
+            key = ComponentKey("com.transsion.camera", "CameraActivity", 0L),
+            label = "Camera",
+            sortKey = "camera",
+            libraryGroup = LibraryGroup.PHOTO_VIDEO,
+            isSystemApp = true,
+        )
+        val extraApp = AppEntry(
+            key = ComponentKey("com.example.notes", "MainActivity", 0L),
+            label = "Notes",
+            sortKey = "notes",
+            libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE,
+        )
+        val allApps = listOf(extraApp, dialerApp, smsApp, browserApp, cameraApp)
+
+        val gateway = object : LauncherAppsGateway() {
+            override suspend fun queryInstalledCatalog(): InstalledCatalogSnapshot =
+                InstalledCatalogSnapshot(apps = allApps, isPrivateSpaceLocked = false)
+        }
+        // Pre-populate catalog with only one app so syncInstalledApps returns non-empty newlyInstalled
+        // while workspace is still empty (freshlySeeded == true).
+        val localCatalog = FakeAppCatalogRepository(initialApps = listOf(extraApp))
+        val localSettings = FakeSettingsRepository()
+        val delegateWorkspace = FakeWorkspaceRepository()
+        var addAppToHomeCalls = 0
+        var capturedPreferredDockKeys: List<ComponentKey> = emptyList()
+        val spyWorkspace = object : WorkspaceRepository by delegateWorkspace {
+            override suspend fun seedInitialWorkspaceIfEmpty(
+                installedApps: List<AppEntry>,
+                gridSpec: GridSpec,
+                reservePage0TopRow: Boolean,
+                preferredDockKeys: List<ComponentKey>,
+            ): Boolean {
+                capturedPreferredDockKeys = preferredDockKeys
+                return delegateWorkspace.seedInitialWorkspaceIfEmpty(
+                    installedApps = installedApps,
+                    gridSpec = gridSpec,
+                    reservePage0TopRow = reservePage0TopRow,
+                    preferredDockKeys = preferredDockKeys,
+                )
+            }
+
+            override suspend fun addAppToHome(
+                component: ComponentKey,
+                gridSpec: GridSpec,
+                reservePage0TopRow: Boolean,
+                allowDuplicate: Boolean,
+            ): Boolean {
+                addAppToHomeCalls++
+                return delegateWorkspace.addAppToHome(component, gridSpec, reservePage0TopRow, allowDuplicate)
+            }
+        }
+
+        val vm = LauncherShellViewModel(
+            settingsRepository = localSettings,
+            appCatalogRepository = localCatalog,
+            workspaceRepository = spyWorkspace,
+            launcherAppsGateway = gateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
+            launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, gateway) },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertEquals(
+            "freshlySeeded == true must skip auto-add loop so freshly seeded apps are never duplicated",
+            0,
+            addAppToHomeCalls,
+        )
+        assertEquals(
+            listOf(dialerApp.key, smsApp.key, browserApp.key, cameraApp.key),
+            capturedPreferredDockKeys,
+        )
+        val dockKeys = delegateWorkspace.current.value.dockItems
+            .filterIsInstance<WorkspaceItem.App>()
+            .map { it.component }
+        assertEquals(
+            listOf(dialerApp.key, smsApp.key, browserApp.key, cameraApp.key),
+            dockKeys,
+        )
+    }
+
+    @Test
+    fun `overlapping package install invalidations serialize via catalogSyncMutex and never duplicate icons`() = runTest {
+        val existingApp = AppEntry(
+            key = ComponentKey("app.aurora.existing", "MainActivity", 0L),
+            label = "Existing",
+            sortKey = "existing",
+            libraryGroup = LibraryGroup.UTILITIES,
+        )
+        val playStoreApp = AppEntry(
+            key = ComponentKey("com.example.playstoreapp", "MainActivity", 0L),
+            label = "Play Store App",
+            sortKey = "play store app",
+            libraryGroup = LibraryGroup.UTILITIES,
+        )
+
+        val invalidations = MutableSharedFlow<Set<String>>(extraBufferCapacity = 4)
+        var installedApps = listOf(existingApp)
+        var gate: CompletableDeferred<Unit>? = null
+        val racingGateway = object : LauncherAppsGateway() {
+            override val catalogInvalidations: Flow<Set<String>> = invalidations
+            override suspend fun queryInstalledCatalog(): InstalledCatalogSnapshot {
+                gate?.await()
+                return InstalledCatalogSnapshot(apps = installedApps, isPrivateSpaceLocked = false)
+            }
+        }
+
+        val localCatalog = FakeAppCatalogRepository()
+        val localSettings = FakeSettingsRepository()
+        val localWorkspace = FakeWorkspaceRepository()
+
+        val vm = LauncherShellViewModel(
+            settingsRepository = localSettings,
+            appCatalogRepository = localCatalog,
+            workspaceRepository = localWorkspace,
+            launcherAppsGateway = racingGateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
+            launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, racingGateway) },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // Simulate back-to-back Play Store onPackageAdded + onPackageChanged overlapping syncs.
+        val release = CompletableDeferred<Unit>()
+        gate = release
+        installedApps = listOf(existingApp, playStoreApp)
+        invalidations.emit(emptySet())
+        invalidations.emit(emptySet())
+        runCurrent()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        val snap = localWorkspace.current.value
+        val allComponents = snap.pages.flatMap { it.items }.filterIsInstance<WorkspaceItem.App>().map { it.component } +
+            snap.dockItems.filterIsInstance<WorkspaceItem.App>().map { it.component }
+        assertEquals(
+            "Play Store app must appear exactly once after overlapping invalidations",
+            1,
+            allComponents.count { it == playStoreApp.key },
+        )
+    }
+
+    @Test
+    fun `refreshPlatformProbes populates systemWallpaperPreview on uiState`() = runTest {
+        val expectedPreview = SystemWallpaperPreviewInfo(
+            isLiveWallpaper = true,
+            liveWallpaperLabel = "HiOS Live Forest",
+            primaryColorArgb = 0xFF1A2B3C.toInt(),
+            secondaryColorArgb = 0xFF2B3C4D.toInt(),
+            tertiaryColorArgb = 0xFF3C4D5E.toInt(),
+        )
+        val previewWallpaperGateway = object : WallpaperGateway(null, testDispatchers) {
+            override fun readSystemWallpaperPreviewInfo(): SystemWallpaperPreviewInfo = expectedPreview
+        }
+        val vm = LauncherShellViewModel(
+            settingsRepository = settingsRepository,
+            appCatalogRepository = appCatalogRepository,
+            workspaceRepository = workspaceRepository,
+            launcherAppsGateway = launcherAppsGateway,
+            wallpaperGateway = previewWallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
+            launchAppUseCaseProvider = Lazy { launchAppUseCase },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertEquals(expectedPreview, vm.uiState.value.systemWallpaperPreview)
+    }
+
+    @Test
+    fun `updateWorldClockZones countdownWidget and photoWidget sanitize and persist settings`() = runTest {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.updateWorldClockZones(
+            listOf(
+                " Asia/Jakarta ",
+                "",
+                "Asia/Tokyo",
+                "Asia/Jakarta",
+                "Europe/London",
+                "America/New_York",
+                "Australia/Sydney",
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(
+            listOf("Asia/Jakarta", "Asia/Tokyo", "Europe/London", "America/New_York"),
+            viewModel.uiState.value.settings.worldClockZones,
+        )
+
+        viewModel.updateCountdownWidget(
+            CountdownWidgetConfig(
+                title = "  Launch Day  ",
+                targetEpochDay = 20_820L,
+                accentIndex = 5,
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(
+            CountdownWidgetConfig(
+                title = "Launch Day",
+                targetEpochDay = 20_820L,
+                accentIndex = 1,
+            ),
+            viewModel.uiState.value.settings.countdownWidget,
+        )
+
+        viewModel.updateCountdownWidget(
+            CountdownWidgetConfig(
+                title = "   ",
+                targetEpochDay = 20_850L,
+                accentIndex = -1,
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(
+            CountdownWidgetConfig(
+                title = "Target Day",
+                targetEpochDay = 20_850L,
+                accentIndex = 3,
+            ),
+            viewModel.uiState.value.settings.countdownWidget,
+        )
+
+        viewModel.updatePhotoWidget(
+            PhotoWidgetConfig(
+                imagePath = " /files/widget_photos/ios_photo_widget.jpg ",
+                caption = "  Sunset Ridge  ",
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(
+            PhotoWidgetConfig(
+                imagePath = "/files/widget_photos/ios_photo_widget.jpg",
+                caption = "Sunset Ridge",
+            ),
+            viewModel.uiState.value.settings.photoWidget,
+        )
+
+        viewModel.updatePhotoWidget(
+            PhotoWidgetConfig(
+                imagePath = "   ",
+                caption = "",
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(
+            PhotoWidgetConfig(
+                imagePath = null,
+                caption = "",
+            ),
+            viewModel.uiState.value.settings.photoWidget,
         )
     }
 }

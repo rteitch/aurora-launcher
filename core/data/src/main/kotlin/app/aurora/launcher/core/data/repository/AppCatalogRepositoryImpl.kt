@@ -29,18 +29,32 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class AppCatalogRepositoryImpl @Inject constructor(
-    private val database: AuroraDatabase,
+class AppCatalogRepositoryImpl internal constructor(
     private val dao: AuroraDao,
-    private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
+    private val dispatchers: AuroraDispatchers,
+    private val transactionExecutor: suspend (suspend () -> Unit) -> Unit,
 ) : AppCatalogRepository {
 
+    @Inject
+    constructor(
+        database: AuroraDatabase,
+        dao: AuroraDao,
+        dispatchers: AuroraDispatchers,
+    ) : this(
+        dao = dao,
+        dispatchers = dispatchers,
+        transactionExecutor = { block -> database.withTransaction { block() } },
+    )
+
     private val repoScope = CoroutineScope(SupervisorJob() + dispatchers.default)
+    private val syncMutex = Mutex()
     private val lastPruneEpochMs = AtomicLong(0L)
     @Volatile
     private var cachedApps: List<AppEntry>? = null
@@ -122,7 +136,7 @@ class AppCatalogRepositoryImpl @Inject constructor(
         installed: List<AppEntry>,
         isPrivateSpaceLocked: Boolean,
         profileEnvironment: ProfileEnvironmentState,
-    ): List<ComponentKey> {
+    ): List<ComponentKey> = syncMutex.withLock {
         val effectivePrivateLocked = isPrivateSpaceLocked || profileEnvironment.isPrivateSpaceLocked
         _isPrivateSpaceLocked.value = effectivePrivateLocked
         _profileEnvironment.value = profileEnvironment.copy(isPrivateSpaceLocked = effectivePrivateLocked)
@@ -161,20 +175,20 @@ class AppCatalogRepositoryImpl @Inject constructor(
         }
         val removedKeys = existingByKey.keys.filter { it !in incomingKeys }
         if (changedOrNew.isEmpty() && removedKeys.isEmpty()) {
-            return newlyAdded
+            return@withLock newlyAdded
         }
-        return database.withTransaction {
+        transactionExecutor {
             for (oldKey in removedKeys) {
                 dao.deleteAppEntry(oldKey.packageName, oldKey.activityClass, oldKey.userSerial)
             }
             if (changedOrNew.isNotEmpty()) {
                 dao.upsertApps(changedOrNew)
             }
-            newlyAdded
         }
+        newlyAdded
     }
 
-    override suspend fun purgePrivateSpaceApps() {
+    override suspend fun purgePrivateSpaceApps() = syncMutex.withLock {
         dao.deletePrivateSpaceApps()
     }
 
@@ -182,7 +196,7 @@ class AppCatalogRepositoryImpl @Inject constructor(
         val epochDay = epochMs / MILLIS_PER_DAY
         val timeBucket = ContextualRecommendationEngine.bucketForEpochMs(epochMs)
         val shouldPrune = shouldPruneUsageTables(epochMs)
-        database.withTransaction {
+        transactionExecutor {
             dao.incrementLaunchCount(key.packageName, key.activityClass, key.userSerial, epochMs)
             val prevDaily = dao.getDailyUsage(key.packageName, epochDay)
             dao.upsertDailyUsage(

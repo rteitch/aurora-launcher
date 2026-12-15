@@ -76,7 +76,102 @@ object AppLibraryClassifier {
         "com.google.android.deskclock" to LibraryGroup.UTILITIES,
         "com.android.deskclock" to LibraryGroup.UTILITIES,
         "com.google.android.apps.nbu.files" to LibraryGroup.UTILITIES,
+        // Transsion / Tecno HiOS / Infinix XOS / itel OS defaults
+        "com.sh.smart.caller" to LibraryGroup.UTILITIES,
+        "com.transsion.dialer" to LibraryGroup.UTILITIES,
+        "com.transsion.camera" to LibraryGroup.PHOTO_VIDEO,
+        "com.transsion.phoenix" to LibraryGroup.UTILITIES,
+        "com.transsion.messaging" to LibraryGroup.SOCIAL,
+        "com.transsion.deskclock" to LibraryGroup.UTILITIES,
+        "com.transsion.calendar" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.transsion.contacts" to LibraryGroup.SOCIAL,
+        "com.transsion.filemanagerx" to LibraryGroup.UTILITIES,
+        "com.transsion.calculator" to LibraryGroup.UTILITIES,
+        "com.transsion.soundrecorder" to LibraryGroup.UTILITIES,
+        "com.transsion.magicshow" to LibraryGroup.ENTERTAINMENT,
+        "com.transsion.fmradio" to LibraryGroup.ENTERTAINMENT,
+        "com.transsion.email" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.transsion.notes" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.transsion.phonemaster" to LibraryGroup.UTILITIES,
+        "com.transsion.compass" to LibraryGroup.UTILITIES,
+        "com.transsion.gallery" to LibraryGroup.PHOTO_VIDEO,
+        "com.gallery20" to LibraryGroup.PHOTO_VIDEO,
+        // Samsung One UI defaults
+        "com.samsung.android.dialer" to LibraryGroup.UTILITIES,
+        "com.samsung.android.messaging" to LibraryGroup.SOCIAL,
+        "com.samsung.android.app.contacts" to LibraryGroup.SOCIAL,
+        "com.sec.android.app.sbrowser" to LibraryGroup.UTILITIES,
+        "com.sec.android.app.camera" to LibraryGroup.PHOTO_VIDEO,
+        "com.sec.android.gallery3d" to LibraryGroup.PHOTO_VIDEO,
+        "com.sec.android.app.clockpackage" to LibraryGroup.UTILITIES,
+        "com.samsung.android.calendar" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.samsung.android.app.notes" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.samsung.android.email.provider" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.sec.android.app.popupcalculator" to LibraryGroup.UTILITIES,
+        "com.sec.android.app.myfiles" to LibraryGroup.UTILITIES,
+        "com.sec.android.app.voicenote" to LibraryGroup.UTILITIES,
+        "com.sec.android.app.samsungapps" to LibraryGroup.UTILITIES,
+        // Xiaomi HyperOS / MIUI defaults
+        "com.miui.dialer" to LibraryGroup.UTILITIES,
+        "com.miui.mms" to LibraryGroup.SOCIAL,
+        "com.android.mms" to LibraryGroup.SOCIAL,
+        "com.mi.globalbrowser" to LibraryGroup.UTILITIES,
+        "com.miui.gallery" to LibraryGroup.PHOTO_VIDEO,
+        "com.miui.clock" to LibraryGroup.UTILITIES,
+        "com.xiaomi.calendar" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.miui.notes" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.xiaomi.email" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.miui.calculator" to LibraryGroup.UTILITIES,
+        "com.mi.android.globalFileexplorer" to LibraryGroup.UTILITIES,
+        "com.miui.player" to LibraryGroup.ENTERTAINMENT,
+        "com.miui.videoplayer" to LibraryGroup.ENTERTAINMENT,
+        "com.xiaomi.mipicks" to LibraryGroup.UTILITIES,
+        // Oppo / OnePlus / Realme (ColorOS / OxygenOS / Oplus) defaults
+        "com.oplus.dialer" to LibraryGroup.UTILITIES,
+        "com.coloros.dialer" to LibraryGroup.UTILITIES,
+        "com.oneplus.dialer" to LibraryGroup.UTILITIES,
+        "com.oplus.mms" to LibraryGroup.SOCIAL,
+        "com.coloros.mms" to LibraryGroup.SOCIAL,
+        "com.oneplus.mms" to LibraryGroup.SOCIAL,
+        "com.oplus.contacts" to LibraryGroup.SOCIAL,
+        "com.heytap.browser" to LibraryGroup.UTILITIES,
+        "com.oplus.camera" to LibraryGroup.PHOTO_VIDEO,
+        "com.oppo.camera" to LibraryGroup.PHOTO_VIDEO,
+        "com.oneplus.camera" to LibraryGroup.PHOTO_VIDEO,
+        "com.oplus.gallery3d" to LibraryGroup.PHOTO_VIDEO,
+        "com.coloros.gallery3d" to LibraryGroup.PHOTO_VIDEO,
+        "com.oneplus.gallery" to LibraryGroup.PHOTO_VIDEO,
+        "com.coloros.alarmclock" to LibraryGroup.UTILITIES,
+        "com.oplus.alarmclock" to LibraryGroup.UTILITIES,
+        "com.oneplus.deskclock" to LibraryGroup.UTILITIES,
+        "com.coloros.calendar" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.oplus.calendar" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.coloros.calculator" to LibraryGroup.UTILITIES,
+        "com.oneplus.calculator" to LibraryGroup.UTILITIES,
+        "com.coloros.filemanager" to LibraryGroup.UTILITIES,
+        "com.oplus.filemanager" to LibraryGroup.UTILITIES,
+        "com.oneplus.filemanager" to LibraryGroup.UTILITIES,
+        "com.coloros.soundrecorder" to LibraryGroup.UTILITIES,
+        "com.oneplus.soundrecorder" to LibraryGroup.UTILITIES,
+        // Vivo FuntouchOS / OriginOS defaults
+        "com.vivo.dialer" to LibraryGroup.UTILITIES,
+        "com.vivo.message" to LibraryGroup.SOCIAL,
+        "com.vivo.contacts" to LibraryGroup.SOCIAL,
+        "com.vivo.browser" to LibraryGroup.UTILITIES,
+        "com.vivo.camera" to LibraryGroup.PHOTO_VIDEO,
+        "com.vivo.gallery" to LibraryGroup.PHOTO_VIDEO,
+        "com.vivo.alarmclock" to LibraryGroup.UTILITIES,
+        "com.bbk.calendar" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.vivo.calendar" to LibraryGroup.PRODUCTIVITY_FINANCE,
+        "com.vivo.calculator" to LibraryGroup.UTILITIES,
+        "com.vivo.filemanager" to LibraryGroup.UTILITIES,
+        "com.vivo.soundrecorder" to LibraryGroup.UTILITIES,
+        "com.vivo.notes" to LibraryGroup.PRODUCTIVITY_FINANCE,
     )
+
+    private val exactPackageMapLower: Map<String, LibraryGroup> = exactPackageMap.entries.associate { (pkg, group) ->
+        pkg.lowercase(Locale.ROOT) to group
+    }
 
     fun classify(
         packageName: String,
@@ -97,7 +192,7 @@ object AppLibraryClassifier {
         }
 
         val normalizedPkg = packageName.lowercase(Locale.ROOT)
-        exactPackageMap[packageName]?.let { return it }
+        (exactPackageMap[packageName] ?: exactPackageMapLower[normalizedPkg])?.let { return it }
 
         when {
             normalizedPkg.contains(".game") || normalizedPkg.startsWith("com.supercell.") ||
@@ -114,6 +209,9 @@ object AppLibraryClassifier {
                 normalizedPkg.contains("mail") ->
                 return LibraryGroup.PRODUCTIVITY_FINANCE
 
+            normalizedPkg == "com.palmstore" || normalizedPkg.startsWith("com.palmstore.") ->
+                return LibraryGroup.UTILITIES
+
             normalizedPkg.contains("shop") || normalizedPkg.contains("store") && !normalizedPkg.contains("vending") ||
                 normalizedPkg.contains("ecommerce") ->
                 return LibraryGroup.SHOPPING
@@ -127,12 +225,15 @@ object AppLibraryClassifier {
                 return LibraryGroup.ENTERTAINMENT
 
             normalizedPkg.contains("chat") || normalizedPkg.contains("messenger") ||
-                normalizedPkg.contains("social") ->
+                normalizedPkg.contains("messaging") || normalizedPkg.contains("contacts") ||
+                normalizedPkg.endsWith(".mms") || normalizedPkg.contains("social") ->
                 return LibraryGroup.SOCIAL
 
             normalizedPkg.contains("settings") || normalizedPkg.contains("calculator") ||
                 normalizedPkg.contains("clock") || normalizedPkg.contains("file") ||
-                normalizedPkg.contains("browser") || normalizedPkg.contains("chrome") ->
+                normalizedPkg.contains("browser") || normalizedPkg.contains("chrome") ||
+                normalizedPkg.contains("dialer") || normalizedPkg.contains("caller") ||
+                normalizedPkg.contains("recorder") || normalizedPkg.startsWith("com.itel.") ->
                 return LibraryGroup.UTILITIES
         }
 

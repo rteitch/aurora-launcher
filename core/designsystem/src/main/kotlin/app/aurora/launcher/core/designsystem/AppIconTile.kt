@@ -39,11 +39,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -78,6 +80,8 @@ enum class WallpaperLabelBackdropMode {
     LIGHT_WALLPAPER_SHADOW,
     SCRIM_PILL,
 }
+
+val LocalEditJiggleAngle = staticCompositionLocalOf<State<Float>?> { null }
 
 internal const val APP_ICON_PRESSED_SCALE = 0.93f
 
@@ -151,19 +155,22 @@ fun AppIconTile(
     val isMonochrome = effectiveStyle == IconVisualStyle.MONOCHROME
 
     // Jiggle runs only during user-activated EditMode and stops when Reduce Motion is enabled (E26, R-19)
-    val rotationAnim = if (isEditMode && !reduceMotion) {
-        val transition = rememberInfiniteTransition(label = "editJiggle")
-        transition.animateFloat(
-            initialValue = -1.6f,
-            targetValue = 1.6f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 135, easing = EaseInOutSine),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "jiggleDegrees",
-        )
-    } else {
-        null
+    val sharedJiggle = if (isEditMode && !reduceMotion) LocalEditJiggleAngle.current else null
+    val rotationAnim = when {
+        !isEditMode || reduceMotion -> null
+        sharedJiggle != null -> sharedJiggle
+        else -> {
+            val transition = rememberInfiniteTransition(label = "editJiggle")
+            transition.animateFloat(
+                initialValue = -1.6f,
+                targetValue = 1.6f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 135, easing = EaseInOutSine),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "jiggleDegrees",
+            )
+        }
     }
 
     val colorFilter: ColorFilter? = remember(isSuspendedOrPaused, isMonochrome) {
@@ -493,7 +500,7 @@ fun AppIconTile(
                     onClick = onRemoveClick,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .offset(x = (-10).dp, y = (-10).dp),
+                        .offset(x = (-8).dp, y = (-8).dp),
                 )
             } else if (badgeCount > 0) {
                 val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()

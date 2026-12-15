@@ -3,9 +3,9 @@
   <h1>Aurora Launcher</h1>
   <p>A fast, zero-telemetry native Android home launcher built with Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.9.0/aurora-launcher-v2.9.0.apk"><strong>Download APK v2.9.0 (GitHub Release)</strong></a>
+    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.10.0/aurora-launcher-v2.10.0.apk"><strong>Download APK v2.10.0 (GitHub Release)</strong></a>
     &nbsp;&middot;&nbsp;
-    <a href="releases/aurora-launcher-v2.9.0.apk"><strong>Repository APK Mirror</strong></a>
+    <a href="releases/aurora-launcher-v2.10.0.apk"><strong>Repository APK Mirror</strong></a>
     &nbsp;&middot;&nbsp;
     <a href="DESIGN.md"><strong>Design System</strong></a>
     &nbsp;&middot;&nbsp;
@@ -21,18 +21,41 @@ Aurora Launcher organizes installed Android apps into a calm spatial grid with c
 
 ## Release Package
 
-Download and install the signed `v2.9.0` (`versionCode = 24`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
+Download and install the signed `v2.10.0` (`versionCode = 25`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
 
 | Edition | Download Asset | Size and SHA-256 (measured) | Play Protect Sideload Compatibility |
 | :--- | :--- | :--- | :--- |
-| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.9.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.9.0/aurora-launcher-v2.9.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.9.0.apk) | `3.25 MB` (`3,404,243` bytes)<br />`2157fef7b6630c965259800a1494667d2bea35fae254f9b1d22981649d9db73f` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
-| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.9.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.9.0/aurora-launcher-v2.9.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.9.0-full.apk) | `3.25 MB` (`3,404,399` bytes)<br />`04432f9c42af74ed567f5365598709843b648bf214e91eaf9968d338d9967af4` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.9.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
+| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.10.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.10.0/aurora-launcher-v2.10.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.10.0.apk) | `3.36 MB` (`3,520,871` bytes)<br />`f8309e99231c03d1f22ebeaf836221a7ff33b78d066f340c6bdbefe0c5fc04f8` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
+| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.10.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.10.0/aurora-launcher-v2.10.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.10.0-full.apk) | `3.37 MB` (`3,537,415` bytes)<br />`c35ab98b7acc4e628fb575448515f2b431547db0985038014b8d8fd2fe218e08` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.10.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
 
 On first installation from GitHub, Android Play Protect may show a standard unrecognized-developer prompt because the open-source signing key is distributed outside Google Play. Tap **More details** and choose **Install anyway** to finish installing. Devices upgrading from debug-signed `v1.1.0` must uninstall `v1.1.0` once before installing release-signed versions.
 
 ## Application Screenshots
 
 All screenshots below were captured from the running application on an Android 17 (`ps16k`, `16,384` byte page size) device image (measured).
+
+### v2.10.0 Highlights: 11 Offline iOS Widgets, Desktop-Style Page Sort, Smooth Full-Icon Drag & OEM/HiOS Compatibility
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/91_v210_ios_widgets_home_suite.png" width="195" alt="Home screen displaying expanded offline iOS widgets including World Clock, Photos, Focus Timer Pomodoro ring, Countdown, and Quick Controls" /><br />
+      <sub><strong>11 Offline iOS Widgets</strong><br />Adds World Clock, Photos, Music &amp; Media, Focus Timer, Countdown, and Quick Controls on Home.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/92_v210_edit_mode_page_sort.png" width="195" alt="Edit Mode showing refined corner minus badges and the Sort Page 1 desktop-style sheet with Name A to Z, Z to A, By Category, Fill Gaps, and Tidy All Pages options" /><br />
+      <sub><strong>Desktop-Style Page Sort</strong><br />Sort the active page A-Z, Z-A, by Category, Fill Gaps, or Tidy All Pages with full Undo support.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/93_v210_ios_widget_gallery_expanded.png" width="195" alt="Expanded Widget Picker gallery showcasing live previews and size chips for Photos, Music and Media, Focus Timer, Countdown, and Quick Controls" /><br />
+      <sub><strong>Expanded Widget Gallery</strong><br />Live offline previews, size chips (2x2, 4x2, 4x4), and one-tap placement across all 11 built-in widgets.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/94_v210_system_live_wallpaper_sheet.png" width="195" alt="Wallpapers and Style quick sheet showing System and Live Wallpaper card with extracted WallpaperColors gradient preview and direct Device and Live Wallpaper picker buttons" /><br />
+      <sub><strong>System &amp; Live Wallpapers</strong><br />Automatic Device, HiOS, and Live Wallpaper picker switching with extracted WallpaperColors preview.</sub>
+    </td>
+  </tr>
+</table>
 
 ### v2.9.0 Highlights: Native iOS-Style Widgets, Spring Physics, 1-Tap Back & Lossless Crisp Icons
 
@@ -519,6 +542,7 @@ All screenshots below were captured from the running application on an Android 1
 
 ## Core Capabilities
 
+- **11 Offline iOS Widgets, Desktop-Style Page Sort, Smooth Full-Icon Drag & OEM/HiOS Compatibility (v2.10.0).** Expands the zero-setup built-in offline iOS widget suite to 11 widgets by adding `World Clock`, `Photos`, `Music & Media`, `Focus Timer`, `Countdown`, and `Quick Controls` alongside `Clock`, `Calendar`, `Batteries & Device`, `App Suggestions`, and `Quick Notes`. Adds Edit Mode desktop-style current-page Sort (`Name A to Z`, `Name Z to A`, `By Category`, `Fill Gaps (This Page)`, and `Tidy All Pages`) while keeping widgets pinned in place with atomic `Undo` and `Redo` support. Upgrades Edit Mode drag to smooth full-icon tracking via `PointerEventPass.Initial`, GPU-layer drag ghost, live drop target highlight, spring icon repositioning, and refined corner remove badges. Fixes Play Store duplicate-install icon races, adds dynamic OEM/HiOS default app resolution with a 6-tier blank-icon fallback pipeline, adds Android 11+ `<queries>` for OEM/HiOS `AppWidgetProvider` discovery, and automatically switches to Device, HiOS, or Live Wallpaper pickers with an extracted `WallpaperColors` preview (measured).
 - **Two-Tier Edit Mode, Opaque Page Manager, Pill Widget Picker & Landscape Proportion Polish (v2.5).** Splits Edit Mode into an uncluttered top bar (`Undo`, `Redo`, `Settings`, full unclipped `Done`) and a sleek labeled bottom bar (`Widgets`, `Wallpaper`, `Pages`, `Tidy`) above the Dock, upgrades `Edit Pages` to a fully opaque theme-adaptive backdrop with zero bleed-through, item count badges, and tap-card direct page jump, adds swipe-down-to-dismiss + circular frosted pill search + compact span/tonal `+ Add` footers to the Widget Picker, compacts Onboarding with a single-line privacy capsule right under the subtitle, tightens Quick Actions with a bottom scroll-fade so `Move to position...` sits above the fold, adds a battery percentage pill to inline `SmartGlanceHeader`, and centers phone landscape grids with an unclipped `"Search..."` inline pill (measured).
 - **Live Onboarding Preview, Icon Quick Actions, Focus List A-Z Rail & Tactile Overlays (v2.4).** Promotes portrait `LiveHomePreviewCard` into Onboarding and Settings, upgrades icon Quick Actions with a 32dp thumbnail header, uniform compact action tiles, leading icons, and grouped sections, adds a slim right-edge A-Z Quick Index Rail + inline All Apps + Date/Battery parity to `Focus List` (with page dots hidden), anchors Spotlight near the bottom above the keyboard when Bottom Search Pill is enabled with a frosted pill input and swipe-down handle, compacts Quick Controls with live time/battery + single-row Brightness permission + swipe-up handle, balances 1-2 app App Library category cards with count badges and modal pull-down dismiss, adds per-app swipe-up micro-indicators on icons, and introduces in-folder `+ Add Apps` multi-select with swipe-down dismiss (measured).
 - **Floating Shadow Typography, Airy Focus List & Quick Wallpaper Sheet (v2.3).** Replaces heavy dark label sticker pills on procedural wallpapers with crisp contrast-aware floating shadow text, lightens `Focus List` into floating Niagara-style rows with `BlendMode.DstIn` edge fade, adds a live long-press `Wallpapers & Style` bottom sheet directly on Home, deduplicates top/bottom search bars in `Classic Grid`, strengthens `Liquid Glass` diagonal sheen and `EditorialDepthClockHeader` ridge overlap, tops up Spotlight recommendations into balanced 4 or 8 app grids, adds Settings search + jump pills + `Live Home Preview`, and symmetrically reflows `4x6` layouts into `6x5` tablet grids (measured).
@@ -546,7 +570,7 @@ All screenshots below were captured from the running application on an Android 1
 - **Edge Gesture Isolation During Drag.** Workspace edge drag zones apply dynamic 200dp `Modifier.systemGestureExclusion()` bounds. Prevents accidental Android back navigation gestures during icon reordering (verified).
 - **Folder Child Extraction & Auto-Dissolution.** Moving an item out of a folder safely relocates it to the nearest available desktop slot. When a folder reaches a single remaining item, it automatically dissolves back into a clean desktop item without orphan entries (verified).
 - **Resilient Notification Badge Auto-Rebind.** Automatically invokes `requestRebind` when the listener disconnects or the launcher resumes from background, keeping unread notification count badges synchronized (verified).
-- **Comprehensive Automated Test Coverage.** Full unit test coverage across 14 module suites with 308 unique unit tests (331 test executions across `fullDebug`, `sideloadDebug`, library `debug`, and `:core:model` targets) validating engines, WCAG contrast, Room v1 to v2 migration, depth tilt/icon crispness, layout metrics, Settings search, Focus List A-Z index, overlay gestures, repositories, viewmodels, and platform gateways (measured).
+- **Comprehensive Automated Test Coverage.** Full unit test coverage across 14 module suites with 387 unique unit tests (419 test executions across 43 JUnit XML files spanning `fullDebug`, `sideloadDebug`, library `debug`, and `:core:model` targets) validating engines, desktop page sort, Play Store install deduplication, OEM/HiOS platform fallbacks, 11 built-in iOS widgets, WCAG contrast, Room v1 to v2 migration, depth tilt/icon crispness, layout metrics, Settings search, Focus List A-Z index, overlay gestures, repositories, viewmodels, and platform gateways (measured).
 - **Cross-Page Drag & Drop with Edge Dwell Paging.** Holding a dragged icon within 48dp of the screen edge for 400ms automatically flips to the adjacent page with haptic feedback. Dwelling at the right edge of the last page for 550ms dynamically creates and flips to a brand-new page.
 - **Smart Glance Header Deletion & Restoration.** The primary Page 1 Smart Glance Header includes a circular red minus button during Edit Mode to delete it cleanly. The header can be restored at any time as a first-party widget from the widget gallery.
 - **Workspace Undo & Redo History.** Edit Mode features dedicated Undo and Redo toolbar buttons. Every drag-drop move, tidy reflow, widget resize, and page mutation can be stepped backward or forward with atomic workspace snapshots.

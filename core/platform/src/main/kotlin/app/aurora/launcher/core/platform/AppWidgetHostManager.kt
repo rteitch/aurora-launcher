@@ -102,6 +102,20 @@ open class AppWidgetHostManager(
 
     companion object {
         const val HOST_ID = 1024
+        internal const val WIDGET_PREVIEW_FALLBACK_DENSITY = DisplayMetrics.DENSITY_XHIGH
+        internal const val HOST_CATEGORY_HOME_SCREEN = AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN
+
+        internal fun deduplicateAndSortCandidates(
+            candidates: List<WidgetProviderCandidate>,
+        ): List<WidgetProviderCandidate> {
+            val seen = LinkedHashMap<ComponentKey, WidgetProviderCandidate>()
+            for (candidate in candidates) {
+                seen.putIfAbsent(candidate.provider, candidate)
+            }
+            return seen.values.sortedWith(
+                compareBy({ it.appLabel.lowercase() }, { it.widgetLabel.lowercase() }),
+            )
+        }
     }
 
     private val appWidgetManager: AppWidgetManager? by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -228,11 +242,18 @@ open class AppWidgetHostManager(
     ): Boolean {
         if (appWidgetId <= 0 || AuroraBuiltInWidget.isBuiltIn(candidate.provider)) return false
         systemCallAttempts.incrementAndGet()
+        val manager = appWidgetManager ?: return false
         return safeSystemCall {
             val provider = ComponentName(candidate.provider.packageName, candidate.provider.activityClass)
             val handle = userManager?.getUserForSerialNumber(candidate.provider.userSerial)
                 ?: android.os.Process.myUserHandle()
-            appWidgetManager?.bindAppWidgetIdIfAllowed(appWidgetId, handle, provider, null) ?: false
+            val options = Bundle().apply {
+                putInt(
+                    AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY,
+                    HOST_CATEGORY_HOME_SCREEN,
+                )
+            }
+            manager.bindAppWidgetIdIfAllowed(appWidgetId, handle, provider, options)
         }.getOrNull() ?: false
     }
 
@@ -243,10 +264,17 @@ open class AppWidgetHostManager(
         val provider = ComponentName(candidate.provider.packageName, candidate.provider.activityClass)
         val handle = userManager?.getUserForSerialNumber(candidate.provider.userSerial)
             ?: android.os.Process.myUserHandle()
+        val options = Bundle().apply {
+            putInt(
+                AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY,
+                HOST_CATEGORY_HOME_SCREEN,
+            )
+        }
         return Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, provider)
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, handle)
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_OPTIONS, options)
         }
     }
 
@@ -326,9 +354,21 @@ open class AppWidgetHostManager(
         val providerComp = info.provider ?: return@safeSystemCall null
         val profile = info.profile
         val serial = userManager?.getSerialNumberForUser(profile) ?: 0L
-        val appInfo = pm.getApplicationInfo(providerComp.packageName, 0)
-        val appLabel = pm.getApplicationLabel(appInfo).toString()
-        val widgetLabel = info.loadLabel(pm)?.toString().takeUnless { it.isNullOrBlank() } ?: appLabel
+        val appLabel = safeSystemCall {
+            val appInfo = pm.getApplicationInfo(providerComp.packageName, 0)
+            pm.getApplicationLabel(appInfo).toString()
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                safeSystemCall {
+                    info.activityInfo?.applicationInfo?.let { pm.getApplicationLabel(it).toString() }
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            ?: safeSystemCall { info.loadLabel(pm)?.toString() }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: providerComp.packageName
+        val widgetLabel = safeSystemCall { info.loadLabel(pm)?.toString() }.getOrNull()
+            .takeUnless { it.isNullOrBlank() } ?: appLabel
         val description = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             info.loadDescription(ctx)?.toString().orEmpty()
         } else {
@@ -403,18 +443,38 @@ open class AppWidgetHostManager(
 
     private val providerInfoCache = ConcurrentHashMap<ComponentKey, AppWidgetProviderInfo>()
 
+    private fun queryAllProviderInfos(): List<AppWidgetProviderInfo> {
+        val manager = appWidgetManager ?: return emptyList()
+        val collected = ArrayList<AppWidgetProviderInfo>()
+        val profiles = safeSystemCall { userManager?.userProfiles }.getOrNull().orEmpty()
+        for (profile in profiles) {
+            val forProfile = safeSystemCall {
+                manager.getInstalledProvidersForProfile(profile)
+            }.getOrNull().orEmpty()
+            collected.addAll(forProfile)
+        }
+        val defaultProviders = safeSystemCall { manager.installedProviders.orEmpty() }
+            .getOrNull()
+            .orEmpty()
+        collected.addAll(defaultProviders)
+        return collected
+    }
+
     open suspend fun listInstalledProviders(gridSpec: GridSpec): List<WidgetProviderCandidate> =
         withContext(dispatchers?.io ?: Dispatchers.IO) {
-            val providers = safeSystemCall { appWidgetManager?.installedProviders.orEmpty() }
-                .getOrNull()
-                .orEmpty()
-
-            providerInfoCache.clear()
-            providers.mapNotNull { info ->
-                toWidgetCandidate(info, gridSpec)?.also { candidate ->
-                    providerInfoCache[candidate.provider] = info
+            val providers = queryAllProviderInfos()
+            val candidates = ArrayList<WidgetProviderCandidate>(providers.size)
+            val nextInfoCache = LinkedHashMap<ComponentKey, AppWidgetProviderInfo>()
+            for (info in providers) {
+                val candidate = toWidgetCandidate(info, gridSpec) ?: continue
+                if (!nextInfoCache.containsKey(candidate.provider)) {
+                    nextInfoCache[candidate.provider] = info
+                    candidates.add(candidate)
                 }
-            }.sortedWith(compareBy({ it.appLabel.lowercase() }, { it.widgetLabel.lowercase() }))
+            }
+            providerInfoCache.clear()
+            providerInfoCache.putAll(nextInfoCache)
+            deduplicateAndSortCandidates(candidates)
         }
 
     private val previewCache = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
@@ -434,21 +494,27 @@ open class AppWidgetHostManager(
 
         val ctx = context ?: return null
         val info = providerInfoCache[candidate.provider] ?: run {
-            val providers = safeSystemCall { appWidgetManager?.installedProviders.orEmpty() }
-                .getOrNull()
-                .orEmpty()
-            providers.firstOrNull {
+            val providers = queryAllProviderInfos()
+            val exactProfileMatch = providers.firstOrNull {
+                val serial = userManager?.getSerialNumberForUser(it.profile) ?: 0L
+                it.provider?.packageName == candidate.provider.packageName &&
+                    it.provider?.className == candidate.provider.activityClass &&
+                    serial == candidate.provider.userSerial
+            }
+            val matched = exactProfileMatch ?: providers.firstOrNull {
                 it.provider?.packageName == candidate.provider.packageName &&
                     it.provider?.className == candidate.provider.activityClass
-            }?.also { resolved ->
+            }
+            matched?.also { resolved ->
                 providerInfoCache[candidate.provider] = resolved
             }
         } ?: return null
 
-        val drawable = safeSystemCall {
-            info.loadPreviewImage(ctx, DisplayMetrics.DENSITY_MEDIUM)
-                ?: info.loadIcon(ctx, DisplayMetrics.DENSITY_MEDIUM)
-        }.getOrNull() ?: return null
+        val drawable = safeSystemCall { info.loadPreviewImage(ctx, WIDGET_PREVIEW_FALLBACK_DENSITY) }.getOrNull()
+            ?: safeSystemCall { info.loadPreviewImage(ctx, 0) }.getOrNull()
+            ?: safeSystemCall { info.loadIcon(ctx, WIDGET_PREVIEW_FALLBACK_DENSITY) }.getOrNull()
+            ?: safeSystemCall { info.loadIcon(ctx, 0) }.getOrNull()
+            ?: return null
 
         return safeSystemCall {
             val w = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth else 280

@@ -164,11 +164,13 @@ import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.BuiltInWidgetKind
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.CountdownWidgetConfig
 import app.aurora.launcher.core.model.GlassTier
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.PhotoWidgetConfig
 import app.aurora.launcher.core.model.QuickNoteItem
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WidgetStatus
@@ -311,13 +313,21 @@ internal fun computeWidgetResizeBounds(
 
 internal fun classifyBuiltInWidgetCategory(kind: BuiltInWidgetKind): WidgetCategoryFilter = when (kind) {
     BuiltInWidgetKind.IOS_CLOCK,
+    BuiltInWidgetKind.IOS_WORLD_CLOCK,
     BuiltInWidgetKind.IOS_CALENDAR,
+    BuiltInWidgetKind.IOS_FOCUS_TIMER,
+    BuiltInWidgetKind.IOS_COUNTDOWN,
     -> WidgetCategoryFilter.CLOCK
 
     BuiltInWidgetKind.IOS_BATTERIES,
     BuiltInWidgetKind.IOS_APP_SUGGESTIONS,
-    BuiltInWidgetKind.IOS_NOTES,
+    BuiltInWidgetKind.IOS_SHORTCUTS,
     -> WidgetCategoryFilter.SYSTEM
+
+    BuiltInWidgetKind.IOS_PHOTOS,
+    BuiltInWidgetKind.IOS_MEDIA_CONTROLS,
+    BuiltInWidgetKind.IOS_NOTES,
+    -> WidgetCategoryFilter.OTHER
 }
 
 internal fun builtInWidgetSearchKeywords(kind: BuiltInWidgetKind): String = when (kind) {
@@ -326,7 +336,15 @@ internal fun builtInWidgetSearchKeywords(kind: BuiltInWidgetKind): String = when
     BuiltInWidgetKind.IOS_BATTERIES -> "ios aurora batteries battery device ram storage ring baterai"
     BuiltInWidgetKind.IOS_APP_SUGGESTIONS -> "ios aurora siri app suggestions smart grid top apps"
     BuiltInWidgetKind.IOS_NOTES -> "ios aurora quick notes sticky checklist todo catatan"
+    BuiltInWidgetKind.IOS_WORLD_CLOCK -> "ios aurora world clock timezone cities global analog jam dunia kota zona waktu"
+    BuiltInWidgetKind.IOS_PHOTOS -> "ios aurora photos photo picture frame gallery featured foto gambar galeri bingkai"
+    BuiltInWidgetKind.IOS_MEDIA_CONTROLS -> "ios aurora music media now playing audio player controls musik pemutar lagu"
+    BuiltInWidgetKind.IOS_FOCUS_TIMER -> "ios aurora focus timer pomodoro ring fokus waktu"
+    BuiltInWidgetKind.IOS_COUNTDOWN -> "ios aurora countdown days event target date reminder hitung mundur acara tanggal"
+    BuiltInWidgetKind.IOS_SHORTCUTS -> "ios aurora shortcuts quick controls flashlight torch wifi bluetooth camera volume display alarm settings pintasan kontrol cepat senter kamera"
 }
+
+private val BUILT_IN_SEARCH_TOKEN_DELIMITERS = Regex("[^\\p{L}\\p{N}]+")
 
 internal fun filterBuiltInWidgetKinds(
     query: String,
@@ -339,7 +357,14 @@ internal fun filterBuiltInWidgetKinds(
         if (!matchesCategory) return@filter false
         if (q.isEmpty()) return@filter true
         val searchable = "${kind.defaultLabel} ${kind.subtitle} ${kind.className} ${builtInWidgetSearchKeywords(kind)}".lowercase()
-        searchable.contains(q)
+        val queryTokens = q.split(BUILT_IN_SEARCH_TOKEN_DELIMITERS).filter { it.isNotEmpty() }
+        if (queryTokens.isEmpty()) return@filter searchable.contains(q)
+        val wordTokens = searchable.split(BUILT_IN_SEARCH_TOKEN_DELIMITERS).filter { it.isNotEmpty() }
+        if (queryTokens.size == 1 && q.length <= 3 && !q.contains(' ')) {
+            wordTokens.any { it.startsWith(queryTokens[0]) }
+        } else {
+            searchable.contains(q) || queryTokens.all { qt -> wordTokens.any { it.startsWith(qt) } }
+        }
     }
 }
 
@@ -551,6 +576,9 @@ fun WidgetPickerOverlay(
     iconPackPackage: String? = null,
     iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
     quickNotes: List<QuickNoteItem> = emptyList(),
+    worldClockZones: List<String> = emptyList(),
+    countdownWidget: CountdownWidgetConfig = CountdownWidgetConfig(),
+    photoWidget: PhotoWidgetConfig = PhotoWidgetConfig(),
 ) {
     val reduceMotion = AuroraTheme.reduceMotion
 
@@ -1060,6 +1088,9 @@ fun WidgetPickerOverlay(
                                         iconPackPackage = iconPackPackage,
                                         iconOverrides = iconOverrides,
                                         quickNotes = quickNotes,
+                                        worldClockZones = worldClockZones,
+                                        countdownWidget = countdownWidget,
+                                        photoWidget = photoWidget,
                                         onAddBuiltIn = { spanX, spanY ->
                                             if (state.desktopLocked) {
                                                 onShowMessage(lockedNotice)
@@ -1106,6 +1137,29 @@ fun WidgetPickerOverlay(
                                             }
                                         },
                                     )
+                                }
+                            }
+
+                            if (state.isLoading || filteredGroups.isNotEmpty()) {
+                                item(key = "hdr_system_app_widgets", span = { GridItemSpan(maxLineSpan) }) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.widgets_system_section_title),
+                                            style = AuroraTypography.titleSmall,
+                                            color = palette.accent,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.widgets_system_section_note),
+                                            style = AuroraTypography.bodySmall,
+                                            color = palette.onSurfaceSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
 
@@ -1224,6 +1278,9 @@ private fun IosBuiltInWidgetGalleryCard(
     quickNotes: List<QuickNoteItem>,
     onAddBuiltIn: (Int, Int) -> Unit,
     modifier: Modifier = Modifier,
+    worldClockZones: List<String> = emptyList(),
+    countdownWidget: CountdownWidgetConfig = CountdownWidgetConfig(),
+    photoWidget: PhotoWidgetConfig = PhotoWidgetConfig(),
 ) {
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
@@ -1238,6 +1295,12 @@ private fun IosBuiltInWidgetGalleryCard(
         BuiltInWidgetKind.IOS_BATTERIES -> stringResource(WidgetsR.string.ios_widget_batteries_title)
         BuiltInWidgetKind.IOS_APP_SUGGESTIONS -> stringResource(WidgetsR.string.ios_widget_suggestions_title)
         BuiltInWidgetKind.IOS_NOTES -> stringResource(WidgetsR.string.ios_widget_notes_title)
+        BuiltInWidgetKind.IOS_WORLD_CLOCK -> stringResource(R.string.ios_widget_world_clock_title)
+        BuiltInWidgetKind.IOS_PHOTOS -> stringResource(R.string.ios_widget_photos_title)
+        BuiltInWidgetKind.IOS_MEDIA_CONTROLS -> stringResource(R.string.ios_widget_media_title)
+        BuiltInWidgetKind.IOS_FOCUS_TIMER -> stringResource(R.string.ios_widget_timer_title)
+        BuiltInWidgetKind.IOS_COUNTDOWN -> stringResource(R.string.ios_widget_countdown_title)
+        BuiltInWidgetKind.IOS_SHORTCUTS -> stringResource(R.string.ios_widget_shortcuts_title)
     }
     val subtitle = when (kind) {
         BuiltInWidgetKind.IOS_CLOCK -> stringResource(WidgetsR.string.ios_widget_clock_subtitle)
@@ -1245,6 +1308,12 @@ private fun IosBuiltInWidgetGalleryCard(
         BuiltInWidgetKind.IOS_BATTERIES -> stringResource(WidgetsR.string.ios_widget_batteries_subtitle)
         BuiltInWidgetKind.IOS_APP_SUGGESTIONS -> stringResource(WidgetsR.string.ios_widget_suggestions_subtitle)
         BuiltInWidgetKind.IOS_NOTES -> stringResource(WidgetsR.string.ios_widget_notes_subtitle)
+        BuiltInWidgetKind.IOS_WORLD_CLOCK -> stringResource(R.string.ios_widget_world_clock_desc)
+        BuiltInWidgetKind.IOS_PHOTOS -> stringResource(R.string.ios_widget_photos_desc)
+        BuiltInWidgetKind.IOS_MEDIA_CONTROLS -> stringResource(R.string.ios_widget_media_desc)
+        BuiltInWidgetKind.IOS_FOCUS_TIMER -> stringResource(R.string.ios_widget_timer_desc)
+        BuiltInWidgetKind.IOS_COUNTDOWN -> stringResource(R.string.ios_widget_countdown_desc)
+        BuiltInWidgetKind.IOS_SHORTCUTS -> stringResource(R.string.ios_widget_shortcuts_desc)
     }
     val addLabel = stringResource(R.string.widgets_add_compact)
     val addCd = stringResource(
@@ -1312,6 +1381,9 @@ private fun IosBuiltInWidgetGalleryCard(
                         iconPackPackage = iconPackPackage,
                         iconOverrides = iconOverrides,
                         quickNotes = quickNotes,
+                        worldClockZones = worldClockZones,
+                        countdownWidget = countdownWidget,
+                        photoWidget = photoWidget,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -1723,6 +1795,12 @@ fun WidgetHostSlot(
     onToggleQuickNote: (String) -> Unit = {},
     onAddQuickNote: (String) -> Unit = {},
     onDeleteQuickNote: (String) -> Unit = {},
+    worldClockZones: List<String> = emptyList(),
+    countdownWidget: CountdownWidgetConfig = CountdownWidgetConfig(),
+    photoWidget: PhotoWidgetConfig = PhotoWidgetConfig(),
+    onUpdateWorldClockZones: (List<String>) -> Unit = {},
+    onUpdateCountdownWidget: (CountdownWidgetConfig) -> Unit = {},
+    onUpdatePhotoWidget: (PhotoWidgetConfig) -> Unit = {},
 ) {
     val palette = AuroraTheme.palette
     val context = LocalContext.current
@@ -1847,6 +1925,13 @@ fun WidgetHostSlot(
                     onToggleQuickNote = onToggleQuickNote,
                     onAddQuickNote = onAddQuickNote,
                     onDeleteQuickNote = onDeleteQuickNote,
+                    worldClockZones = worldClockZones,
+                    countdownWidget = countdownWidget,
+                    photoWidget = photoWidget,
+                    onUpdateWorldClockZones = onUpdateWorldClockZones,
+                    onUpdateCountdownWidget = onUpdateCountdownWidget,
+                    onUpdatePhotoWidget = onUpdatePhotoWidget,
+                    onShowMessage = reportFeedback,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -2381,6 +2466,12 @@ fun WidgetStackSlot(
     onToggleQuickNote: (String) -> Unit = {},
     onAddQuickNote: (String) -> Unit = {},
     onDeleteQuickNote: (String) -> Unit = {},
+    worldClockZones: List<String> = emptyList(),
+    countdownWidget: CountdownWidgetConfig = CountdownWidgetConfig(),
+    photoWidget: PhotoWidgetConfig = PhotoWidgetConfig(),
+    onUpdateWorldClockZones: (List<String>) -> Unit = {},
+    onUpdateCountdownWidget: (CountdownWidgetConfig) -> Unit = {},
+    onUpdatePhotoWidget: (PhotoWidgetConfig) -> Unit = {},
 ) {
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
@@ -2487,6 +2578,12 @@ fun WidgetStackSlot(
                     onToggleQuickNote = onToggleQuickNote,
                     onAddQuickNote = onAddQuickNote,
                     onDeleteQuickNote = onDeleteQuickNote,
+                    worldClockZones = worldClockZones,
+                    countdownWidget = countdownWidget,
+                    photoWidget = photoWidget,
+                    onUpdateWorldClockZones = onUpdateWorldClockZones,
+                    onUpdateCountdownWidget = onUpdateCountdownWidget,
+                    onUpdatePhotoWidget = onUpdatePhotoWidget,
                 )
             }
         }

@@ -62,6 +62,13 @@ sealed interface DropResolution {
     ) : DropResolution
 }
 
+enum class PageSortOrder {
+    NAME_ASC,
+    NAME_DESC,
+    CATEGORY,
+    COMPACT_GAPS,
+}
+
 object GridOccupancyEngine {
     const val MAX_PAGES: Int = 15
     const val ORPHAN_RETENTION_MS: Long = 7L * 24 * 60 * 60 * 1000
@@ -828,6 +835,112 @@ object GridOccupancyEngine {
         reordered.add(clampedTarget, moved)
         val reindexed = reordered.mapIndexed { idx, page -> page.copy(position = idx) }
         return snapshot.copy(pages = reindexed)
+    }
+
+    /**
+     * Sorts 1x1 movable items (apps, shortcuts, folders) on [pageId] according to [order] while
+     * keeping all widgets and widget stacks anchored in place and leaving all other pages and the
+     * dock untouched. Returns [snapshot] unchanged if no item's cell coordinates change.
+     */
+    fun sortPageItems(
+        snapshot: WorkspaceSnapshot,
+        pageId: PageId,
+        order: PageSortOrder,
+        labelByItemId: Map<ItemId, String> = emptyMap(),
+        categoryByItemId: Map<ItemId, String> = emptyMap(),
+        reservePage0TopRow: Boolean = false,
+    ): WorkspaceSnapshot {
+        val targetPage = snapshot.pages.firstOrNull { it.id == pageId } ?: return snapshot
+        val (anchored, movable) = targetPage.items.partition { item ->
+            item is WorkspaceItem.Widget || item is WorkspaceItem.WidgetStack
+        }
+        if (movable.isEmpty()) return snapshot
+
+        fun fallbackLabel(item: WorkspaceItem): String = when (item) {
+            is WorkspaceItem.Folder -> item.title
+            is WorkspaceItem.PinnedShortcut -> item.label
+            is WorkspaceItem.App -> item.component.packageName.substringAfterLast('.')
+            else -> ""
+        }
+
+        fun resolvedLabel(item: WorkspaceItem): String =
+            labelByItemId[item.id]?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackLabel(item)
+
+        val comparator: Comparator<WorkspaceItem> = when (order) {
+            PageSortOrder.NAME_ASC -> {
+                compareBy<WorkspaceItem, String>(String.CASE_INSENSITIVE_ORDER) { resolvedLabel(it) }
+                    .thenBy { it.id.value }
+            }
+            PageSortOrder.NAME_DESC -> {
+                compareByDescending<WorkspaceItem, String>(String.CASE_INSENSITIVE_ORDER) { resolvedLabel(it) }
+                    .thenBy { it.id.value }
+            }
+            PageSortOrder.CATEGORY -> {
+                compareBy<WorkspaceItem, String>(String.CASE_INSENSITIVE_ORDER) { item ->
+                    categoryByItemId[item.id]?.trim()?.ifEmpty { "ZZZ" }
+                        ?: if (item is WorkspaceItem.Folder) "0_FOLDERS" else "ZZZ"
+                }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { resolvedLabel(it) }
+                    .thenBy { it.id.value }
+            }
+            PageSortOrder.COMPACT_GAPS -> {
+                compareBy<WorkspaceItem>(
+                    { itemDesktopBounds(it)?.second ?: 0 },
+                    { itemDesktopBounds(it)?.first ?: 0 },
+                    { it.id.value },
+                )
+            }
+        }
+
+        val sortedMovable = movable.sortedWith(comparator)
+        val cols = snapshot.gridSpec.columns
+        val rows = snapshot.gridSpec.rows
+        val startRow = if (targetPage.position == 0 && reservePage0TopRow && rows > 1) 1 else 0
+
+        val placed = anchored.toMutableList()
+        for (item in sortedMovable) {
+            val free = findFirstFreeSpan(
+                items = placed,
+                columns = cols,
+                rows = rows,
+                spanX = 1,
+                spanY = 1,
+                minRow = startRow,
+            ) ?: if (startRow > 0) {
+                findFirstFreeSpan(
+                    items = placed,
+                    columns = cols,
+                    rows = rows,
+                    spanX = 1,
+                    spanY = 1,
+                    minRow = 0,
+                )
+            } else {
+                null
+            }
+            if (free != null) {
+                placed.add(rebindDesktopPosition(item, targetPage.id, free.first, free.second))
+            } else {
+                placed.add(item)
+            }
+        }
+
+        val originalCoordsById = targetPage.items.associate { item ->
+            val bounds = itemDesktopBounds(item)
+            item.id to bounds?.let { it.first to it.second }
+        }
+        val anyPositionChanged = placed.any { item ->
+            val bounds = itemDesktopBounds(item)
+            val nextCoords = bounds?.let { it.first to it.second }
+            originalCoordsById[item.id] != nextCoords
+        }
+        if (!anyPositionChanged) return snapshot
+
+        return snapshot.copy(
+            pages = snapshot.pages.map { page ->
+                if (page.id == pageId) page.copy(items = placed) else page
+            },
+        )
     }
 
     private fun normalizeContainerItem(item: WorkspaceItem): WorkspaceItem? = when (item) {

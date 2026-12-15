@@ -11,6 +11,7 @@ import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.PageSortOrder
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import kotlinx.coroutines.flow.Flow
@@ -68,7 +69,8 @@ interface WorkspaceRepository {
         installedApps: List<AppEntry>,
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean = true,
-    )
+        preferredDockKeys: List<ComponentKey> = emptyList(),
+    ): Boolean
     suspend fun applyDrop(snapshot: WorkspaceSnapshot, resolution: DropResolution)
     suspend fun applyDropAndPack(
         snapshot: WorkspaceSnapshot,
@@ -79,7 +81,8 @@ interface WorkspaceRepository {
     suspend fun addAppToHome(
         component: ComponentKey,
         gridSpec: GridSpec,
-        reservePage0TopRow: Boolean = false,
+        reservePage0TopRow: Boolean = true,
+        allowDuplicate: Boolean = false,
     ): Boolean
     suspend fun removeItemFromHome(itemId: ItemId): List<AppWidgetId>
     suspend fun extractChildFromFolder(
@@ -116,6 +119,13 @@ interface WorkspaceRepository {
         reservePage0TopRow: Boolean = false,
     ): Boolean
     suspend fun packWorkspace(gridSpec: GridSpec, reservePage0TopRow: Boolean = false)
+    suspend fun sortPage(
+        pageId: PageId,
+        order: PageSortOrder,
+        labelByItemId: Map<ItemId, String>,
+        categoryByItemId: Map<ItemId, String> = emptyMap(),
+        reservePage0TopRow: Boolean = false,
+    ): Boolean
     suspend fun clearPage0TopRowForSmartHeader(gridSpec: GridSpec) {}
     suspend fun addPage(gridSpec: GridSpec): PageId
     suspend fun addPageIfBelowLimit(gridSpec: GridSpec): PageId? = addPage(gridSpec)

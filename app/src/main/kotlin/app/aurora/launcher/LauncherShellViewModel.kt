@@ -1,6 +1,7 @@
 package app.aurora.launcher
 
 import android.content.ComponentCallbacks2
+import android.content.Intent
 import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -18,6 +19,7 @@ import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.CountdownWidgetConfig
 import app.aurora.launcher.core.model.GlassTier
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
@@ -25,6 +27,7 @@ import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.PhotoWidgetConfig
 import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.QuickNoteItem
 import app.aurora.launcher.core.model.ShellOverlay
@@ -33,6 +36,7 @@ import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.ControlPanelGateway
+import app.aurora.launcher.core.platform.DefaultAppResolver
 import app.aurora.launcher.core.platform.HardwareEnvironmentSignals
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
@@ -40,6 +44,7 @@ import app.aurora.launcher.core.platform.LauncherAppsGateway
 import app.aurora.launcher.core.platform.NotificationBadgeGateway
 import app.aurora.launcher.core.platform.NotificationBadgeStore
 import app.aurora.launcher.core.platform.RoleGateway
+import app.aurora.launcher.core.platform.SystemWallpaperPreviewInfo
 import app.aurora.launcher.core.platform.WallpaperGateway
 import app.aurora.launcher.feature.settings.SettingsSection
 import dagger.Lazy
@@ -89,6 +94,7 @@ data class ShellUiState(
     val homeButtonSignal: Int = 0,
     val snackbarMessage: String? = null,
     val systemWallpaperIsLight: Boolean? = null,
+    val systemWallpaperPreview: SystemWallpaperPreviewInfo = SystemWallpaperPreviewInfo(),
     val isCustomWallpaperAvailable: Boolean = false,
     val iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
     val settingsInitialSection: SettingsSection? = null,
@@ -114,6 +120,7 @@ class LauncherShellViewModel @Inject constructor(
     private val launcherAppsGateway: LauncherAppsGateway,
     private val wallpaperGateway: WallpaperGateway,
     private val roleGateway: RoleGateway,
+    private val defaultAppResolver: DefaultAppResolver = DefaultAppResolver(),
     private val launchAppUseCaseProvider: Lazy<LaunchAppUseCase>,
     private val badgeStore: NotificationBadgeStore,
     private val badgeGateway: NotificationBadgeGateway,
@@ -146,6 +153,7 @@ class LauncherShellViewModel @Inject constructor(
     private data class PlatformProbeSnapshot(
         val envSignals: HardwareEnvironmentSignals,
         val systemWallpaperIsLight: Boolean?,
+        val systemWallpaperPreview: SystemWallpaperPreviewInfo,
         val isDefaultHome: Boolean,
         val isCustomWallpaperAvailable: Boolean,
     )
@@ -167,12 +175,14 @@ class LauncherShellViewModel @Inject constructor(
         ),
     )
     private val systemWallpaperIsLightFlow = MutableStateFlow<Boolean?>(null)
+    private val systemWallpaperPreviewFlow = MutableStateFlow(SystemWallpaperPreviewInfo())
     private val defaultHomeStateFlow = MutableStateFlow(false to false)
     private val customWallpaperAvailableFlow = MutableStateFlow(false)
     private val homeSignalFlow = MutableStateFlow(0)
     private val snackbarFlow = MutableStateFlow<String?>(null)
     private val settingsInitialSectionFlow = MutableStateFlow<SettingsSection?>(null)
     private val reflowMutex = Mutex()
+    private val catalogSyncMutex = Mutex()
     private val _biometricPromptFlow = MutableStateFlow<BiometricPromptRequest?>(null)
     val biometricPromptFlow: StateFlow<BiometricPromptRequest?> = _biometricPromptFlow.asStateFlow()
 
@@ -237,6 +247,7 @@ class LauncherShellViewModel @Inject constructor(
         val isDefaultResolved: Boolean,
         val isCustomWallpaperAvailable: Boolean,
         val suggestedApps: List<AppEntry>,
+        val systemWallpaperPreview: SystemWallpaperPreviewInfo,
     )
 
     private val coreSliceFlow = combine(
@@ -247,6 +258,7 @@ class LauncherShellViewModel @Inject constructor(
         defaultHomeStateFlow,
         customWallpaperAvailableFlow,
         suggestedAppsFlow,
+        systemWallpaperPreviewFlow,
     ) { args: Array<Any?> ->
         @Suppress("UNCHECKED_CAST")
         val defaultPair = args[4] as Pair<Boolean, Boolean>
@@ -260,6 +272,7 @@ class LauncherShellViewModel @Inject constructor(
             isDefaultResolved = defaultPair.second,
             isCustomWallpaperAvailable = args[5] as Boolean,
             suggestedApps = args[6] as List<AppEntry>,
+            systemWallpaperPreview = args[7] as SystemWallpaperPreviewInfo,
         )
     }
 
@@ -319,6 +332,7 @@ class LauncherShellViewModel @Inject constructor(
             homeButtonSignal = ui.homeSignal,
             snackbarMessage = snack,
             systemWallpaperIsLight = sysWallLight,
+            systemWallpaperPreview = core.systemWallpaperPreview,
             isCustomWallpaperAvailable = core.isCustomWallpaperAvailable,
             iconOverrides = overrides,
             settingsInitialSection = ui.settingsInitialSection,
@@ -491,7 +505,7 @@ class LauncherShellViewModel @Inject constructor(
         uninstalledPackages: Set<String>,
         overrideSpec: GridSpec? = null,
         reflowIfMismatch: Boolean = false,
-    ) {
+    ) = catalogSyncMutex.withLock {
         val settings = settingsRepository.settings.first()
         val catalog = launcherAppsGateway.queryInstalledCatalog()
         val currentTargetSpec = overrideSpec ?: settings.effectiveGridSpec(isTabletFlow.value)
@@ -511,10 +525,17 @@ class LauncherShellViewModel @Inject constructor(
         if (catalog.isPrivateSpaceLocked) {
             appCatalogRepository.purgePrivateSpaceApps()
         }
-        workspaceRepository.seedInitialWorkspaceIfEmpty(
+        val preferredDockKeys = withContext(dispatchers.io) {
+            defaultAppResolver.resolvePreferredDockKeys(
+                installedApps = catalog.apps,
+                maxSlots = currentTargetSpec.dockSlots,
+            )
+        }
+        val freshlySeeded = workspaceRepository.seedInitialWorkspaceIfEmpty(
             installedApps = catalog.apps,
             gridSpec = currentTargetSpec,
             reservePage0TopRow = settings.showSmartHeaderOnPage1,
+            preferredDockKeys = preferredDockKeys,
         )
         if (reflowIfMismatch) {
             reflowIfOutOfBounds(
@@ -529,12 +550,13 @@ class LauncherShellViewModel @Inject constructor(
         removedWidgetIds
             .filterNot(AuroraBuiltInWidget::isBuiltInId)
             .forEach { widgetHostManager.deleteWidgetId(it.value) }
-        if (newlyInstalled.isNotEmpty() && settings.autoAddNewAppsToHome && !settings.desktopLocked) {
+        if (!freshlySeeded && newlyInstalled.isNotEmpty() && settings.autoAddNewAppsToHome && !settings.desktopLocked) {
             newlyInstalled.forEach { key ->
                 workspaceRepository.addAppToHome(
                     component = key,
                     gridSpec = currentTargetSpec,
                     reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    allowDuplicate = false,
                 )
             }
         }
@@ -609,6 +631,7 @@ class LauncherShellViewModel @Inject constructor(
             val probe = withContext(dispatchers.io) {
                 val env = wallpaperGateway.readEnvironmentSignals()
                 val sysLight = wallpaperGateway.readSystemWallpaperIsLight()
+                val sysPreview = wallpaperGateway.readSystemWallpaperPreviewInfo()
                 val isDefault = roleGateway.isDefaultHomeLauncher()
                 val customAvail = wallpaperGateway.isCustomWallpaperPresent(currentSettings.customWallpaperPath)
                 if (currentSettings.notificationBadgesEnabled && badgeGateway.isNotificationAccessGranted()) {
@@ -617,12 +640,14 @@ class LauncherShellViewModel @Inject constructor(
                 PlatformProbeSnapshot(
                     envSignals = env,
                     systemWallpaperIsLight = sysLight,
+                    systemWallpaperPreview = sysPreview,
                     isDefaultHome = isDefault,
                     isCustomWallpaperAvailable = customAvail,
                 )
             }
             envSignalsFlow.value = probe.envSignals
             systemWallpaperIsLightFlow.value = probe.systemWallpaperIsLight
+            systemWallpaperPreviewFlow.value = probe.systemWallpaperPreview
             defaultHomeStateFlow.value = probe.isDefaultHome to true
             customWallpaperAvailableFlow.value = probe.isCustomWallpaperAvailable
         }
@@ -630,9 +655,12 @@ class LauncherShellViewModel @Inject constructor(
 
     fun refreshSystemWallpaperPolarity() {
         viewModelScope.launch {
-            systemWallpaperIsLightFlow.value = withContext(dispatchers.io) {
-                wallpaperGateway.readSystemWallpaperIsLight()
+            val (isLight, preview) = withContext(dispatchers.io) {
+                wallpaperGateway.readSystemWallpaperIsLight() to
+                    wallpaperGateway.readSystemWallpaperPreviewInfo()
             }
+            systemWallpaperIsLightFlow.value = isLight
+            systemWallpaperPreviewFlow.value = preview
         }
     }
 
@@ -690,6 +718,12 @@ class LauncherShellViewModel @Inject constructor(
     }
 
     fun buildRequestRoleIntent() = roleGateway.createRequestDefaultHomeIntent()
+
+    fun buildSystemWallpaperChooserIntent(chooserTitle: String): Intent =
+        wallpaperGateway.createSystemWallpaperChooserIntent(chooserTitle)
+
+    fun buildLiveWallpaperChooserIntent(): Intent =
+        wallpaperGateway.createLiveWallpaperChooserIntent()
 
     fun openFolder(folderId: ItemId) {
         overlayFlow.value = ShellOverlay.Folder(folderId)
@@ -878,6 +912,44 @@ class LauncherShellViewModel @Inject constructor(
                 } else {
                     cur
                 }
+            }
+        }
+    }
+
+    fun updateWorldClockZones(zones: List<String>) {
+        val cleaned = zones
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(4)
+        viewModelScope.launch {
+            settingsRepository.updateSettings { cur ->
+                if (cur.worldClockZones == cleaned) cur else cur.copy(worldClockZones = cleaned)
+            }
+        }
+    }
+
+    fun updateCountdownWidget(config: CountdownWidgetConfig) {
+        val cleaned = CountdownWidgetConfig(
+            title = config.title.trim().take(48).ifEmpty { "Target Day" },
+            targetEpochDay = config.targetEpochDay,
+            accentIndex = ((config.accentIndex % 4) + 4) % 4,
+        )
+        viewModelScope.launch {
+            settingsRepository.updateSettings { cur ->
+                if (cur.countdownWidget == cleaned) cur else cur.copy(countdownWidget = cleaned)
+            }
+        }
+    }
+
+    fun updatePhotoWidget(config: PhotoWidgetConfig) {
+        val cleaned = PhotoWidgetConfig(
+            imagePath = config.imagePath?.trim()?.takeIf { it.isNotEmpty() },
+            caption = config.caption.trim().take(60),
+        )
+        viewModelScope.launch {
+            settingsRepository.updateSettings { cur ->
+                if (cur.photoWidget == cleaned) cur else cur.copy(photoWidget = cleaned)
             }
         }
     }

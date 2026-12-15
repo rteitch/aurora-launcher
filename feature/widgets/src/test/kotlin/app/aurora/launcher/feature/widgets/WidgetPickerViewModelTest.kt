@@ -405,11 +405,47 @@ class WidgetPickerViewModelTest {
         }
         advanceUntilIdle()
 
+        assertEquals(11, BuiltInWidgetKind.entries.size)
         assertEquals(BuiltInWidgetKind.entries, viewModel.uiState.value.builtInWidgets)
 
         viewModel.updateQuery("clock")
         advanceUntilIdle()
-        assertEquals(listOf(BuiltInWidgetKind.IOS_CLOCK), viewModel.uiState.value.builtInWidgets)
+        assertEquals(
+            listOf(BuiltInWidgetKind.IOS_CLOCK, BuiltInWidgetKind.IOS_WORLD_CLOCK),
+            viewModel.uiState.value.builtInWidgets,
+        )
+
+        viewModel.updateQuery("world clock")
+        advanceUntilIdle()
+        assertEquals(listOf(BuiltInWidgetKind.IOS_WORLD_CLOCK), viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("jam dunia")
+        advanceUntilIdle()
+        assertEquals(listOf(BuiltInWidgetKind.IOS_WORLD_CLOCK), viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("photos")
+        advanceUntilIdle()
+        assertEquals(listOf(BuiltInWidgetKind.IOS_PHOTOS), viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("musik")
+        advanceUntilIdle()
+        assertEquals(listOf(BuiltInWidgetKind.IOS_MEDIA_CONTROLS), viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("timer")
+        advanceUntilIdle()
+        assertEquals(listOf(BuiltInWidgetKind.IOS_FOCUS_TIMER), viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("countdown")
+        advanceUntilIdle()
+        assertTrue(BuiltInWidgetKind.IOS_COUNTDOWN in viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("hitung mundur")
+        advanceUntilIdle()
+        assertEquals(listOf(BuiltInWidgetKind.IOS_COUNTDOWN), viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("senter")
+        advanceUntilIdle()
+        assertEquals(listOf(BuiltInWidgetKind.IOS_SHORTCUTS), viewModel.uiState.value.builtInWidgets)
 
         viewModel.updateQuery("RAM")
         advanceUntilIdle()
@@ -428,18 +464,31 @@ class WidgetPickerViewModelTest {
         assertTrue(viewModel.uiState.value.builtInWidgets.isEmpty())
 
         assertEquals(
-            listOf(BuiltInWidgetKind.IOS_CLOCK, BuiltInWidgetKind.IOS_CALENDAR),
+            listOf(
+                BuiltInWidgetKind.IOS_CLOCK,
+                BuiltInWidgetKind.IOS_CALENDAR,
+                BuiltInWidgetKind.IOS_WORLD_CLOCK,
+                BuiltInWidgetKind.IOS_FOCUS_TIMER,
+                BuiltInWidgetKind.IOS_COUNTDOWN,
+            ),
             filterBuiltInWidgetKinds("", WidgetCategoryFilter.CLOCK),
         )
         assertEquals(
             listOf(
                 BuiltInWidgetKind.IOS_BATTERIES,
                 BuiltInWidgetKind.IOS_APP_SUGGESTIONS,
-                BuiltInWidgetKind.IOS_NOTES,
+                BuiltInWidgetKind.IOS_SHORTCUTS,
             ),
             filterBuiltInWidgetKinds("", WidgetCategoryFilter.SYSTEM),
         )
-        assertTrue(filterBuiltInWidgetKinds("", WidgetCategoryFilter.OTHER).isEmpty())
+        assertEquals(
+            listOf(
+                BuiltInWidgetKind.IOS_NOTES,
+                BuiltInWidgetKind.IOS_PHOTOS,
+                BuiltInWidgetKind.IOS_MEDIA_CONTROLS,
+            ),
+            filterBuiltInWidgetKinds("", WidgetCategoryFilter.OTHER),
+        )
     }
 
     @Test
@@ -630,6 +679,7 @@ class WidgetPickerViewModelTest {
     @Test
     fun `resolveBuiltInSizePresets and clampBuiltInSpan respect widget and grid limits`() {
         val standardGrid = GridSpec(4, 6, 4)
+        assertEquals(11, BuiltInWidgetKind.entries.size)
         BuiltInWidgetKind.entries.forEach { kind ->
             val presets = resolveBuiltInSizePresets(kind, standardGrid)
             assertEquals(kind.sizePresets, presets)
@@ -640,8 +690,16 @@ class WidgetPickerViewModelTest {
             }
         }
 
+        assertEquals(listOf(2 to 2, 4 to 2), resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_WORLD_CLOCK, standardGrid))
+        assertEquals(listOf(2 to 2, 4 to 2, 4 to 4), resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_PHOTOS, standardGrid))
+        assertEquals(listOf(2 to 2, 4 to 2), resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_MEDIA_CONTROLS, standardGrid))
+        assertEquals(listOf(2 to 2, 4 to 2), resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_FOCUS_TIMER, standardGrid))
+        assertEquals(listOf(2 to 2, 4 to 2), resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_COUNTDOWN, standardGrid))
+        assertEquals(listOf(2 to 2, 4 to 2), resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_SHORTCUTS, standardGrid))
+
         val compactGrid = GridSpec(3, 3, 4)
         assertEquals(listOf(2 to 2), resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_CALENDAR, compactGrid))
+        assertEquals(listOf(2 to 2), resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_PHOTOS, compactGrid))
         assertEquals(listOf(3 to 2), resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_APP_SUGGESTIONS, compactGrid))
         assertEquals(4 to 2, clampBuiltInSpan(BuiltInWidgetKind.IOS_CLOCK, spanX = 6, spanY = 4, gridSpec = GridSpec(5, 6, 4)))
     }

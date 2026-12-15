@@ -6,6 +6,7 @@ import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.ContactsAndSettingsSearchGateway
 import app.aurora.launcher.core.platform.ControlPanelGateway
+import app.aurora.launcher.core.platform.DefaultAppResolver
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.LauncherAppsGateway
@@ -78,11 +79,18 @@ object PlatformModule {
 
     @Provides
     @Singleton
+    fun provideDefaultAppResolver(
+        @ApplicationContext context: Context,
+    ): DefaultAppResolver = DefaultAppResolver(context)
+
+    @Provides
+    @Singleton
     fun provideIconCacheAndLoader(
         @ApplicationContext context: Context,
         iconPackGateway: IconPackGateway,
         dispatchers: AuroraDispatchers,
-    ): IconCacheAndLoader = IconCacheAndLoader(context, iconPackGateway, dispatchers)
+        defaultAppResolver: DefaultAppResolver,
+    ): IconCacheAndLoader = IconCacheAndLoader(context, iconPackGateway, dispatchers, defaultAppResolver)
 
     @Provides
     @Singleton

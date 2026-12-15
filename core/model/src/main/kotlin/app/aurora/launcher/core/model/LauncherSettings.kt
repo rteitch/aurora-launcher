@@ -259,6 +259,9 @@ data class LauncherSettings(
     val showBottomSearchPill: Boolean = false,
     val wallpaperAdaptiveAccent: Boolean = true,
     val quickNotes: List<QuickNoteItem> = emptyList(),
+    val worldClockZones: List<String> = emptyList(),
+    val countdownWidget: CountdownWidgetConfig = CountdownWidgetConfig(),
+    val photoWidget: PhotoWidgetConfig = PhotoWidgetConfig(),
 ) {
     fun effectiveIconVisualStyle(): IconVisualStyle =
         iconVisualStyle ?: if (monochromeIcons) IconVisualStyle.MONOCHROME else IconVisualStyle.ORIGINAL

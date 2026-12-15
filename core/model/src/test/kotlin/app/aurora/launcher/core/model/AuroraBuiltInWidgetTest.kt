@@ -16,10 +16,27 @@ class AuroraBuiltInWidgetTest {
     }
 
     @Test
-    fun `allCandidates exposes all five built-in iOS widgets with matching metadata`() {
+    fun `allCandidates exposes all eleven built-in iOS widgets with distinct classNames and valid sizePresets`() {
         val candidates = AuroraBuiltInWidget.allCandidates()
         assertEquals(BuiltInWidgetKind.entries.size, candidates.size)
-        assertEquals(5, candidates.size)
+        assertEquals(11, candidates.size)
+        assertEquals(
+            listOf(
+                BuiltInWidgetKind.IOS_CLOCK,
+                BuiltInWidgetKind.IOS_CALENDAR,
+                BuiltInWidgetKind.IOS_BATTERIES,
+                BuiltInWidgetKind.IOS_APP_SUGGESTIONS,
+                BuiltInWidgetKind.IOS_NOTES,
+                BuiltInWidgetKind.IOS_WORLD_CLOCK,
+                BuiltInWidgetKind.IOS_PHOTOS,
+                BuiltInWidgetKind.IOS_MEDIA_CONTROLS,
+                BuiltInWidgetKind.IOS_FOCUS_TIMER,
+                BuiltInWidgetKind.IOS_COUNTDOWN,
+                BuiltInWidgetKind.IOS_SHORTCUTS,
+            ),
+            BuiltInWidgetKind.entries,
+        )
+        assertEquals(11, BuiltInWidgetKind.entries.map { it.className }.toSet().size)
 
         BuiltInWidgetKind.entries.zip(candidates).forEach { (kind, candidate) ->
             assertEquals(AuroraBuiltInWidget.providerFor(kind), candidate.provider)
@@ -35,6 +52,7 @@ class AuroraBuiltInWidgetTest {
             assertFalse(candidate.hasConfigurationActivity)
             assertTrue(kind.sizePresets.isNotEmpty())
             assertTrue(kind.sizePresets.all { (x, y) -> x in kind.minSpanX..kind.maxSpanX && y in kind.minSpanY..kind.maxSpanY })
+            assertTrue((kind.defaultSpanX to kind.defaultSpanY) in kind.sizePresets)
         }
     }
 
@@ -104,5 +122,53 @@ class AuroraBuiltInWidgetTest {
         val legacyJson = """{"onboardingCompleted":true,"themeMode":"DARK"}"""
         val decodedLegacy = json.decodeFromString<LauncherSettings>(legacyJson)
         assertTrue(decodedLegacy.quickNotes.isEmpty())
+    }
+
+    @Test
+    fun `CountdownWidgetConfig, PhotoWidgetConfig, and worldClockZones serialize cleanly with backward-compatible defaults`() {
+        val defaultCountdown = CountdownWidgetConfig()
+        assertEquals("Target Day", defaultCountdown.title)
+        assertEquals(0L, defaultCountdown.targetEpochDay)
+        assertEquals(0, defaultCountdown.accentIndex)
+
+        val defaultPhoto = PhotoWidgetConfig()
+        assertNull(defaultPhoto.imagePath)
+        assertEquals("", defaultPhoto.caption)
+
+        val defaults = LauncherSettings()
+        assertTrue(defaults.worldClockZones.isEmpty())
+        assertEquals(defaultCountdown, defaults.countdownWidget)
+        assertEquals(defaultPhoto, defaults.photoWidget)
+
+        val zones = listOf("Asia/Jakarta", "Asia/Tokyo", "Europe/London", "America/New_York")
+        val countdown = CountdownWidgetConfig(
+            title = "Launch Day",
+            targetEpochDay = 20_815L,
+            accentIndex = 2,
+        )
+        val photo = PhotoWidgetConfig(
+            imagePath = "/data/user/0/app.aurora.launcher/files/photo_widget.jpg",
+            caption = "Kyoto Dawn",
+        )
+        val configured = defaults.copy(
+            worldClockZones = zones,
+            countdownWidget = countdown,
+            photoWidget = photo,
+        )
+        val decoded = json.decodeFromString<LauncherSettings>(json.encodeToString(configured))
+        assertEquals(zones, decoded.worldClockZones)
+        assertEquals(countdown, decoded.countdownWidget)
+        assertEquals(photo, decoded.photoWidget)
+
+        // Legacy JSON missing new fields decodes to exact defaults
+        val legacyJson = """{"onboardingCompleted":true,"themeMode":"DARK"}"""
+        val decodedLegacy = json.decodeFromString<LauncherSettings>(legacyJson)
+        assertTrue(decodedLegacy.worldClockZones.isEmpty())
+        assertEquals(CountdownWidgetConfig(), decodedLegacy.countdownWidget)
+        assertEquals(PhotoWidgetConfig(), decodedLegacy.photoWidget)
+
+        // Direct config JSON with empty objects uses field defaults
+        assertEquals(CountdownWidgetConfig(), json.decodeFromString<CountdownWidgetConfig>("{}"))
+        assertEquals(PhotoWidgetConfig(), json.decodeFromString<PhotoWidgetConfig>("{}"))
     }
 }

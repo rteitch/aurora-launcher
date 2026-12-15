@@ -28,6 +28,7 @@ import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.NotificationBadgeGateway
 import app.aurora.launcher.core.platform.RoleGateway
+import app.aurora.launcher.core.platform.SystemWallpaperPreviewInfo
 import app.aurora.launcher.core.platform.WallpaperGateway
 import app.aurora.launcher.core.testing.FakeAppCatalogRepository
 import app.aurora.launcher.core.testing.FakeBackupRepository
@@ -82,7 +83,9 @@ class SettingsViewModelTest {
     private class TestWallpaperGateway(
         var importResult: SystemResult<CustomWallpaperImportResult> = SystemResult.Failure("Decode failed"),
         var presentPaths: MutableSet<String> = mutableSetOf(),
-    ) : WallpaperGateway() {
+        var previewInfo: SystemWallpaperPreviewInfo = SystemWallpaperPreviewInfo(),
+        dispatchers: AuroraDispatchers? = null,
+    ) : WallpaperGateway(context = null, dispatchers = dispatchers) {
         var deleteCalls: Int = 0
 
         override suspend fun importCustomWallpaperFromUri(uri: Uri): SystemResult<CustomWallpaperImportResult> = importResult
@@ -93,6 +96,8 @@ class SettingsViewModelTest {
         }
 
         override fun isCustomWallpaperPresent(path: String?): Boolean = path != null && path in presentPaths
+
+        override fun readSystemWallpaperPreviewInfo(): SystemWallpaperPreviewInfo = previewInfo
     }
 
     private class TestBiometricGateway(
@@ -106,7 +111,7 @@ class SettingsViewModelTest {
         appCatalogRepo: FakeAppCatalogRepository = FakeAppCatalogRepository(listOf(hiddenApp)),
         workspaceRepo: FakeWorkspaceRepository = FakeWorkspaceRepository(),
         backupRepo: FakeBackupRepository = FakeBackupRepository(),
-        wallpaperGateway: WallpaperGateway = WallpaperGateway(),
+        wallpaperGateway: WallpaperGateway = WallpaperGateway(null, auroraDispatchers),
         biometricGateway: BiometricAuthGateway = BiometricAuthGateway(),
     ): SettingsViewModel {
         return SettingsViewModel(
@@ -117,12 +122,12 @@ class SettingsViewModelTest {
             backupRepository = backupRepo,
             wallpaperGateway = wallpaperGateway,
             roleGateway = RoleGateway(),
-            iconPackGateway = IconPackGateway(),
-            iconLoader = IconCacheAndLoader(),
+            iconPackGateway = IconPackGateway(null, auroraDispatchers),
+            iconLoader = IconCacheAndLoader(null, null, auroraDispatchers),
             badgeGateway = NotificationBadgeGateway(),
-            contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(),
+            contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(null, auroraDispatchers),
             biometricGateway = biometricGateway,
-            widgetHostManager = AppWidgetHostManager(),
+            widgetHostManager = AppWidgetHostManager(null, auroraDispatchers),
             dispatchers = auroraDispatchers,
         )
     }
@@ -730,6 +735,40 @@ class SettingsViewModelTest {
         assertTrue(SettingsSection.GESTURES in filterSettingsSections("cubit"))
         assertTrue(SettingsSection.GESTURES in filterSettingsSections("guide"))
         assertTrue(SettingsSection.GESTURES in filterSettingsSections("panduan"))
+        assertTrue(SettingsSection.APPEARANCE in filterSettingsSections("live wallpaper"))
+    }
+
+    @Test
+    fun `refreshExternalState exposes systemWallpaperPreview on uiState`() = runTest(testDispatcher) {
+        val expectedPreview = SystemWallpaperPreviewInfo(
+            isLiveWallpaper = true,
+            liveWallpaperLabel = "Aurora Waves",
+            primaryColorArgb = 0xFF102030.toInt(),
+            secondaryColorArgb = 0xFF203040.toInt(),
+            tertiaryColorArgb = 0xFF304050.toInt(),
+        )
+        val gateway = TestWallpaperGateway(
+            previewInfo = expectedPreview,
+            dispatchers = auroraDispatchers,
+        )
+        val viewModel = createViewModel(wallpaperGateway = gateway)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertEquals(expectedPreview, viewModel.uiState.value.systemWallpaperPreview)
+
+        val updatedPreview = SystemWallpaperPreviewInfo(
+            isLiveWallpaper = false,
+            liveWallpaperLabel = null,
+            primaryColorArgb = 0xFFCCDDEE.toInt(),
+        )
+        gateway.previewInfo = updatedPreview
+        viewModel.refreshExternalState(force = true)
+        advanceUntilIdle()
+
+        assertEquals(updatedPreview, viewModel.uiState.value.systemWallpaperPreview)
     }
 }
 

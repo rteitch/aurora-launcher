@@ -12,9 +12,11 @@ import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.BuiltInWidgetKind
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.CountdownWidgetConfig
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.PhotoWidgetConfig
 import app.aurora.launcher.core.model.QuickNoteItem
 import app.aurora.launcher.core.model.WidgetStatus
 import app.aurora.launcher.core.model.WorkspaceItem
@@ -299,6 +301,64 @@ class BuiltInWidgetRepositoryTest {
             val decoded = BackupPayloadCodec.decodeAndValidate(BackupPayloadCodec.encode(payload))
             assertTrue(decoded is SystemResult.Success)
             assertEquals(notes, (decoded as SystemResult.Success).data.settings?.quickNotes)
+        } finally {
+            scope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `LauncherSettingsRepositoryImpl and BackupPayloadCodec persist worldClockZones, countdownWidget, and photoWidget`() = runBlocking {
+        val tempDir = Files.createTempDirectory("aurora_ds_ios_widgets_").toFile()
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val cloudStore = PreferenceDataStoreFactory.create(
+                scope = scope,
+                produceFile = { File(tempDir, "aurora_launcher_settings.preferences_pb") },
+            )
+            val localStore = PreferenceDataStoreFactory.create(
+                scope = scope,
+                produceFile = { File(tempDir, "aurora_local_only.preferences_pb") },
+            )
+            val repo = LauncherSettingsRepositoryImpl(cloudStore, localStore)
+            val zones = listOf("Asia/Jakarta", "Asia/Tokyo", "Europe/London", "America/New_York")
+            val countdown = CountdownWidgetConfig(
+                title = "New Year",
+                targetEpochDay = 20_819L,
+                accentIndex = 3,
+            )
+            val photo = PhotoWidgetConfig(
+                imagePath = "/files/widget_photos/featured.jpg",
+                caption = "Borealis",
+            )
+
+            repo.updateSettings {
+                it.copy(
+                    worldClockZones = zones,
+                    countdownWidget = countdown,
+                    photoWidget = photo,
+                )
+            }
+            val persisted = repo.settings.first()
+            assertEquals(zones, persisted.worldClockZones)
+            assertEquals(countdown, persisted.countdownWidget)
+            assertEquals(photo, persisted.photoWidget)
+
+            val payload = AuroraBackupPayload(
+                exportedAtEpochMs = 1_795_000_000_000L,
+                gridColumns = 4,
+                gridRows = 6,
+                dockSlots = 4,
+                pages = listOf(BackupPageDto(1L, 0, emptyList())),
+                dockItems = emptyList(),
+                settings = persisted,
+            )
+            val decoded = BackupPayloadCodec.decodeAndValidate(BackupPayloadCodec.encode(payload))
+            assertTrue(decoded is SystemResult.Success)
+            val decodedSettings = (decoded as SystemResult.Success).data.settings
+            assertEquals(zones, decodedSettings?.worldClockZones)
+            assertEquals(countdown, decodedSettings?.countdownWidget)
+            assertEquals(photo, decodedSettings?.photoWidget)
         } finally {
             scope.cancel()
             tempDir.deleteRecursively()

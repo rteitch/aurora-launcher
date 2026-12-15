@@ -5,6 +5,7 @@ import android.app.WallpaperColors
 import android.app.WallpaperManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -34,6 +35,14 @@ data class HardwareEnvironmentSignals(
 data class CustomWallpaperImportResult(
     val path: String,
     val isLightBackdrop: Boolean,
+)
+
+data class SystemWallpaperPreviewInfo(
+    val isLiveWallpaper: Boolean = false,
+    val liveWallpaperLabel: String? = null,
+    val primaryColorArgb: Int? = null,
+    val secondaryColorArgb: Int? = null,
+    val tertiaryColorArgb: Int? = null,
 )
 
 data class ExifTransform(
@@ -89,6 +98,20 @@ open class WallpaperGateway(
             val weighted = topBandLuminance * 0.70 + bottomBandLuminance * 0.30
             return weighted >= LIGHT_LUMINANCE_THRESHOLD
         }
+
+        internal fun buildSystemWallpaperPreviewInfo(
+            isLiveWallpaper: Boolean,
+            liveWallpaperLabel: String?,
+            primaryColorArgb: Int?,
+            secondaryColorArgb: Int?,
+            tertiaryColorArgb: Int?,
+        ): SystemWallpaperPreviewInfo = SystemWallpaperPreviewInfo(
+            isLiveWallpaper = isLiveWallpaper,
+            liveWallpaperLabel = liveWallpaperLabel?.trim()?.takeIf { it.isNotEmpty() },
+            primaryColorArgb = primaryColorArgb,
+            secondaryColorArgb = secondaryColorArgb,
+            tertiaryColorArgb = tertiaryColorArgb,
+        )
     }
 
     open fun readEnvironmentSignals(): HardwareEnvironmentSignals {
@@ -242,7 +265,76 @@ open class WallpaperGateway(
         }.getOrNull()
     }
 
+    open fun readSystemWallpaperPreviewInfo(): SystemWallpaperPreviewInfo {
+        val ctx = context ?: return SystemWallpaperPreviewInfo()
+        val wm = safeSystemCall { WallpaperManager.getInstance(ctx) }.getOrNull()
+            ?: return SystemWallpaperPreviewInfo()
+        val wallpaperInfo = safeSystemCall { wm.wallpaperInfo }.getOrNull()
+        val isLive = wallpaperInfo != null
+        val liveLabel = if (wallpaperInfo != null) {
+            safeSystemCall {
+                wallpaperInfo.loadLabel(ctx.packageManager)?.toString()
+            }.getOrNull()
+        } else {
+            null
+        }
+        val colors = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            safeSystemCall { wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM) }.getOrNull()
+        } else {
+            null
+        }
+        val primaryArgb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            safeSystemCall { colors?.primaryColor?.toArgb() }.getOrNull()
+        } else {
+            null
+        }
+        val secondaryArgb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            safeSystemCall { colors?.secondaryColor?.toArgb() }.getOrNull()
+        } else {
+            null
+        }
+        val tertiaryArgb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            safeSystemCall { colors?.tertiaryColor?.toArgb() }.getOrNull()
+        } else {
+            null
+        }
+        return buildSystemWallpaperPreviewInfo(
+            isLiveWallpaper = isLive,
+            liveWallpaperLabel = liveLabel,
+            primaryColorArgb = primaryArgb,
+            secondaryColorArgb = secondaryArgb,
+            tertiaryColorArgb = tertiaryArgb,
+        )
+    }
+
     open fun createSystemWallpaperPickerIntent(): Intent = Intent(Intent.ACTION_SET_WALLPAPER)
+
+    open fun createSystemWallpaperChooserIntent(chooserTitle: String): Intent {
+        val target = Intent(Intent.ACTION_SET_WALLPAPER)
+        return Intent.createChooser(target, chooserTitle.takeIf { it.isNotBlank() })
+    }
+
+    open fun createLiveWallpaperChooserIntent(): Intent {
+        val liveIntent = Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)
+        val ctx = context ?: return liveIntent
+        val canResolveLive = safeSystemCall {
+            val pm = ctx.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(
+                    liveIntent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+                ) != null
+            } else {
+                @Suppress("DEPRECATION")
+                pm.resolveActivity(liveIntent, PackageManager.MATCH_DEFAULT_ONLY) != null
+            }
+        }.getOrNull() ?: false
+        return if (canResolveLive) {
+            liveIntent
+        } else {
+            Intent(Intent.ACTION_SET_WALLPAPER)
+        }
+    }
 
     private fun applyExifOrientation(source: Bitmap, orientation: Int): Bitmap {
         val transform = resolveExifTransform(orientation)

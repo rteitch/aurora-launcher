@@ -4,6 +4,7 @@ import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppSwipeActionType
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.DropTarget
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
@@ -15,6 +16,7 @@ import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.PageSortOrder
 import app.aurora.launcher.core.model.PerAppSwipeAction
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
@@ -663,6 +665,285 @@ class HomeViewModelTest {
         advanceUntilIdle()
         assertEquals(IconVisualStyle.ORIGINAL, settingsRepo.currentSettings.effectiveIconVisualStyle())
         assertFalse(settingsRepo.currentSettings.monochromeIcons)
+    }
+
+    @Test
+    fun `sortCurrentPage sorts NAME_ASC respecting custom labels and leaves other pages untouched`() = runTest(testDispatcher) {
+        val keyZebra = ComponentKey("app.test.zebra", "MainActivity", 0L)
+        val keyBeta = ComponentKey("app.test.beta", "MainActivity", 0L)
+        val keyGamma = ComponentKey("app.test.gamma", "MainActivity", 0L)
+        val keyOtherPage = ComponentKey("app.test.other", "MainActivity", 0L)
+
+        val apps = listOf(
+            AppEntry(key = keyZebra, label = "Zebra", sortKey = "zebra", libraryGroup = LibraryGroup.UTILITIES),
+            AppEntry(key = keyBeta, label = "Beta", sortKey = "beta", libraryGroup = LibraryGroup.SOCIAL),
+            AppEntry(key = keyGamma, label = "Gamma", sortKey = "gamma", libraryGroup = LibraryGroup.GAMES),
+            AppEntry(key = keyOtherPage, label = "Other Page App", sortKey = "other page app", libraryGroup = LibraryGroup.OTHER),
+        )
+        val snapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(
+                    id = PageId(1L),
+                    position = 0,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(101L), LeafPlacement.Desktop(PageId(1L), 2, 2), keyGamma),
+                        WorkspaceItem.App(ItemId(102L), LeafPlacement.Desktop(PageId(1L), 1, 1), keyBeta),
+                        WorkspaceItem.App(ItemId(103L), LeafPlacement.Desktop(PageId(1L), 3, 1), keyZebra),
+                    ),
+                ),
+                WorkspacePage(
+                    id = PageId(2L),
+                    position = 1,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(201L), LeafPlacement.Desktop(PageId(2L), 2, 3), keyOtherPage),
+                    ),
+                ),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val settingsRepo = FakeSettingsRepository()
+        // Rename Zebra -> Alpha so custom label drives alphabetical sorting; keep smart header active on page 1
+        settingsRepo.updateSettings {
+            it.copy(
+                showSmartHeaderOnPage1 = true,
+                customAppLabels = mapOf(keyZebra.asCompactKey() to "Alpha"),
+            )
+        }
+        val viewModel = createViewModel(
+            workspaceRepo = FakeWorkspaceRepository(snapshot),
+            appCatalogRepo = FakeAppCatalogRepository(apps),
+            settingsRepo = settingsRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var changed: Boolean? = null
+        viewModel.sortCurrentPage(PageId(1L), PageSortOrder.NAME_ASC) { changed = it }
+        advanceUntilIdle()
+
+        assertEquals(true, changed)
+        val page1Coords = viewModel.uiState.value.workspace.pages[0].items.associate { item ->
+            val p = (item as WorkspaceItem.App).placement as LeafPlacement.Desktop
+            item.id to (p.cellX to p.cellY)
+        }
+        // Row 0 is reserved for Smart Glance on page 1, so sorted items begin on row 1: Alpha, Beta, Gamma
+        assertEquals(0 to 1, page1Coords[ItemId(103L)])
+        assertEquals(1 to 1, page1Coords[ItemId(102L)])
+        assertEquals(2 to 1, page1Coords[ItemId(101L)])
+
+        // Page 2 remains untouched
+        val page2Item = viewModel.uiState.value.workspace.pages[1].items.single() as WorkspaceItem.App
+        assertEquals(LeafPlacement.Desktop(PageId(2L), 2, 3), page2Item.placement)
+    }
+
+    @Test
+    fun `sortCurrentPage supports NAME_DESC, CATEGORY, and COMPACT_GAPS`() = runTest(testDispatcher) {
+        val keySocial = ComponentKey("app.test.social", "MainActivity", 0L)
+        val keyGame = ComponentKey("app.test.game", "MainActivity", 0L)
+        val keyUtil = ComponentKey("app.test.util", "MainActivity", 0L)
+        val folderChild1 = WorkspaceItem.App(ItemId(301L), LeafPlacement.InFolder(ItemId(300L), 0), keyA)
+        val folderChild2 = WorkspaceItem.App(ItemId(302L), LeafPlacement.InFolder(ItemId(300L), 1), keyB)
+
+        val apps = listOf(
+            AppEntry(key = keySocial, label = "Chat", sortKey = "chat", libraryGroup = LibraryGroup.SOCIAL),
+            AppEntry(key = keyGame, label = "Arcade", sortKey = "arcade", libraryGroup = LibraryGroup.GAMES),
+            AppEntry(key = keyUtil, label = "Toolbox", sortKey = "toolbox", libraryGroup = LibraryGroup.UTILITIES),
+            appA,
+            appB,
+        )
+        val snapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(
+                    id = PageId(1L),
+                    position = 0,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(11L), LeafPlacement.Desktop(PageId(1L), 3, 0), keyUtil),
+                        WorkspaceItem.App(ItemId(12L), LeafPlacement.Desktop(PageId(1L), 1, 2), keyGame),
+                        WorkspaceItem.PinnedShortcut(
+                            id = ItemId(13L),
+                            placement = LeafPlacement.Desktop(PageId(1L), 0, 3),
+                            shortcutId = "sc_1",
+                            packageName = "app.test.shortcut",
+                            userSerial = 0L,
+                            label = "Direct Call",
+                        ),
+                        WorkspaceItem.Folder(
+                            id = ItemId(300L),
+                            placement = ContainerPlacement.Desktop(PageId(1L), 2, 4),
+                            title = "Work Folder",
+                            children = listOf(folderChild1, folderChild2),
+                        ),
+                        WorkspaceItem.App(ItemId(14L), LeafPlacement.Desktop(PageId(1L), 3, 4), keySocial),
+                    ),
+                ),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings { it.copy(showSmartHeaderOnPage1 = false) }
+        val viewModel = createViewModel(
+            workspaceRepo = FakeWorkspaceRepository(snapshot),
+            appCatalogRepo = FakeAppCatalogRepository(apps),
+            settingsRepo = settingsRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        fun coordsById(): Map<ItemId, Pair<Int, Int>> = viewModel.uiState.value.workspace.pages[0].items.associate { item ->
+            val bounds = GridOccupancyEngine.itemDesktopBounds(item)!!
+            item.id to (bounds.first to bounds.second)
+        }
+
+        // 1. COMPACT_GAPS keeps reading order (11, 12, 13, 300, 14) and closes all gaps starting at (0, 0)
+        var compactChanged: Boolean? = null
+        viewModel.sortCurrentPage(PageId(1L), PageSortOrder.COMPACT_GAPS) { compactChanged = it }
+        advanceUntilIdle()
+        assertEquals(true, compactChanged)
+        val afterCompact = coordsById()
+        assertEquals(0 to 0, afterCompact[ItemId(11L)])
+        assertEquals(1 to 0, afterCompact[ItemId(12L)])
+        assertEquals(2 to 0, afterCompact[ItemId(13L)])
+        assertEquals(3 to 0, afterCompact[ItemId(300L)])
+        assertEquals(0 to 1, afterCompact[ItemId(14L)])
+
+        // 2. NAME_DESC sorts Z -> A: Work Folder, Toolbox, Direct Call, Chat, Arcade
+        var descChanged: Boolean? = null
+        viewModel.sortCurrentPage(PageId(1L), PageSortOrder.NAME_DESC) { descChanged = it }
+        advanceUntilIdle()
+        assertEquals(true, descChanged)
+        val afterDesc = coordsById()
+        assertEquals(0 to 0, afterDesc[ItemId(300L)])
+        assertEquals(1 to 0, afterDesc[ItemId(11L)])
+        assertEquals(2 to 0, afterDesc[ItemId(13L)])
+        assertEquals(3 to 0, afterDesc[ItemId(14L)])
+        assertEquals(0 to 1, afterDesc[ItemId(12L)])
+
+        // 3. CATEGORY groups: 0_FOLDERS (300) -> GAMES (12) -> SHORTCUTS (13) -> SOCIAL (14) -> UTILITIES (11)
+        var categoryChanged: Boolean? = null
+        viewModel.sortCurrentPage(PageId(1L), PageSortOrder.CATEGORY) { categoryChanged = it }
+        advanceUntilIdle()
+        assertEquals(true, categoryChanged)
+        val afterCategory = coordsById()
+        assertEquals(0 to 0, afterCategory[ItemId(300L)])
+        assertEquals(1 to 0, afterCategory[ItemId(12L)])
+        assertEquals(2 to 0, afterCategory[ItemId(13L)])
+        assertEquals(3 to 0, afterCategory[ItemId(14L)])
+        assertEquals(0 to 1, afterCategory[ItemId(11L)])
+    }
+
+    @Test
+    fun `sortCurrentPage pushes undo history so undo restores pre-sort layout`() = runTest(testDispatcher) {
+        val snapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(
+                    id = PageId(1L),
+                    position = 0,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(10L), LeafPlacement.Desktop(PageId(1L), 3, 2), keyB),
+                        WorkspaceItem.App(ItemId(11L), LeafPlacement.Desktop(PageId(1L), 1, 4), keyA),
+                    ),
+                ),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings { it.copy(showSmartHeaderOnPage1 = false) }
+        val viewModel = createViewModel(
+            workspaceRepo = FakeWorkspaceRepository(snapshot),
+            appCatalogRepo = FakeAppCatalogRepository(listOf(appA, appB)),
+            settingsRepo = settingsRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.canUndo)
+
+        var changed: Boolean? = null
+        viewModel.sortCurrentPage(PageId(1L), PageSortOrder.NAME_ASC) { changed = it }
+        advanceUntilIdle()
+
+        assertEquals(true, changed)
+        assertTrue(viewModel.uiState.value.canUndo)
+        val sortedCoords = viewModel.uiState.value.workspace.pages[0].items.associate { item ->
+            val p = (item as WorkspaceItem.App).placement as LeafPlacement.Desktop
+            item.id to (p.cellX to p.cellY)
+        }
+        assertEquals(0 to 0, sortedCoords[ItemId(11L)])
+        assertEquals(1 to 0, sortedCoords[ItemId(10L)])
+
+        viewModel.undo()
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.canUndo)
+        assertTrue(viewModel.uiState.value.canRedo)
+        val restoredCoords = viewModel.uiState.value.workspace.pages[0].items.associate { item ->
+            val p = (item as WorkspaceItem.App).placement as LeafPlacement.Desktop
+            item.id to (p.cellX to p.cellY)
+        }
+        assertEquals(3 to 2, restoredCoords[ItemId(10L)])
+        assertEquals(1 to 4, restoredCoords[ItemId(11L)])
+    }
+
+    @Test
+    fun `sortCurrentPage returns false and skips undo when already sorted or desktopLocked`() = runTest(testDispatcher) {
+        val alreadySortedSnapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(
+                    id = PageId(1L),
+                    position = 0,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(10L), LeafPlacement.Desktop(PageId(1L), 0, 0), keyA),
+                        WorkspaceItem.App(ItemId(11L), LeafPlacement.Desktop(PageId(1L), 1, 0), keyB),
+                    ),
+                ),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings { it.copy(showSmartHeaderOnPage1 = false) }
+        val viewModel = createViewModel(
+            workspaceRepo = FakeWorkspaceRepository(alreadySortedSnapshot),
+            appCatalogRepo = FakeAppCatalogRepository(listOf(appA, appB)),
+            settingsRepo = settingsRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var alreadySortedResult: Boolean? = null
+        viewModel.sortCurrentPage(PageId(1L), PageSortOrder.NAME_ASC) { alreadySortedResult = it }
+        advanceUntilIdle()
+
+        assertEquals(false, alreadySortedResult)
+        assertFalse(viewModel.uiState.value.canUndo)
+
+        // Lock desktop and request a real change (NAME_DESC): must be blocked without pushing undo
+        settingsRepo.updateSettings { it.copy(desktopLocked = true) }
+        advanceUntilIdle()
+
+        var lockedResult: Boolean? = null
+        viewModel.sortCurrentPage(PageId(1L), PageSortOrder.NAME_DESC) { lockedResult = it }
+        advanceUntilIdle()
+
+        assertEquals(false, lockedResult)
+        assertFalse(viewModel.uiState.value.canUndo)
+        val coordsAfterLock = viewModel.uiState.value.workspace.pages[0].items.associate { item ->
+            val p = (item as WorkspaceItem.App).placement as LeafPlacement.Desktop
+            item.id to (p.cellX to p.cellY)
+        }
+        assertEquals(0 to 0, coordsAfterLock[ItemId(10L)])
+        assertEquals(1 to 0, coordsAfterLock[ItemId(11L)])
     }
 }
 
