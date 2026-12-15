@@ -75,6 +75,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,6 +87,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -105,8 +107,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import android.graphics.Rect as AndroidRect
-import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
@@ -180,16 +182,23 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
+
+private class SpotlightRef<T>(var value: T)
+
+private const val SHORTCUTS_REFRESH_TTL_NS = 60_000_000_000L
 
 private tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {
     is FragmentActivity -> this
@@ -292,77 +301,38 @@ class SpotlightViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val queryFlow = MutableStateFlow("")
-    private val contactsPermFlow = MutableStateFlow(contactsAndSettingsGateway.hasContactsPermission())
+    private val contactsPermFlow = MutableStateFlow(false)
+    private val contactsSupportedFlow = MutableStateFlow(false)
     private val cachedShortcutsFlow = MutableStateFlow<List<ShortcutSearchResult>>(emptyList())
-    private val isContactsDeclared: Boolean by lazy {
-        contactsAndSettingsGateway.isContactsPermissionDeclaredInPackage()
+    private var hasRefreshedShortcuts = false
+    private var lastShortcutsRefreshNs = 0L
+
+    private data class ContactsPermissionSlice(
+        val isSupported: Boolean,
+        val hasPermission: Boolean,
+    )
+
+    private val contactsStateFlow = combine(
+        contactsSupportedFlow,
+        contactsPermFlow,
+    ) { supported, granted ->
+        ContactsPermissionSlice(isSupported = supported, hasPermission = supported && granted)
+    }.distinctUntilChanged()
+
+    init {
+        refreshPermissions()
     }
 
-    private val debouncedQuery = queryFlow.debounce { q -> if (q.isBlank()) 0L else 90L }
+    private val debouncedQuery = queryFlow
+        .debounce { q -> if (q.isBlank()) 0L else 90L }
+        .distinctUntilChanged()
 
-    val uiState: StateFlow<SpotlightUiState> = combine(
-        queryFlow,
-        debouncedQuery,
+    // Decoupled from raw keystrokes so typing does not re-sort the full catalog on every character.
+    private val resolvedContextualFlow = combine(
         appCatalogRepository.allApps,
-        settingsRepository.settings,
-        searchHistoryRepository.recentQueries,
-        contactsPermFlow,
-        appCatalogRepository.iconOverrides,
         appCatalogRepository.contextualRecommendedApps,
-        cachedShortcutsFlow,
-    ) { args: Array<Any?> ->
-        val rawQuery = args[0] as String
-        val effectiveQuery = args[1] as String
-        @Suppress("UNCHECKED_CAST")
-        val apps = args[2] as List<AppEntry>
-        val settings = args[3] as LauncherSettings
-        @Suppress("UNCHECKED_CAST")
-        val history = args[4] as List<String>
-        val permFlag = args[5] as Boolean
-        @Suppress("UNCHECKED_CAST")
-        val iconOverrides = args[6] as Map<ComponentKey, IconOverrideSpec>
-        @Suppress("UNCHECKED_CAST")
-        val contextualRecommended = args[7] as List<AppEntry>
-        @Suppress("UNCHECKED_CAST")
-        val cachedShortcuts = args[8] as List<ShortcutSearchResult>
-
-        val contactsSupported = isContactsDeclared
-        val hasPerm = contactsSupported && (permFlag || contactsAndSettingsGateway.hasContactsPermission())
-        val contacts = if (contactsSupported && settings.includeContactsInSearch && hasPerm && effectiveQuery.isNotBlank()) {
-            contactsAndSettingsGateway.searchContacts(effectiveQuery).map {
-                ContactSearchResult(
-                    id = it.contactId,
-                    displayName = it.displayName,
-                    lookupUri = it.lookupUri,
-                )
-            }
-        } else {
-            emptyList()
-        }
-
-        val quickSettings = if (settings.includeSettingsInSearch && effectiveQuery.isNotBlank()) {
-            contactsAndSettingsGateway.matchSystemSettings(effectiveQuery).map {
-                QuickSettingAction(
-                    id = it.id,
-                    title = defaultQuickSettingTitle(it.id),
-                    subtitle = it.settingsAction,
-                    keywords = it.keywords,
-                )
-            }
-        } else {
-            emptyList()
-        }
-
-        val searchResults = SpotlightSearchEngine.search(
-            query = effectiveQuery,
-            apps = apps,
-            quickSettings = quickSettings,
-            contacts = contacts,
-            shortcuts = cachedShortcuts,
-            customLabels = settings.customAppLabels,
-        )
-
-        val resolvedContextual = buildList {
+    ) { apps, contextualRecommended ->
+        buildList {
             val seen = HashSet<ComponentKey>(8)
             for (app in contextualRecommended) {
                 if (size >= 8) break
@@ -388,21 +358,87 @@ class SpotlightViewModel @Inject constructor(
                 }
             }
         }
+    }.distinctUntilChanged().flowOn(dispatchers.default)
+
+    // Runs search only on debounced query changes rather than undebounced raw keystrokes.
+    private val searchResultsFlow = combine(
+        debouncedQuery,
+        appCatalogRepository.allApps,
+        settingsRepository.settings,
+        contactsStateFlow,
+        cachedShortcutsFlow,
+    ) { effectiveQuery, apps, settings, contactsPerm, cachedShortcuts ->
+        val contactsSupported = contactsPerm.isSupported
+        val hasPerm = contactsPerm.hasPermission
+        val contacts = if (contactsSupported && settings.includeContactsInSearch && hasPerm && effectiveQuery.isNotBlank()) {
+            contactsAndSettingsGateway.searchContacts(effectiveQuery).map {
+                ContactSearchResult(
+                    id = it.contactId,
+                    displayName = it.displayName,
+                    lookupUri = it.lookupUri,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val quickSettings = if (settings.includeSettingsInSearch && effectiveQuery.isNotBlank()) {
+            contactsAndSettingsGateway.matchSystemSettings(effectiveQuery).map {
+                QuickSettingAction(
+                    id = it.id,
+                    title = defaultQuickSettingTitle(it.id),
+                    subtitle = it.settingsAction,
+                    keywords = it.keywords,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        SpotlightSearchEngine.search(
+            query = effectiveQuery,
+            apps = apps,
+            quickSettings = quickSettings,
+            contacts = contacts,
+            shortcuts = cachedShortcuts,
+            customLabels = settings.customAppLabels,
+        )
+    }.distinctUntilChanged().flowOn(dispatchers.default)
+
+    val uiState: StateFlow<SpotlightUiState> = combine(
+        queryFlow,
+        searchResultsFlow,
+        resolvedContextualFlow,
+        settingsRepository.settings,
+        searchHistoryRepository.recentQueries,
+        contactsStateFlow,
+        appCatalogRepository.iconOverrides,
+    ) { args: Array<Any?> ->
+        val rawQuery = args[0] as String
+        val searchResults = args[1] as SpotlightResults
+        @Suppress("UNCHECKED_CAST")
+        val resolvedContextual = args[2] as List<AppEntry>
+        val settings = args[3] as LauncherSettings
+        @Suppress("UNCHECKED_CAST")
+        val history = args[4] as List<String>
+        val contactsPerm = args[5] as ContactsPermissionSlice
+        @Suppress("UNCHECKED_CAST")
+        val iconOverrides = args[6] as Map<ComponentKey, IconOverrideSpec>
 
         SpotlightUiState(
             rawQuery = rawQuery,
             results = searchResults,
             recentQueries = if (settings.saveSearchHistory) history else emptyList(),
             settings = settings,
-            isContactsSupported = contactsSupported,
-            hasContactsPermission = hasPerm,
+            isContactsSupported = contactsPerm.isSupported,
+            hasContactsPermission = contactsPerm.hasPermission,
             iconOverrides = iconOverrides,
             contextualRecommended = resolvedContextual,
         )
-    }.flowOn(dispatchers.io)
+    }.flowOn(dispatchers.default)
      .stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
+        started = SharingStarted.WhileSubscribed(60_000L),
         initialValue = SpotlightUiState(),
     )
 
@@ -411,10 +447,24 @@ class SpotlightViewModel @Inject constructor(
     }
 
     fun refreshPermissions() {
-        contactsPermFlow.value = contactsAndSettingsGateway.hasContactsPermission()
+        viewModelScope.launch {
+            val (supported, granted) = withContext(dispatchers.io) {
+                val declared = contactsAndSettingsGateway.isContactsPermissionDeclaredInPackage()
+                val perm = if (declared) contactsAndSettingsGateway.hasContactsPermission() else false
+                declared to perm
+            }
+            contactsSupportedFlow.value = supported
+            contactsPermFlow.value = granted
+        }
     }
 
-    fun refreshShortcuts() {
+    fun refreshShortcuts(force: Boolean = false) {
+        val nowNs = System.nanoTime()
+        if (!force && hasRefreshedShortcuts && (nowNs - lastShortcutsRefreshNs) < SHORTCUTS_REFRESH_TTL_NS) {
+            return
+        }
+        hasRefreshedShortcuts = true
+        lastShortcutsRefreshNs = nowNs
         viewModelScope.launch(dispatchers.io) {
             val apps = appCatalogRepository.allApps.first()
             val settings = settingsRepository.settings.first()
@@ -562,10 +612,53 @@ fun SpotlightOverlay(
     onDismiss: () -> Unit,
     onLaunchApp: (ComponentKey) -> Unit,
     onShowMessage: (String) -> Unit = {},
-    viewModel: SpotlightViewModel = hiltViewModel(),
+    viewModel: SpotlightViewModel? = null,
     onLaunchShortcut: ((LaunchTarget) -> Unit)? = null,
     onOpenIconSettings: (() -> Unit)? = null,
     onLaunchAppWithBounds: ((ComponentKey, AndroidRect) -> Unit)? = null,
+    anchorBottomHint: Boolean = false,
+) {
+    val reduceMotion = AuroraTheme.reduceMotion
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (reduceMotion) {
+            fadeIn(tween(80))
+        } else {
+            fadeIn(tween(150)) + slideInVertically(tween(170)) { if (anchorBottomHint) it / 6 else -it / 6 }
+        },
+        exit = if (reduceMotion) {
+            fadeOut(tween(80))
+        } else {
+            fadeOut(tween(120)) + slideOutVertically(tween(130)) { if (anchorBottomHint) it / 6 else -it / 6 }
+        },
+    ) {
+        SpotlightOverlayContent(
+            initialQuery = initialQuery,
+            glassTier = glassTier,
+            badgeCounts = badgeCounts,
+            onDismiss = onDismiss,
+            onLaunchApp = onLaunchApp,
+            onShowMessage = onShowMessage,
+            viewModel = viewModel ?: hiltViewModel(),
+            onLaunchShortcut = onLaunchShortcut,
+            onOpenIconSettings = onOpenIconSettings,
+            onLaunchAppWithBounds = onLaunchAppWithBounds,
+        )
+    }
+}
+
+@Composable
+private fun SpotlightOverlayContent(
+    initialQuery: String,
+    glassTier: GlassTier,
+    badgeCounts: Map<String, Int>,
+    onDismiss: () -> Unit,
+    onLaunchApp: (ComponentKey) -> Unit,
+    onShowMessage: (String) -> Unit,
+    viewModel: SpotlightViewModel,
+    onLaunchShortcut: ((LaunchTarget) -> Unit)?,
+    onOpenIconSettings: (() -> Unit)?,
+    onLaunchAppWithBounds: ((ComponentKey, AndroidRect) -> Unit)?,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
@@ -609,7 +702,7 @@ fun SpotlightOverlay(
     val dismissThresholdPx = with(density) { 72.dp.toPx() }
     // Synchronous UI-owned query state prevents async ViewModel StateFlow emissions from overwriting IME composition or jumping the cursor backwards.
     var localQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(""))
+        mutableStateOf(TextFieldValue(initialQuery, TextRange(initialQuery.length)))
     }
     var actionTargetApp by remember { mutableStateOf<AppEntry?>(null) }
     var renameTargetApp by remember { mutableStateOf<AppEntry?>(null) }
@@ -663,25 +756,26 @@ fun SpotlightOverlay(
         viewModel.refreshPermissions()
     }
 
-    LaunchedEffect(visible, initialQuery) {
-        if (visible) {
-            dragOffsetY.snapTo(0f)
-            viewModel.refreshPermissions()
-            viewModel.refreshShortcuts()
-            if (initialQuery.isNotEmpty()) {
-                updateSearchQuery(initialQuery)
-            } else if (localQuery.text.isNotEmpty()) {
-                viewModel.updateQuery(localQuery.text)
-            }
-        } else {
+    LaunchedEffect(initialQuery) {
+        dragOffsetY.snapTo(0f)
+        viewModel.refreshPermissions()
+        if (initialQuery.isNotEmpty()) {
+            updateSearchQuery(initialQuery)
+        } else if (localQuery.text.isNotEmpty()) {
+            viewModel.updateQuery(localQuery.text)
+        }
+    }
+
+    // Defer LauncherApps shortcut enumeration until after the open animation + IME settle.
+    LaunchedEffect(Unit) {
+        delay(220L)
+        viewModel.refreshShortcuts()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
             keyboardController?.hide()
             focusManager.clearFocus(force = true)
-            actionTargetApp = null
-            renameTargetApp = null
-            iconOverrideTargetApp = null
-            uninstallConfirmTarget = null
-            revealedRowKey = null
-            localQuery = TextFieldValue("")
             viewModel.updateQuery("")
         }
     }
@@ -690,84 +784,62 @@ fun SpotlightOverlay(
         revealedRowKey = null
     }
 
-    if (visible) {
-        BackHandler(onBack = dismissWithFocusClear)
-    }
+    BackHandler(onBack = dismissWithFocusClear)
     BackHandler(enabled = uninstallConfirmTarget != null) { uninstallConfirmTarget = null }
     BackHandler(enabled = renameTargetApp != null) { renameTargetApp = null }
     BackHandler(enabled = iconOverrideTargetApp != null) { iconOverrideTargetApp = null }
     BackHandler(enabled = actionTargetApp != null) { actionTargetApp = null }
 
-    AnimatedVisibility(
-        visible = visible,
-        enter = if (reduceMotion) {
-            fadeIn(tween(80))
+    LaunchedEffect(Unit) {
+        val focusedInput = runCatching {
+            focusRequester.requestFocus()
+            true
+        }.getOrDefault(false)
+        if (focusedInput) {
+            keyboardController?.show()
         } else {
-            fadeIn(tween(150)) + slideInVertically(tween(170)) { if (anchorBottom) it / 6 else -it / 6 }
-        },
-        exit = if (reduceMotion) {
-            fadeOut(tween(80))
-        } else {
-            fadeOut(tween(120)) + slideOutVertically(tween(130)) { if (anchorBottom) it / 6 else -it / 6 }
-        },
-    ) {
-        LaunchedEffect(visible) {
-            if (visible) {
-                val focusedInput = runCatching {
-                    focusRequester.requestFocus()
-                    true
-                }.getOrDefault(false)
-                if (focusedInput) {
-                    keyboardController?.show()
-                } else {
-                    runCatching { rootFocusRequester.requestFocus() }
-                }
-            }
+            runCatching { rootFocusRequester.requestFocus() }
         }
+    }
 
-        val resultsListState = rememberLazyListState()
-        LaunchedEffect(state.results.query) {
-            if (resultsListState.firstVisibleItemIndex > 0 || resultsListState.firstVisibleItemScrollOffset > 0) {
-                resultsListState.scrollToItem(0)
-            }
+    val resultsListState = rememberLazyListState()
+    LaunchedEffect(state.results.query) {
+        if (resultsListState.firstVisibleItemIndex > 0 || resultsListState.firstVisibleItemScrollOffset > 0) {
+            resultsListState.scrollToItem(0)
         }
-        val dismissImeOnUserScroll = remember(keyboardController, focusManager) {
-            object : NestedScrollConnection {
-                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                    if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f) {
-                        keyboardController?.hide()
-                        focusManager.clearFocus()
-                    }
-                    return Offset.Zero
+    }
+    val searchFieldFocusedRef = remember { SpotlightRef(true) }
+    val dismissImeOnUserScroll = remember(keyboardController, focusManager, searchFieldFocusedRef) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f && searchFieldFocusedRef.value) {
+                    searchFieldFocusedRef.value = false
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
                 }
+                return Offset.Zero
             }
         }
-        val isCompactLandscape = spotlightLayout.isCompactLandscape
-        val headerSwipeModifier = Modifier.pointerInput(dismissThresholdPx, reduceMotion) {
-            var dragAccumulator = 0f
-            detectVerticalDragGestures(
-                onDragStart = {
-                    dragAccumulator = dragOffsetY.value
-                },
-                onVerticalDrag = { _, dragAmount ->
-                    dragAccumulator = (dragAccumulator + dragAmount).coerceAtLeast(0f)
-                    scope.launch { dragOffsetY.snapTo(dragAccumulator) }
-                },
-                onDragEnd = {
-                    if (shouldDismissSpotlightSwipeDown(dragAccumulator, dismissThresholdPx)) {
-                        dismissWithFocusClear()
-                    } else {
-                        dragAccumulator = 0f
-                        scope.launch {
-                            if (reduceMotion) {
-                                dragOffsetY.snapTo(0f)
-                            } else {
-                                dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
-                            }
-                        }
-                    }
-                },
-                onDragCancel = {
+    }
+    val inputShape = remember { RoundedCornerShape(AuroraRadii.input) }
+    val actionAddLabel = stringResource(R.string.quick_action_add_to_home)
+    val actionInfoLabel = stringResource(R.string.quick_action_app_info)
+    val actionUninstallLabel = stringResource(R.string.quick_action_uninstall)
+    val isCompactLandscape = spotlightLayout.isCompactLandscape
+    val headerSwipeModifier = Modifier.pointerInput(dismissThresholdPx, reduceMotion) {
+        var dragAccumulator = 0f
+        detectVerticalDragGestures(
+            onDragStart = {
+                dragAccumulator = dragOffsetY.value
+            },
+            onVerticalDrag = { _, dragAmount ->
+                dragAccumulator = (dragAccumulator + dragAmount).coerceAtLeast(0f)
+                scope.launch { dragOffsetY.snapTo(dragAccumulator) }
+            },
+            onDragEnd = {
+                if (shouldDismissSpotlightSwipeDown(dragAccumulator, dismissThresholdPx)) {
+                    dismissWithFocusClear()
+                } else {
                     dragAccumulator = 0f
                     scope.launch {
                         if (reduceMotion) {
@@ -776,44 +848,55 @@ fun SpotlightOverlay(
                             dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
                         }
                     }
-                },
-            )
-        }
-        Box(
-            contentAlignment = if (anchorBottom) Alignment.BottomCenter else Alignment.TopCenter,
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.54f))
-                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
-                .imePadding()
-                .focusRequester(rootFocusRequester)
-                .focusable()
-                .onPreviewKeyEvent { ev ->
-                    if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
-                        if (ev.type == KeyEventType.KeyUp) {
-                            when {
-                                uninstallConfirmTarget != null -> uninstallConfirmTarget = null
-                                renameTargetApp != null -> renameTargetApp = null
-                                iconOverrideTargetApp != null -> iconOverrideTargetApp = null
-                                actionTargetApp != null -> actionTargetApp = null
-                                else -> dismissWithFocusClear()
-                            }
-                        }
-                        true
+                }
+            },
+            onDragCancel = {
+                dragAccumulator = 0f
+                scope.launch {
+                    if (reduceMotion) {
+                        dragOffsetY.snapTo(0f)
                     } else {
-                        false
+                        dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
                     }
                 }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = dismissWithFocusClear,
-                )
-                .padding(
-                    horizontal = AuroraSpacing.md,
-                    vertical = if (isCompactLandscape) AuroraSpacing.xs else AuroraSpacing.md,
-                ),
-        ) {
+            },
+        )
+    }
+    Box(
+        contentAlignment = if (anchorBottom) Alignment.BottomCenter else Alignment.TopCenter,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.54f))
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+            .imePadding()
+            .focusRequester(rootFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                    if (ev.type == KeyEventType.KeyUp) {
+                        when {
+                            uninstallConfirmTarget != null -> uninstallConfirmTarget = null
+                            renameTargetApp != null -> renameTargetApp = null
+                            iconOverrideTargetApp != null -> iconOverrideTargetApp = null
+                            actionTargetApp != null -> actionTargetApp = null
+                            else -> dismissWithFocusClear()
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = dismissWithFocusClear,
+            )
+            .padding(
+                horizontal = AuroraSpacing.md,
+                vertical = if (isCompactLandscape) AuroraSpacing.xs else AuroraSpacing.md,
+            ),
+    ) {
             GlassSurface(
                 tier = glassTier,
                 cornerRadius = AuroraRadii.folder,
@@ -916,7 +999,9 @@ fun SpotlightOverlay(
                                 },
                                 onClear = { updateSearchQuery("") },
                                 clearContentDescription = stringResource(R.string.action_clear),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onFocusChanged { searchFieldFocusedRef.value = it.hasFocus },
                             )
 
                             IconButton(
@@ -1019,8 +1104,9 @@ fun SpotlightOverlay(
                                 }
                                 item(key = "grid_suggested") {
                                     val cols = spotlightLayout.suggestedColumns
-                                    val balancedApps = selectBalancedRecommendationGrid(headerApps, cols)
-                                    val chunked = balancedApps.chunked(cols)
+                                    val chunked = remember(headerApps, cols) {
+                                        selectBalancedRecommendationGrid(headerApps, cols).chunked(cols)
+                                    }
                                     Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
                                         chunked.forEach { rowApps ->
                                             Row(
@@ -1035,7 +1121,7 @@ fun SpotlightOverlay(
                                                         iconPackPackage = pack,
                                                         overrideSpec = state.iconOverrides[app.key],
                                                     )
-                                                    var tileBounds by remember { mutableStateOf(ComposeRect.Zero) }
+                                                    val tileCoordsRef = remember(app.key) { SpotlightRef<LayoutCoordinates?>(null) }
                                                     AppIconTile(
                                                         label = displayLabel,
                                                         iconBitmap = bmp,
@@ -1051,7 +1137,10 @@ fun SpotlightOverlay(
                                                         useWallpaperScrimForLabel = false,
                                                         onClick = {
                                                             dismissWithFocusClear()
-                                                            if (onLaunchAppWithBounds != null && tileBounds.width > 0f && tileBounds.height > 0f) {
+                                                            val tileBounds = tileCoordsRef.value
+                                                                ?.takeIf { it.isAttached }
+                                                                ?.boundsInWindow()
+                                                            if (onLaunchAppWithBounds != null && tileBounds != null && tileBounds.width > 0f && tileBounds.height > 0f) {
                                                                 onLaunchAppWithBounds(
                                                                     app.key,
                                                                     AndroidRect(
@@ -1072,7 +1161,7 @@ fun SpotlightOverlay(
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .onGloballyPositioned { coords ->
-                                                                tileBounds = coords.boundsInWindow()
+                                                                tileCoordsRef.value = coords
                                                             },
                                                     )
                                                 }
@@ -1104,7 +1193,7 @@ fun SpotlightOverlay(
                                             onClick = viewModel::clearHistory,
                                             modifier = Modifier
                                                 .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                                .auroraFocusRing(inputShape),
                                         ) {
                                             Text(
                                                 text = stringResource(R.string.spotlight_clear_history),
@@ -1120,8 +1209,8 @@ fun SpotlightOverlay(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                                            .clip(RoundedCornerShape(AuroraRadii.input))
-                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
+                                            .clip(inputShape)
+                                            .auroraFocusRing(inputShape)
                                             .clickable { updateSearchQuery(q) }
                                             .padding(horizontal = AuroraSpacing.sm, vertical = AuroraSpacing.xs),
                                     ) {
@@ -1146,11 +1235,11 @@ fun SpotlightOverlay(
                                 item(key = "contacts_perm_cta") {
                                     OutlinedButton(
                                         onClick = { contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS) },
-                                        shape = RoundedCornerShape(AuroraRadii.input),
+                                        shape = inputShape,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                            .auroraFocusRing(inputShape),
                                     ) {
                                         Text(
                                             text = stringResource(R.string.spotlight_contacts_permission_cta),
@@ -1230,12 +1319,12 @@ fun SpotlightOverlay(
                                         iconPackPackage = pack,
                                         overrideSpec = state.iconOverrides[app.key],
                                     )
-                                    var rowBounds by remember { mutableStateOf(ComposeRect.Zero) }
+                                    val rowCoordsRef = remember(app.key) { SpotlightRef<LayoutCoordinates?>(null) }
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .onGloballyPositioned { coords ->
-                                                rowBounds = coords.boundsInWindow()
+                                                rowCoordsRef.value = coords
                                             },
                                     ) {
                                         SwipeableAppSearchResultRow(
@@ -1248,6 +1337,10 @@ fun SpotlightOverlay(
                                             badgeCount = badgeCounts[app.key.packageName] ?: 0,
                                             resetKey = localQuery.text,
                                             isRevealed = revealedRowKey == app.key,
+                                            rowShape = inputShape,
+                                            actionAddLabel = actionAddLabel,
+                                            actionInfoLabel = actionInfoLabel,
+                                            actionUninstallLabel = actionUninstallLabel,
                                             onRevealChange = { revealed ->
                                                 revealedRowKey = if (revealed) {
                                                     app.key
@@ -1260,7 +1353,10 @@ fun SpotlightOverlay(
                                             onLaunch = {
                                                 viewModel.commitQueryToHistoryIfEnabled()
                                                 dismissWithFocusClear()
-                                                if (onLaunchAppWithBounds != null && rowBounds.width > 0f && rowBounds.height > 0f) {
+                                                val rowBounds = rowCoordsRef.value
+                                                    ?.takeIf { it.isAttached }
+                                                    ?.boundsInWindow()
+                                                if (onLaunchAppWithBounds != null && rowBounds != null && rowBounds.width > 0f && rowBounds.height > 0f) {
                                                     onLaunchAppWithBounds(
                                                         app.key,
                                                         AndroidRect(
@@ -1330,9 +1426,9 @@ fun SpotlightOverlay(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 52.dp)
-                                            .clip(RoundedCornerShape(AuroraRadii.input))
+                                            .clip(inputShape)
                                             .background(palette.surface)
-                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
+                                            .auroraFocusRing(inputShape)
                                             .clickable(role = Role.Button) {
                                                 viewModel.commitQueryToHistoryIfEnabled()
                                                 dismissWithFocusClear()
@@ -1376,7 +1472,7 @@ fun SpotlightOverlay(
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
                                                     colorFilter = shortcutMonochromeFilter,
-                                                    filterQuality = FilterQuality.High,
+                                                    filterQuality = FilterQuality.Medium,
                                                     modifier = Modifier
                                                         .fillMaxSize()
                                                         .clip(resolvedIconShape),
@@ -1427,8 +1523,8 @@ fun SpotlightOverlay(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                                            .clip(RoundedCornerShape(AuroraRadii.input))
-                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
+                                            .clip(inputShape)
+                                            .auroraFocusRing(inputShape)
                                             .clickable {
                                                 viewModel.commitQueryToHistoryIfEnabled()
                                                 viewModel.openSettingAction(setting.subtitle)
@@ -1476,9 +1572,9 @@ fun SpotlightOverlay(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                                            .clip(RoundedCornerShape(AuroraRadii.input))
-                                            .border(1.dp, palette.outline.copy(alpha = 0.2f), RoundedCornerShape(AuroraRadii.input))
-                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
+                                            .clip(inputShape)
+                                            .border(1.dp, palette.outline.copy(alpha = 0.2f), inputShape)
+                                            .auroraFocusRing(inputShape)
                                             .clickable {
                                                 viewModel.commitQueryToHistoryIfEnabled()
                                                 viewModel.openContact(contact.lookupUri)
@@ -1515,7 +1611,6 @@ fun SpotlightOverlay(
                 }
             }
         }
-    }
 
     val currentActionApp = actionTargetApp
     if (currentActionApp != null) {
@@ -1760,6 +1855,10 @@ private fun SwipeableAppSearchResultRow(
     onLongClick: () -> Unit,
     onQuickAction: (SpotlightQuickAction) -> Unit,
     modifier: Modifier = Modifier,
+    rowShape: RoundedCornerShape = remember { RoundedCornerShape(AuroraRadii.input) },
+    actionAddLabel: String = stringResource(R.string.quick_action_add_to_home),
+    actionInfoLabel: String = stringResource(R.string.quick_action_app_info),
+    actionUninstallLabel: String = stringResource(R.string.quick_action_uninstall),
 ) {
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
@@ -1770,7 +1869,7 @@ private fun SwipeableAppSearchResultRow(
 
     val actionButtonsWidthDp = if (!app.isSystemApp) 168.dp else 112.dp
     val maxSwipePx = with(density) { -actionButtonsWidthDp.toPx() }
-    val actionsRevealed = offsetX.value < -4f
+    val actionsRevealed by remember(offsetX) { derivedStateOf { offsetX.value < -4f } }
 
     fun animateRowOffset(target: Float) {
         coroutineScope.launch {
@@ -1797,7 +1896,7 @@ private fun SwipeableAppSearchResultRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(AuroraRadii.input)),
+            .clip(rowShape),
     ) {
         if (actionsRevealed) {
             Row(
@@ -1820,7 +1919,7 @@ private fun SwipeableAppSearchResultRow(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Add,
-                        contentDescription = stringResource(R.string.quick_action_add_to_home),
+                        contentDescription = actionAddLabel,
                         tint = palette.accent,
                         modifier = Modifier.size(20.dp),
                     )
@@ -1839,7 +1938,7 @@ private fun SwipeableAppSearchResultRow(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Info,
-                        contentDescription = stringResource(R.string.quick_action_app_info),
+                        contentDescription = actionInfoLabel,
                         tint = palette.onSurface,
                         modifier = Modifier.size(20.dp),
                     )
@@ -1859,7 +1958,7 @@ private fun SwipeableAppSearchResultRow(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = stringResource(R.string.quick_action_uninstall),
+                            contentDescription = actionUninstallLabel,
                             tint = palette.error,
                             modifier = Modifier.size(20.dp),
                         )
@@ -1868,9 +1967,6 @@ private fun SwipeableAppSearchResultRow(
             }
         }
 
-        val actionAddLabel = stringResource(R.string.quick_action_add_to_home)
-        val actionInfoLabel = stringResource(R.string.quick_action_app_info)
-        val actionUninstallLabel = stringResource(R.string.quick_action_uninstall)
         val rowAccessibilityActions = remember(app.isSystemApp, actionAddLabel, actionInfoLabel, actionUninstallLabel) {
             buildList {
                 add(CustomAccessibilityAction(actionAddLabel) {
@@ -1898,7 +1994,7 @@ private fun SwipeableAppSearchResultRow(
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .background(palette.surface)
                 .defaultMinSize(minHeight = 56.dp)
-                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
+                .auroraFocusRing(rowShape)
                 .semantics {
                     customActions = rowAccessibilityActions
                 }
@@ -1975,7 +2071,7 @@ private fun ActionSheetRow(
     textColor: Color = AuroraTheme.palette.onSurface,
     onClick: () -> Unit,
 ) {
-    val rowShape = RoundedCornerShape(AuroraRadii.input)
+    val rowShape = remember { RoundedCornerShape(AuroraRadii.input) }
     Box(
         contentAlignment = Alignment.CenterStart,
         modifier = Modifier
@@ -2016,7 +2112,7 @@ private fun CalculationResultCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = AuroraTheme.palette
-    val shape = RoundedCornerShape(AuroraRadii.card)
+    val shape = remember { RoundedCornerShape(AuroraRadii.card) }
     val copyActionLabel = stringResource(R.string.spotlight_calc_copy_action)
     Row(
         verticalAlignment = Alignment.CenterVertically,

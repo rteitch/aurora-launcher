@@ -2,6 +2,7 @@ package app.aurora.launcher.core.data.repository
 
 import android.content.Context
 import androidx.room.withTransaction
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.data.backup.AuroraBackupPayload
 import app.aurora.launcher.core.data.backup.BackupPageDto
@@ -21,6 +22,7 @@ import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -32,6 +34,7 @@ class BackupRepositoryImpl @Inject constructor(
     private val dao: AuroraDao,
     private val workspaceRepository: WorkspaceRepositoryImpl,
     private val settingsRepository: LauncherSettingsRepository,
+    private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
 ) : BackupRepository {
 
     override suspend fun exportBackupJson(
@@ -139,14 +142,16 @@ class BackupRepositoryImpl @Inject constructor(
 
         val restoredPageIds = restoredSnapshot.pages.map { it.id.value }.toSet()
         validated.settings?.let { importedSettings ->
-            settingsRepository.updateSettings { prev ->
-                val existingCustomPath = prev.customWallpaperPath?.takeIf { File(it).exists() }
-                sanitizeImportedSettings(
-                    importedSettings = importedSettings,
-                    prev = prev,
-                    restoredPageIds = restoredPageIds,
-                    existingCustomPath = existingCustomPath,
-                )
+            withContext(dispatchers.io) {
+                settingsRepository.updateSettings { prev ->
+                    val existingCustomPath = prev.customWallpaperPath?.takeIf { File(it).exists() }
+                    sanitizeImportedSettings(
+                        importedSettings = importedSettings,
+                        prev = prev,
+                        restoredPageIds = restoredPageIds,
+                        existingCustomPath = existingCustomPath,
+                    )
+                }
             }
         }
 
@@ -168,12 +173,14 @@ class BackupRepositoryImpl @Inject constructor(
             dao.clearSearchHistory()
             dao.deleteAllSnapshots()
         }
-        workspaceRepository.clearCloudLayoutMirror()
-        runCatching {
-            context.filesDir.listFiles()
-                ?.filter { it.name.startsWith("wallpaper_custom_") }
-                ?.forEach { it.delete() }
-            File(context.filesDir, "custom_icons").deleteRecursively()
+        withContext(dispatchers.io) {
+            workspaceRepository.clearCloudLayoutMirror()
+            runCatching {
+                context.filesDir.listFiles()
+                    ?.filter { it.name.startsWith("wallpaper_custom_") }
+                    ?.forEach { it.delete() }
+                File(context.filesDir, "custom_icons").deleteRecursively()
+            }
         }
         settingsRepository.resetToDefaults()
         return allocatedWidgets

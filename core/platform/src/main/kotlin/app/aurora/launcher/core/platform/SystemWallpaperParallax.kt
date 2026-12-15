@@ -26,6 +26,36 @@ object SystemWallpaperParallax {
         return parallaxFraction.coerceIn(0f, 1f)
     }
 
+    fun updateOffsetSteps(
+        context: Context,
+        pageCount: Int,
+    ) {
+        val stepX = computeStepX(pageCount)
+        runCatching {
+            val wm = WallpaperManager.getInstance(context.applicationContext ?: context)
+            wm.setWallpaperOffsetSteps(stepX, 1f)
+        }
+    }
+
+    fun dispatchOffsetOnly(
+        context: Context,
+        windowToken: IBinder?,
+        pageCount: Int,
+        parallaxFraction: Float,
+        parallaxEnabled: Boolean,
+    ) {
+        if (windowToken == null) return
+        val offsetX = resolveOffsetX(
+            parallaxFraction = parallaxFraction,
+            pageCount = pageCount,
+            parallaxEnabled = parallaxEnabled,
+        )
+        runCatching {
+            val wm = WallpaperManager.getInstance(context.applicationContext ?: context)
+            wm.setWallpaperOffsets(windowToken, offsetX, 0.5f)
+        }
+    }
+
     fun dispatchOffset(
         context: Context,
         windowToken: IBinder?,

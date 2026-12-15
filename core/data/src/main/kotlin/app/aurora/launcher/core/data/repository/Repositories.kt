@@ -32,12 +32,14 @@ data class ProfileEnvironmentState(
 
 interface LauncherSettingsRepository {
     val settings: Flow<LauncherSettings>
+    fun currentSettingsOrNull(): LauncherSettings? = null
     suspend fun updateSettings(transform: (LauncherSettings) -> LauncherSettings)
     suspend fun resetToDefaults()
 }
 
 interface AppCatalogRepository {
     val allApps: Flow<List<AppEntry>>
+    fun cachedAppsOrNull(): List<AppEntry>? = null
     val recentlyAddedApps: Flow<List<AppEntry>>
     val frequentlyUsedApps: Flow<List<AppEntry>>
     val contextualRecommendedApps: Flow<List<AppEntry>> get() = frequentlyUsedApps
@@ -60,6 +62,7 @@ interface AppCatalogRepository {
 
 interface WorkspaceRepository {
     fun observeWorkspace(gridSpecFlow: Flow<GridSpec>): Flow<WorkspaceSnapshot>
+    fun cachedSnapshotOrNull(gridSpec: GridSpec): WorkspaceSnapshot? = null
     val snapshots: Flow<List<SnapshotSummary>>
     suspend fun seedInitialWorkspaceIfEmpty(
         installedApps: List<AppEntry>,

@@ -6,9 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
@@ -22,7 +20,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -90,6 +87,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -108,8 +106,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import android.graphics.Rect as AndroidRect
-import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
@@ -135,6 +133,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.data.repository.AppCatalogRepository
 import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.data.repository.ProfileEnvironmentState
@@ -174,13 +173,28 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import kotlin.math.abs
+
+private class AppLibraryRef<T>(var value: T)
+
+private class ClusterCardSharedStyle(
+    val cardShape: RoundedCornerShape,
+    val miniIconShape: RoundedCornerShape,
+    val iconShape: androidx.compose.ui.graphics.Shape,
+    val isLiquidGlass: Boolean,
+    val monochromeFilter: ColorFilter?,
+    val suspendedFilter: ColorFilter,
+    val slotSurfaceModifier: Modifier,
+    val glassSheenBrush: Brush,
+)
 
 enum class AppLibrarySortOrder {
     ALPHABETICAL,
@@ -232,7 +246,57 @@ class AppLibraryViewModel @Inject constructor(
     val iconLoader: IconCacheAndLoader,
     val biometricAuthGateway: BiometricAuthGateway,
     val iconPackGateway: IconPackGateway,
+    private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
 ) : ViewModel() {
+
+    private data class AppLibrarySettingsSlice(
+        val settings: LauncherSettings,
+        val customAppLabels: Map<String, String>,
+        val selectedIconPackPackage: String?,
+        val iconShape: app.aurora.launcher.core.model.IconShapeOption,
+        val monochromeIcons: Boolean,
+        val iconVisualStyle: IconVisualStyle?,
+        val contextualRecommendationsEnabled: Boolean,
+        val desktopLocked: Boolean,
+        val hiddenPageIds: Set<Long>,
+        val showSmartHeaderOnPage1: Boolean,
+        val gridPreset: app.aurora.launcher.core.model.GridPreset,
+        val dockSlots: Int,
+        val adaptiveTabletGrid: Boolean,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is AppLibrarySettingsSlice) return false
+            return customAppLabels == other.customAppLabels &&
+                selectedIconPackPackage == other.selectedIconPackPackage &&
+                iconShape == other.iconShape &&
+                monochromeIcons == other.monochromeIcons &&
+                iconVisualStyle == other.iconVisualStyle &&
+                contextualRecommendationsEnabled == other.contextualRecommendationsEnabled &&
+                desktopLocked == other.desktopLocked &&
+                hiddenPageIds == other.hiddenPageIds &&
+                showSmartHeaderOnPage1 == other.showSmartHeaderOnPage1 &&
+                gridPreset == other.gridPreset &&
+                dockSlots == other.dockSlots &&
+                adaptiveTabletGrid == other.adaptiveTabletGrid
+        }
+
+        override fun hashCode(): Int {
+            var result = customAppLabels.hashCode()
+            result = 31 * result + (selectedIconPackPackage?.hashCode() ?: 0)
+            result = 31 * result + iconShape.hashCode()
+            result = 31 * result + monochromeIcons.hashCode()
+            result = 31 * result + (iconVisualStyle?.hashCode() ?: 0)
+            result = 31 * result + contextualRecommendationsEnabled.hashCode()
+            result = 31 * result + desktopLocked.hashCode()
+            result = 31 * result + hiddenPageIds.hashCode()
+            result = 31 * result + showSmartHeaderOnPage1.hashCode()
+            result = 31 * result + gridPreset.hashCode()
+            result = 31 * result + dockSlots
+            result = 31 * result + adaptiveTabletGrid.hashCode()
+            return result
+        }
+    }
 
     private val filterFlow = MutableStateFlow("")
     private val isTabletFlow = MutableStateFlow(false)
@@ -250,21 +314,43 @@ class AppLibraryViewModel @Inject constructor(
         settingsRepository.settings,
         isTabletFlow,
     ) { settings, isTablet ->
-        val spec = settings.effectiveGridSpec(isTablet)
-        workspaceRepository.observeWorkspace(flowOf(spec))
-    }.flatMapLatest { it }
+        settings.effectiveGridSpec(isTablet)
+    }.distinctUntilChanged()
+     .flatMapLatest { spec ->
+         workspaceRepository.observeWorkspace(flowOf(spec))
+     }
      .map { it.pages }
      .stateIn(
          scope = viewModelScope,
-         started = SharingStarted.WhileSubscribed(5_000),
+         started = SharingStarted.WhileSubscribed(60_000L),
          initialValue = emptyList(),
      )
+
+    private val relevantSettingsFlow = settingsRepository.settings
+        .map { s ->
+            AppLibrarySettingsSlice(
+                settings = s,
+                customAppLabels = s.customAppLabels,
+                selectedIconPackPackage = s.selectedIconPackPackage,
+                iconShape = s.iconShape,
+                monochromeIcons = s.monochromeIcons,
+                iconVisualStyle = s.iconVisualStyle,
+                contextualRecommendationsEnabled = s.contextualRecommendationsEnabled,
+                desktopLocked = s.desktopLocked,
+                hiddenPageIds = s.hiddenPageIds,
+                showSmartHeaderOnPage1 = s.showSmartHeaderOnPage1,
+                gridPreset = s.gridPreset,
+                dockSlots = s.dockSlots,
+                adaptiveTabletGrid = s.adaptiveTabletGrid,
+            )
+        }
+        .distinctUntilChanged()
 
     val uiState: StateFlow<AppLibraryUiState> = combine(
         appCatalogRepository.allApps,
         appCatalogRepository.recentlyAddedApps,
         appCatalogRepository.frequentlyUsedApps,
-        settingsRepository.settings,
+        relevantSettingsFlow,
         filterFlow,
         appCatalogRepository.isPrivateSpaceLocked,
         appCatalogRepository.profileEnvironment,
@@ -278,7 +364,8 @@ class AppLibraryViewModel @Inject constructor(
         val recent = args[1] as List<AppEntry>
         @Suppress("UNCHECKED_CAST")
         val frequent = args[2] as List<AppEntry>
-        val settings = args[3] as LauncherSettings
+        val settingsSlice = args[3] as AppLibrarySettingsSlice
+        val settings = settingsSlice.settings
         val filter = args[4] as String
         val isPrivateLockedFlag = args[5] as Boolean
         val profileEnv = args[6] as ProfileEnvironmentState
@@ -365,9 +452,10 @@ class AppLibraryViewModel @Inject constructor(
             workProfileUserSerial = workSerial,
             settings = settings,
         )
-    }.stateIn(
+    }.flowOn(dispatchers.default)
+     .stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
+        started = SharingStarted.WhileSubscribed(60_000L),
         initialValue = AppLibraryUiState(isLoading = true),
     )
 
@@ -685,10 +773,12 @@ fun AppLibraryPage(
         }
     }
 
-    val dismissImeOnUserScroll = remember(keyboardController, focusManager) {
+    val searchFocusedRef = remember { AppLibraryRef(false) }
+    val dismissImeOnUserScroll = remember(keyboardController, focusManager, searchFocusedRef) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f) {
+                if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f && searchFocusedRef.value) {
+                    searchFocusedRef.value = false
                     keyboardController?.hide()
                     focusManager.clearFocus()
                 }
@@ -911,6 +1001,7 @@ fun AppLibraryPage(
                             clearContentDescription = stringResource(R.string.action_clear),
                             modifier = Modifier
                                 .weight(1f)
+                                .onFocusChanged { searchFocusedRef.value = it.hasFocus }
                                 .nestedScroll(consumeHorizontalSearchScroll),
                         )
 
@@ -1030,6 +1121,7 @@ fun AppLibraryPage(
                         clearContentDescription = stringResource(R.string.action_clear),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onFocusChanged { searchFocusedRef.value = it.hasFocus }
                             .nestedScroll(consumeHorizontalSearchScroll),
                     )
                 }
@@ -1173,36 +1265,109 @@ fun AppLibraryPage(
                 }
             }
         } else if (!showAlphabetical && localFilterQuery.text.isBlank()) {
-            val cards = buildList<Triple<ClusterKey, String, List<AppEntry>>> {
-                val recentFiltered = state.recentlyAdded.filter(profileFilter)
-                if (recentFiltered.isNotEmpty()) {
-                    add(Triple(ClusterKey.RecentlyAdded, stringResource(R.string.library_group_recently_added), recentFiltered))
-                }
-                val recommendedFiltered = state.contextualRecommended.filter(profileFilter)
-                if (state.settings.contextualRecommendationsEnabled && recommendedFiltered.isNotEmpty()) {
-                    add(Triple(ClusterKey.Recommended, stringResource(R.string.library_group_recommended), recommendedFiltered))
-                } else {
-                    val frequentFiltered = state.frequentlyUsed.filter(profileFilter)
-                    if (frequentFiltered.isNotEmpty()) {
-                        add(Triple(ClusterKey.FrequentlyUsed, stringResource(R.string.library_group_frequently_used), frequentFiltered))
+            val clusterEntries = remember(
+                state.recentlyAdded,
+                state.contextualRecommended,
+                state.frequentlyUsed,
+                state.grouped,
+                state.settings.contextualRecommendationsEnabled,
+                state.hasWorkProfile,
+                selectedProfileTab,
+            ) {
+                buildList<Pair<ClusterKey, List<AppEntry>>> {
+                    val recentFiltered = state.recentlyAdded.filter(profileFilter)
+                    if (recentFiltered.isNotEmpty()) {
+                        add(ClusterKey.RecentlyAdded to recentFiltered)
                     }
-                }
-                for ((group, apps) in state.grouped) {
-                    val groupFiltered = apps.filter(profileFilter)
-                    if (groupFiltered.isNotEmpty()) {
-                        add(Triple(ClusterKey.Group(group), localizedGroupTitle(group), groupFiltered))
+                    val recommendedFiltered = state.contextualRecommended.filter(profileFilter)
+                    if (state.settings.contextualRecommendationsEnabled && recommendedFiltered.isNotEmpty()) {
+                        add(ClusterKey.Recommended to recommendedFiltered)
+                    } else {
+                        val frequentFiltered = state.frequentlyUsed.filter(profileFilter)
+                        if (frequentFiltered.isNotEmpty()) {
+                            add(ClusterKey.FrequentlyUsed to frequentFiltered)
+                        }
+                    }
+                    for ((group, apps) in state.grouped) {
+                        val groupFiltered = apps.filter(profileFilter)
+                        if (groupFiltered.isNotEmpty()) {
+                            add(ClusterKey.Group(group) to groupFiltered)
+                        }
                     }
                 }
             }
 
+            // Share card/icon shapes, filters, and Liquid Glass brushes once across all cluster cards.
+            val clusterEffectiveVisualStyle = state.settings.effectiveIconVisualStyle()
+            val clusterSharedStyle = remember(
+                state.settings.iconShape,
+                clusterEffectiveVisualStyle,
+                palette.isDark,
+                palette.glassFill,
+                palette.glassHairline,
+                palette.accent,
+                palette.outline,
+                palette.surfaceVariant,
+            ) {
+                val cardShape = RoundedCornerShape(AuroraRadii.card)
+                val miniIconShape = RoundedCornerShape(4.dp)
+                val iconShape = resolveIconShape(state.settings.iconShape)
+                val isMonochrome = clusterEffectiveVisualStyle == IconVisualStyle.MONOCHROME
+                val isLiquidGlass = clusterEffectiveVisualStyle == IconVisualStyle.LIQUID_GLASS
+                val monochromeFilter = if (isMonochrome) {
+                    ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+                } else {
+                    null
+                }
+                val suspendedFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.12f) })
+                val glassSlotBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        palette.glassHairline.copy(alpha = if (palette.isDark) 0.22f else 0.70f),
+                        palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.12f),
+                        palette.glassFill.copy(alpha = if (palette.isDark) 0.54f else 0.50f),
+                    ),
+                )
+                val glassSlotBorderBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        palette.glassHairline.copy(alpha = if (palette.isDark) 0.74f else 0.88f),
+                        palette.accent.copy(alpha = 0.30f),
+                        palette.outline.copy(alpha = if (palette.isDark) 0.30f else 0.42f),
+                    ),
+                )
+                val glassSheenBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.24f),
+                        Color.Transparent,
+                        Color.Transparent,
+                    ),
+                )
+                val slotSurfaceModifier = if (isLiquidGlass) {
+                    Modifier
+                        .background(glassSlotBrush)
+                        .border(1.dp, glassSlotBorderBrush, iconShape)
+                } else {
+                    Modifier
+                        .background(palette.surfaceVariant)
+                        .border(
+                            width = 0.75.dp,
+                            color = if (palette.isDark) palette.glassHairline.copy(alpha = 0.22f) else palette.outline.copy(alpha = 0.22f),
+                            shape = iconShape,
+                        )
+                }
+                ClusterCardSharedStyle(
+                    cardShape = cardShape,
+                    miniIconShape = miniIconShape,
+                    iconShape = iconShape,
+                    isLiquidGlass = isLiquidGlass,
+                    monochromeFilter = monochromeFilter,
+                    suspendedFilter = suspendedFilter,
+                    slotSurfaceModifier = slotSurfaceModifier,
+                    glassSheenBrush = glassSheenBrush,
+                )
+            }
+
             val clusterSpacing = if (metrics.isLandscapeCompactHeight) AuroraSpacing.sm else AuroraSpacing.md
             val gridState = rememberLazyGridState()
-            LaunchedEffect(gridState.isScrollInProgress) {
-                if (gridState.isScrollInProgress) {
-                    keyboardController?.hide()
-                    focusManager.clearFocus()
-                }
-            }
             LazyVerticalGrid(
                 state = gridState,
                 columns = GridCells.Fixed(metrics.clusterColumns),
@@ -1213,7 +1378,13 @@ fun AppLibraryPage(
                     .fillMaxSize()
                     .nestedScroll(dismissImeOnUserScroll),
             ) {
-                items(cards, key = { it.first.toString() }) { (clusterKey, title, apps) ->
+                items(clusterEntries, key = { it.first.toString() }) { (clusterKey, apps) ->
+                    val title = when (clusterKey) {
+                        ClusterKey.RecentlyAdded -> stringResource(R.string.library_group_recently_added)
+                        ClusterKey.Recommended -> stringResource(R.string.library_group_recommended)
+                        ClusterKey.FrequentlyUsed -> stringResource(R.string.library_group_frequently_used)
+                        is ClusterKey.Group -> localizedGroupTitle(clusterKey.group)
+                    }
                     Box(
                         contentAlignment = Alignment.TopCenter,
                         modifier = Modifier.fillMaxWidth(),
@@ -1225,6 +1396,7 @@ fun AppLibraryPage(
                             badgeCounts = badgeCounts,
                             iconLoader = viewModel.iconLoader,
                             iconOverrides = state.iconOverrides,
+                            sharedStyle = clusterSharedStyle,
                             cardPaddingDp = metrics.clusterCardPaddingDp,
                             innerSpacingDp = metrics.clusterInnerSpacingDp,
                             compactTitle = metrics.isLandscapeCompactHeight,
@@ -1558,7 +1730,7 @@ fun AppLibraryPage(
                             iconPackPackage = state.settings.selectedIconPackPackage,
                             overrideSpec = state.iconOverrides[app.key],
                         )
-                        var tileBounds by remember { mutableStateOf(ComposeRect.Zero) }
+                        val tileCoordsRef = remember(app.key) { AppLibraryRef<LayoutCoordinates?>(null) }
                         AppIconTile(
                             label = displayLabel,
                             iconBitmap = bmp,
@@ -1574,9 +1746,12 @@ fun AppLibraryPage(
                             useWallpaperScrimForLabel = false,
                             onClick = {
                                 expandedClusterKey = null
+                                val tileBounds = tileCoordsRef.value
+                                    ?.takeIf { it.isAttached }
+                                    ?.boundsInWindow()
                                 safeLaunchApp(
                                     app.key,
-                                    if (tileBounds.width > 0f && tileBounds.height > 0f) {
+                                    if (tileBounds != null && tileBounds.width > 0f && tileBounds.height > 0f) {
                                         AndroidRect(
                                             tileBounds.left.toInt(),
                                             tileBounds.top.toInt(),
@@ -1590,7 +1765,7 @@ fun AppLibraryPage(
                             },
                             onLongClick = { actionTargetApp = app },
                             modifier = Modifier.onGloballyPositioned { coords ->
-                                tileBounds = coords.boundsInWindow()
+                                tileCoordsRef.value = coords
                             },
                         )
                     }
@@ -2059,7 +2234,7 @@ private fun UnlockedPrivateSpaceSection(
                         iconPackPackage = settings.selectedIconPackPackage,
                         overrideSpec = iconOverrides[app.key],
                     )
-                    var tileBounds by remember { mutableStateOf(ComposeRect.Zero) }
+                    val tileCoordsRef = remember(app.key) { AppLibraryRef<LayoutCoordinates?>(null) }
                     AppIconTile(
                         label = displayLabel,
                         iconBitmap = bmp,
@@ -2074,9 +2249,12 @@ private fun UnlockedPrivateSpaceSection(
                         profileBadge = app.profileBadge,
                         useWallpaperScrimForLabel = false,
                         onClick = {
+                            val tileBounds = tileCoordsRef.value
+                                ?.takeIf { it.isAttached }
+                                ?.boundsInWindow()
                             onLaunchApp(
                                 app.key,
-                                if (tileBounds.width > 0f && tileBounds.height > 0f) {
+                                if (tileBounds != null && tileBounds.width > 0f && tileBounds.height > 0f) {
                                     AndroidRect(
                                         tileBounds.left.toInt(),
                                         tileBounds.top.toInt(),
@@ -2092,7 +2270,7 @@ private fun UnlockedPrivateSpaceSection(
                         modifier = Modifier
                             .weight(1f)
                             .onGloballyPositioned { coords ->
-                                tileBounds = coords.boundsInWindow()
+                                tileCoordsRef.value = coords
                             },
                     )
                 }
@@ -2112,7 +2290,7 @@ private fun LibraryModeTab(
     compact: Boolean = false,
 ) {
     val palette = AuroraTheme.palette
-    val shape = RoundedCornerShape(AuroraRadii.input)
+    val shape = remember { RoundedCornerShape(AuroraRadii.input) }
     val minSize = if (compact) 44.dp else AuroraSpacing.minTouchTarget
     Box(
         contentAlignment = Alignment.Center,
@@ -2151,7 +2329,7 @@ private fun SortOrderChip(
     modifier: Modifier = Modifier,
 ) {
     val palette = AuroraTheme.palette
-    val chipShape = RoundedCornerShape(AuroraRadii.input)
+    val chipShape = remember { RoundedCornerShape(AuroraRadii.input) }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -2193,7 +2371,7 @@ private fun AlphabetFastScrubberRail(
 ) {
     val palette = AuroraTheme.palette
     val scrubberCd = stringResource(R.string.library_scrubber_cd)
-    val railShape = RoundedCornerShape(AuroraRadii.input)
+    val railShape = remember { RoundedCornerShape(AuroraRadii.input) }
     BoxWithConstraints(
         contentAlignment = Alignment.CenterEnd,
         modifier = modifier
@@ -2342,43 +2520,40 @@ private fun CategoryClusterAppTile(
         isPaused -> suspendedFilter
         else -> monochromeFilter
     }
-    val workCd = stringResource(R.string.a11y_badge_work)
-    val cloneCd = stringResource(R.string.a11y_badge_clone)
-    val lockedCd = stringResource(R.string.a11y_badge_locked)
-    val suspendedCd = stringResource(R.string.a11y_badge_suspended)
+    val workCd = if (app.profileBadge == ProfileBadge.WORK) stringResource(R.string.a11y_badge_work) else null
+    val cloneCd = if (app.profileBadge == ProfileBadge.CLONE) stringResource(R.string.a11y_badge_clone) else null
+    val lockedCd = if (app.isLocked) stringResource(R.string.a11y_badge_locked) else null
+    val suspendedCd = if (isPaused) stringResource(R.string.a11y_badge_suspended) else null
     val unreadCd = if (badgeCount > 0) stringResource(R.string.a11y_badge_unread, badgeCount) else null
     val tileCd = remember(
         displayLabel,
-        app.profileBadge,
-        app.isLocked,
-        isPaused,
-        badgeCount,
         workCd,
         cloneCd,
         lockedCd,
         suspendedCd,
         unreadCd,
     ) {
-        buildString {
-            append(displayLabel)
-            when (app.profileBadge) {
-                ProfileBadge.WORK -> append(", ").append(workCd)
-                ProfileBadge.CLONE -> append(", ").append(cloneCd)
-                ProfileBadge.PERSONAL, ProfileBadge.PRIVATE -> Unit
+        if (workCd == null && cloneCd == null && lockedCd == null && suspendedCd == null && unreadCd == null) {
+            displayLabel
+        } else {
+            buildString {
+                append(displayLabel)
+                if (workCd != null) append(", ").append(workCd)
+                if (cloneCd != null) append(", ").append(cloneCd)
+                if (lockedCd != null) append(", ").append(lockedCd)
+                if (suspendedCd != null) append(", ").append(suspendedCd)
+                if (unreadCd != null) append(", ").append(unreadCd)
             }
-            if (app.isLocked) append(", ").append(lockedCd)
-            if (isPaused) append(", ").append(suspendedCd)
-            if (unreadCd != null) append(", ").append(unreadCd)
         }
     }
-    var tileBounds by remember { mutableStateOf(ComposeRect.Zero) }
+    val tileCoordsRef = remember(app.key) { AppLibraryRef<LayoutCoordinates?>(null) }
     Box(
         modifier = modifier
             .sizeIn(maxWidth = maxIconSlotDp, maxHeight = maxIconSlotDp)
             .fillMaxWidth()
             .aspectRatio(1f)
             .onGloballyPositioned { coords ->
-                tileBounds = coords.boundsInWindow()
+                tileCoordsRef.value = coords
             },
     ) {
         Box(
@@ -2392,9 +2567,12 @@ private fun CategoryClusterAppTile(
                 .alpha(if (isPaused) 0.58f else 1f)
                 .combinedClickable(
                     onClick = {
+                        val tileBounds = tileCoordsRef.value
+                            ?.takeIf { it.isAttached }
+                            ?.boundsInWindow()
                         onLaunchApp(
                             app.key,
-                            if (tileBounds.width > 0f && tileBounds.height > 0f) {
+                            if (tileBounds != null && tileBounds.width > 0f && tileBounds.height > 0f) {
                                 AndroidRect(
                                     tileBounds.left.toInt(),
                                     tileBounds.top.toInt(),
@@ -2421,7 +2599,7 @@ private fun CategoryClusterAppTile(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         colorFilter = iconFilter,
-                        filterQuality = FilterQuality.High,
+                        filterQuality = FilterQuality.Medium,
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (isLiquidGlass) {
@@ -2520,6 +2698,7 @@ private fun CategoryClusterCard(
     badgeCounts: Map<String, Int>,
     iconLoader: IconCacheAndLoader,
     iconOverrides: Map<ComponentKey, IconOverrideSpec>,
+    sharedStyle: ClusterCardSharedStyle,
     cardPaddingDp: Int,
     innerSpacingDp: Int,
     compactTitle: Boolean,
@@ -2529,68 +2708,21 @@ private fun CategoryClusterCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = AuroraTheme.palette
-    val cardShape = RoundedCornerShape(AuroraRadii.card)
-    val iconShape = remember(settings.iconShape) { resolveIconShape(settings.iconShape) }
+    val cardShape = sharedStyle.cardShape
+    val miniIconShape = sharedStyle.miniIconShape
+    val iconShape = sharedStyle.iconShape
     val showMiniQuadrant = apps.size > 4
     val centerCompactCluster = shouldCenterCompactCategoryCluster(apps.size)
-    val overflowCd = stringResource(R.string.a11y_folder_overflow_cd, title)
+    val overflowCd = if (showMiniQuadrant) stringResource(R.string.a11y_folder_overflow_cd, title) else ""
     val categoryCountCd = stringResource(R.string.library_category_count_cd, title, apps.size)
     val innerSpacing = innerSpacingDp.dp
     val maxIconSlotDp = if (compactTitle) 56.dp else 64.dp
     val previewMaxSide = maxIconSlotDp * 2 + innerSpacing
-    val effectiveVisualStyle = settings.effectiveIconVisualStyle()
-    val isMonochrome = effectiveVisualStyle == IconVisualStyle.MONOCHROME
-    val isLiquidGlass = effectiveVisualStyle == IconVisualStyle.LIQUID_GLASS
-    val monochromeFilter = remember(isMonochrome) {
-        if (isMonochrome) {
-            ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
-        } else {
-            null
-        }
-    }
-    val suspendedFilter = remember {
-        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.12f) })
-    }
-    val glassSlotBrush = remember(palette.isDark, palette.glassFill, palette.glassHairline, palette.accent) {
-        Brush.verticalGradient(
-            colors = listOf(
-                palette.glassHairline.copy(alpha = if (palette.isDark) 0.22f else 0.70f),
-                palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.12f),
-                palette.glassFill.copy(alpha = if (palette.isDark) 0.54f else 0.50f),
-            ),
-        )
-    }
-    val glassSlotBorderBrush = remember(palette.isDark, palette.glassHairline, palette.accent, palette.outline) {
-        Brush.verticalGradient(
-            colors = listOf(
-                palette.glassHairline.copy(alpha = if (palette.isDark) 0.74f else 0.88f),
-                palette.accent.copy(alpha = 0.30f),
-                palette.outline.copy(alpha = if (palette.isDark) 0.30f else 0.42f),
-            ),
-        )
-    }
-    val glassSheenBrush = remember(palette.isDark) {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.24f),
-                Color.Transparent,
-                Color.Transparent,
-            ),
-        )
-    }
-    val slotSurfaceModifier = if (isLiquidGlass) {
-        Modifier
-            .background(glassSlotBrush)
-            .border(1.dp, glassSlotBorderBrush, iconShape)
-    } else {
-        Modifier
-            .background(palette.surfaceVariant)
-            .border(
-                width = 0.75.dp,
-                color = if (palette.isDark) palette.glassHairline.copy(alpha = 0.22f) else palette.outline.copy(alpha = 0.22f),
-                shape = iconShape,
-            )
-    }
+    val isLiquidGlass = sharedStyle.isLiquidGlass
+    val monochromeFilter = sharedStyle.monochromeFilter
+    val suspendedFilter = sharedStyle.suspendedFilter
+    val glassSheenBrush = sharedStyle.glassSheenBrush
+    val slotSurfaceModifier = sharedStyle.slotSurfaceModifier
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -2718,7 +2850,7 @@ private fun CategoryClusterCard(
                                                             modifier = Modifier
                                                                 .weight(1f)
                                                                 .aspectRatio(1f)
-                                                                .clip(RoundedCornerShape(4.dp)),
+                                                                .clip(miniIconShape),
                                                         ) {
                                                             if (oa != null) {
                                                                 val bmp = rememberAppIcon(
@@ -2726,6 +2858,7 @@ private fun CategoryClusterCard(
                                                                     key = oa.key,
                                                                     iconPackPackage = settings.selectedIconPackPackage,
                                                                     overrideSpec = iconOverrides[oa.key],
+                                                                    sizePx = IconCacheAndLoader.MINI_ICON_SIZE_PX,
                                                                 )
                                                                 val isPaused = oa.isSuspended || oa.isQuietModePaused
                                                                 val filter = when {
@@ -2738,10 +2871,9 @@ private fun CategoryClusterCard(
                                                                         contentDescription = null,
                                                                         contentScale = ContentScale.Crop,
                                                                         colorFilter = filter,
-                                                                        filterQuality = FilterQuality.High,
-                                                                        modifier = Modifier
-                                                                            .fillMaxSize()
-                                                                            .alpha(if (isPaused) 0.58f else 1f),
+                                                                        filterQuality = FilterQuality.Medium,
+                                                                        alpha = if (isPaused) 0.58f else 1f,
+                                                                        modifier = Modifier.fillMaxSize(),
                                                                     )
                                                                 }
                                                             }
@@ -2867,7 +2999,6 @@ private fun AlphabeticalAppRow(
     onLongClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
-    val reduceMotion = AuroraTheme.reduceMotion
     val displayLabel = settings.effectiveAppLabel(app)
     val bmp = rememberAppIcon(
         iconLoader = iconLoader,
@@ -2875,19 +3006,9 @@ private fun AlphabeticalAppRow(
         iconPackPackage = settings.selectedIconPackPackage,
         overrideSpec = overrideSpec,
     )
-    val rowShape = RoundedCornerShape(AuroraRadii.input)
+    val rowShape = remember { RoundedCornerShape(AuroraRadii.input) }
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    var rowBounds by remember { mutableStateOf(ComposeRect.Zero) }
-    val pressWashColor by animateColorAsState(
-        targetValue = if (isPressed) {
-            palette.onSurface.copy(alpha = if (palette.isDark) 0.08f else 0.05f)
-        } else {
-            Color.Transparent
-        },
-        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 110),
-        label = "alphabeticalRowPressWash",
-    )
+    val rowCoordsRef = remember(app.key) { AppLibraryRef<LayoutCoordinates?>(null) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -2897,17 +3018,19 @@ private fun AlphabeticalAppRow(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 56.dp)
                 .onGloballyPositioned { coords ->
-                    rowBounds = coords.boundsInWindow()
+                    rowCoordsRef.value = coords
                 }
                 .clip(rowShape)
-                .background(pressWashColor)
                 .auroraFocusRing(rowShape)
                 .combinedClickable(
                     interactionSource = interactionSource,
                     indication = LocalIndication.current,
                     onClick = {
+                        val rowBounds = rowCoordsRef.value
+                            ?.takeIf { it.isAttached }
+                            ?.boundsInWindow()
                         onClick(
-                            if (rowBounds.width > 0f && rowBounds.height > 0f) {
+                            if (rowBounds != null && rowBounds.width > 0f && rowBounds.height > 0f) {
                                 AndroidRect(
                                     rowBounds.left.toInt(),
                                     rowBounds.top.toInt(),

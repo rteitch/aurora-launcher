@@ -38,8 +38,12 @@ import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -76,6 +80,30 @@ enum class WallpaperLabelBackdropMode {
 }
 
 internal const val APP_ICON_PRESSED_SCALE = 0.93f
+
+private val IconFocusRingShape = RoundedCornerShape(14.dp)
+private val LabelScrimPillShape = RoundedCornerShape(6.dp)
+private val DarkWallpaperLabelTextStyle = AuroraTypography.labelMedium.copy(
+    shadow = Shadow(
+        color = Color(0xCC060A12),
+        offset = Offset(0f, 1.5f),
+        blurRadius = 5f,
+    ),
+)
+private val LightWallpaperLabelTextStyle = AuroraTypography.labelMedium.copy(
+    shadow = Shadow(
+        color = Color(0xD9FFFFFF),
+        offset = Offset(0f, 1f),
+        blurRadius = 4f,
+    ),
+)
+
+private data class LiquidGlassIconBrushes(
+    val fillBrush: Brush,
+    val outerBorderBrush: Brush,
+    val sheenOverlayBrush: Brush,
+    val innerRimBrush: Brush,
+)
 
 internal fun resolveAppIconPressScale(
     isPressed: Boolean,
@@ -156,21 +184,41 @@ fun AppIconTile(
         label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "A"
     }
 
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = resolveAppIconPressScale(
-            isPressed = isPressed,
-            enabled = enabled,
-            isEditMode = isEditMode,
-            reduceMotion = reduceMotion,
-        ),
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 550f),
-        label = "iconPressScale",
-    )
+    val interactionSource = if (enabled) remember { MutableInteractionSource() } else null
+    val isPressed = if (interactionSource != null && !isEditMode && !reduceMotion) {
+        interactionSource.collectIsPressedAsState().value
+    } else {
+        false
+    }
+    var pressScaleActive by remember { mutableStateOf(false) }
+    val latestIsPressed = rememberUpdatedState(isPressed)
+    LaunchedEffect(isPressed) {
+        if (isPressed) {
+            pressScaleActive = true
+        }
+    }
+    val pressScaleState = if ((isPressed || pressScaleActive) && interactionSource != null && !isEditMode && !reduceMotion) {
+        animateFloatAsState(
+            targetValue = resolveAppIconPressScale(
+                isPressed = isPressed,
+                enabled = enabled,
+                isEditMode = isEditMode,
+                reduceMotion = reduceMotion,
+            ),
+            animationSpec = spring(dampingRatio = 0.65f, stiffness = 550f),
+            finishedListener = { finalScale ->
+                if (!latestIsPressed.value && finalScale == 1f) {
+                    pressScaleActive = false
+                }
+            },
+            label = "iconPressScale",
+        )
+    } else {
+        null
+    }
 
     val tileClickModifier = when {
-        !enabled -> Modifier
+        !enabled || interactionSource == null -> Modifier
         isEditMode -> Modifier.focusable()
         onLongClick != null -> Modifier.combinedClickable(
             interactionSource = interactionSource,
@@ -189,53 +237,42 @@ fun AppIconTile(
         hasSwipeUpGesture = hasSwipeUpGesture,
         isEditMode = isEditMode,
     )
-    val workSuffix = stringResource(R.string.a11y_badge_work)
-    val cloneSuffix = stringResource(R.string.a11y_badge_clone)
-    val privateSuffix = stringResource(R.string.private_space_section_title)
-    val lockedSuffix = stringResource(R.string.a11y_badge_locked)
-    val suspendedSuffix = stringResource(R.string.a11y_badge_suspended)
-    val unreadSuffix = if (badgeCount > 0) stringResource(R.string.a11y_badge_unread, badgeCount) else null
-    val swipeUpSuffix = if (showSwipeUpIndicator) stringResource(R.string.a11y_swipe_up_gesture_badge) else null
-    val removeCd = stringResource(R.string.a11y_remove_from_home)
-
-    val fullContentDescription = remember(
-        label,
-        profileBadge,
-        isLocked,
-        isSuspendedOrPaused,
-        badgeCount,
-        workSuffix,
-        cloneSuffix,
-        privateSuffix,
-        lockedSuffix,
-        suspendedSuffix,
-        unreadSuffix,
-        swipeUpSuffix,
-    ) {
-        buildString {
-            append(label)
-            when (profileBadge) {
-                ProfileBadge.WORK -> append(", ").append(workSuffix)
-                ProfileBadge.CLONE -> append(", ").append(cloneSuffix)
-                ProfileBadge.PRIVATE -> append(", ").append(privateSuffix)
-                ProfileBadge.PERSONAL -> Unit
-            }
-            if (isLocked) {
-                append(", ").append(lockedSuffix)
-            }
-            if (isSuspendedOrPaused) {
-                append(", ").append(suspendedSuffix)
-            }
-            if (unreadSuffix != null) {
-                append(", ").append(unreadSuffix)
-            }
-            if (swipeUpSuffix != null) {
-                append(", ").append(swipeUpSuffix)
+    val removeCd = if (isEditMode && onRemoveClick != null) {
+        stringResource(R.string.a11y_remove_from_home)
+    } else {
+        ""
+    }
+    val semanticsModifier = if (enabled) {
+        val profileSuffix = when (profileBadge) {
+            ProfileBadge.WORK -> stringResource(R.string.a11y_badge_work)
+            ProfileBadge.CLONE -> stringResource(R.string.a11y_badge_clone)
+            ProfileBadge.PRIVATE -> stringResource(R.string.private_space_section_title)
+            ProfileBadge.PERSONAL -> null
+        }
+        val lockedSuffix = if (isLocked) stringResource(R.string.a11y_badge_locked) else null
+        val suspendedSuffix = if (isSuspendedOrPaused) stringResource(R.string.a11y_badge_suspended) else null
+        val unreadSuffix = if (badgeCount > 0) stringResource(R.string.a11y_badge_unread, badgeCount) else null
+        val swipeUpSuffix = if (showSwipeUpIndicator) stringResource(R.string.a11y_swipe_up_gesture_badge) else null
+        val fullContentDescription = if (
+            profileSuffix == null &&
+            lockedSuffix == null &&
+            suspendedSuffix == null &&
+            unreadSuffix == null &&
+            swipeUpSuffix == null
+        ) {
+            label
+        } else {
+            remember(label, profileSuffix, lockedSuffix, suspendedSuffix, unreadSuffix, swipeUpSuffix) {
+                buildString {
+                    append(label)
+                    if (profileSuffix != null) append(", ").append(profileSuffix)
+                    if (lockedSuffix != null) append(", ").append(lockedSuffix)
+                    if (suspendedSuffix != null) append(", ").append(suspendedSuffix)
+                    if (unreadSuffix != null) append(", ").append(unreadSuffix)
+                    if (swipeUpSuffix != null) append(", ").append(swipeUpSuffix)
+                }
             }
         }
-    }
-
-    val semanticsModifier = if (enabled) {
         Modifier.semantics {
             contentDescription = fullContentDescription
             if (accessibilityActions.isNotEmpty()) {
@@ -248,10 +285,64 @@ fun AppIconTile(
 
     val interactionModifier = if (enabled) {
         Modifier
-            .auroraFocusRing(RoundedCornerShape(14.dp))
+            .auroraFocusRing(IconFocusRingShape)
             .then(tileClickModifier)
     } else {
         Modifier
+    }
+
+    val liquidGlassBrushes = if (isLiquidGlass) {
+        remember(palette.isDark, palette.glassFill, palette.surface, palette.accent) {
+            val topFrost = lerp(palette.glassFill, palette.accent, 0.22f).copy(
+                alpha = if (palette.isDark) 0.48f else 0.62f,
+            )
+            val midFrost = lerp(palette.glassFill, palette.surface, 0.18f).copy(
+                alpha = if (palette.isDark) 0.36f else 0.48f,
+            )
+            val bottomFrost = lerp(palette.glassFill, palette.accent, 0.14f).copy(
+                alpha = if (palette.isDark) 0.42f else 0.52f,
+            )
+            val topLeftRim = Color.White.copy(alpha = if (palette.isDark) 0.84f else 0.96f)
+            val midRim = lerp(Color.White, palette.accent, 0.36f).copy(
+                alpha = if (palette.isDark) 0.42f else 0.56f,
+            )
+            val bottomRightRim = palette.accent.copy(alpha = if (palette.isDark) 0.54f else 0.48f)
+            LiquidGlassIconBrushes(
+                fillBrush = Brush.linearGradient(
+                    0f to topFrost,
+                    0.52f to midFrost,
+                    1f to bottomFrost,
+                    start = Offset.Zero,
+                    end = Offset.Infinite,
+                ),
+                outerBorderBrush = Brush.linearGradient(
+                    0f to topLeftRim,
+                    0.48f to midRim,
+                    1f to bottomRightRim,
+                    start = Offset.Zero,
+                    end = Offset.Infinite,
+                ),
+                sheenOverlayBrush = Brush.linearGradient(
+                    0f to Color.White.copy(alpha = 0.34f),
+                    0.38f to Color.White.copy(alpha = 0.08f),
+                    0.58f to Color.Transparent,
+                    0.84f to palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.12f),
+                    1f to palette.accent.copy(alpha = if (palette.isDark) 0.26f else 0.22f),
+                    start = Offset.Zero,
+                    end = Offset.Infinite,
+                ),
+                innerRimBrush = Brush.linearGradient(
+                    0f to Color.White.copy(alpha = if (palette.isDark) 0.34f else 0.46f),
+                    0.42f to Color.Transparent,
+                    0.72f to palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.18f),
+                    1f to palette.accent.copy(alpha = if (palette.isDark) 0.48f else 0.40f),
+                    start = Offset.Zero,
+                    end = Offset.Infinite,
+                ),
+            )
+        }
+    } else {
+        null
     }
 
     Column(
@@ -266,48 +357,27 @@ fun AppIconTile(
             .then(interactionModifier)
             .padding(vertical = 2.dp, horizontal = 2.dp),
     ) {
+        val motionLayerModifier = if (rotationAnim != null || pressScaleState != null) {
+            Modifier.graphicsLayer {
+                rotationZ = rotationAnim?.value ?: 0f
+                val scale = pressScaleState?.value ?: 1f
+                scaleX = scale
+                scaleY = scale
+            }
+        } else {
+            Modifier
+        }
+
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.graphicsLayer {
-                rotationZ = rotationAnim?.value ?: 0f
-                scaleX = pressScale
-                scaleY = pressScale
-            },
+            modifier = motionLayerModifier,
         ) {
-            val iconSurfaceModifier = if (isLiquidGlass) {
-                val topFrost = lerp(palette.glassFill, palette.accent, 0.22f).copy(
-                    alpha = if (palette.isDark) 0.48f else 0.62f,
-                )
-                val midFrost = lerp(palette.glassFill, palette.surface, 0.18f).copy(
-                    alpha = if (palette.isDark) 0.36f else 0.48f,
-                )
-                val bottomFrost = lerp(palette.glassFill, palette.accent, 0.14f).copy(
-                    alpha = if (palette.isDark) 0.42f else 0.52f,
-                )
-                val topLeftRim = Color.White.copy(alpha = if (palette.isDark) 0.84f else 0.96f)
-                val midRim = lerp(Color.White, palette.accent, 0.36f).copy(
-                    alpha = if (palette.isDark) 0.42f else 0.56f,
-                )
-                val bottomRightRim = palette.accent.copy(alpha = if (palette.isDark) 0.54f else 0.48f)
+            val iconSurfaceModifier = if (liquidGlassBrushes != null) {
                 Modifier
-                    .background(
-                        brush = Brush.linearGradient(
-                            0f to topFrost,
-                            0.52f to midFrost,
-                            1f to bottomFrost,
-                            start = Offset.Zero,
-                            end = Offset.Infinite,
-                        ),
-                    )
+                    .background(brush = liquidGlassBrushes.fillBrush)
                     .border(
                         width = 1.25.dp,
-                        brush = Brush.linearGradient(
-                            0f to topLeftRim,
-                            0.48f to midRim,
-                            1f to bottomRightRim,
-                            start = Offset.Zero,
-                            end = Offset.Infinite,
-                        ),
+                        brush = liquidGlassBrushes.outerBorderBrush,
                         shape = resolvedShape,
                     )
             } else {
@@ -329,14 +399,13 @@ fun AppIconTile(
                     .aspectRatio(1f)
                     .clip(resolvedShape)
                     .then(iconSurfaceModifier)
-                    .alpha(if (isSuspendedOrPaused) 0.58f else 1f),
+                    .then(if (isSuspendedOrPaused) Modifier.alpha(0.58f) else Modifier),
             ) {
                 if (iconBitmap != null) {
                     val imageModifier = if (isLiquidGlass) {
                         Modifier
                             .fillMaxSize(0.86f)
                             .clip(resolvedShape)
-                            .alpha(0.94f)
                     } else {
                         Modifier.fillMaxSize()
                     }
@@ -344,7 +413,8 @@ fun AppIconTile(
                         bitmap = iconBitmap,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        filterQuality = FilterQuality.High,
+                        filterQuality = FilterQuality.Medium,
+                        alpha = if (isLiquidGlass) 0.94f else 1f,
                         colorFilter = colorFilter,
                         modifier = imageModifier,
                     )
@@ -361,21 +431,11 @@ fun AppIconTile(
                         )
                     }
                 }
-                if (isLiquidGlass) {
+                if (liquidGlassBrushes != null) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                brush = Brush.linearGradient(
-                                    0f to Color.White.copy(alpha = 0.34f),
-                                    0.38f to Color.White.copy(alpha = 0.08f),
-                                    0.58f to Color.Transparent,
-                                    0.84f to palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.12f),
-                                    1f to palette.accent.copy(alpha = if (palette.isDark) 0.26f else 0.22f),
-                                    start = Offset.Zero,
-                                    end = Offset.Infinite,
-                                ),
-                            ),
+                            .background(brush = liquidGlassBrushes.sheenOverlayBrush),
                     )
                     Box(
                         modifier = Modifier
@@ -383,14 +443,7 @@ fun AppIconTile(
                             .padding(1.25.dp)
                             .border(
                                 width = 0.85.dp,
-                                brush = Brush.linearGradient(
-                                    0f to Color.White.copy(alpha = if (palette.isDark) 0.34f else 0.46f),
-                                    0.42f to Color.Transparent,
-                                    0.72f to palette.accent.copy(alpha = if (palette.isDark) 0.20f else 0.18f),
-                                    1f to palette.accent.copy(alpha = if (palette.isDark) 0.48f else 0.40f),
-                                    start = Offset.Zero,
-                                    end = Offset.Infinite,
-                                ),
+                                brush = liquidGlassBrushes.innerRimBrush,
                                 shape = resolvedShape,
                             ),
                     )
@@ -518,13 +571,7 @@ fun AppIconTile(
                     WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW -> {
                         Text(
                             text = label,
-                            style = AuroraTypography.labelMedium.copy(
-                                shadow = Shadow(
-                                    color = Color(0xCC060A12),
-                                    offset = Offset(0f, 1.5f),
-                                    blurRadius = 5f,
-                                ),
-                            ),
+                            style = DarkWallpaperLabelTextStyle,
                             color = Color(0xFFF8FAFC),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -534,13 +581,7 @@ fun AppIconTile(
                     WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW -> {
                         Text(
                             text = label,
-                            style = AuroraTypography.labelMedium.copy(
-                                shadow = Shadow(
-                                    color = Color(0xD9FFFFFF),
-                                    offset = Offset(0f, 1f),
-                                    blurRadius = 4f,
-                                ),
-                            ),
+                            style = LightWallpaperLabelTextStyle,
                             color = Color(0xFF11161F),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -550,7 +591,7 @@ fun AppIconTile(
                     WallpaperLabelBackdropMode.SCRIM_PILL -> {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(LabelScrimPillShape)
                                 .background(palette.iconLabelScrim)
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         ) {

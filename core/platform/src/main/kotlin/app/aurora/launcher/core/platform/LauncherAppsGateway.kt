@@ -31,13 +31,18 @@ import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppLibraryClassifier
 import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.ProfileBadge
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -59,6 +64,7 @@ open class LauncherAppsGateway(
     companion object {
         const val QUIET_MODE_UNPAUSING_REASON: String = "QUIET_MODE_UNPAUSING"
         private const val PLAY_STORE_DETAILS_PREFIX: String = "https://play.google.com/store/apps/details?id="
+        private const val CATALOG_INVALIDATION_COALESCE_MS: Long = 400L
 
         internal fun buildShareAppText(
             packageName: String,
@@ -91,8 +97,15 @@ open class LauncherAppsGateway(
                 .toList()
         }
     }
+    private data class CachedPackageClassification(
+        val sourceDir: String?,
+        val hints: AppClassificationHints,
+        val updateTimeEpochMs: Long,
+    )
+
     private val launcherApps = context?.getSystemService(LauncherApps::class.java)
     private val userManager = context?.getSystemService(UserManager::class.java)
+    private val packageClassificationCache = ConcurrentHashMap<String, CachedPackageClassification>()
 
     private var activeRootView: WeakReference<android.view.View>? = null
     private var currentActivityRef: WeakReference<Activity>? = null
@@ -165,17 +178,42 @@ open class LauncherAppsGateway(
 
     open val catalogInvalidations: Flow<Set<String>> = if (context == null) kotlinx.coroutines.flow.emptyFlow() else callbackFlow {
         val mainHandler = Handler(Looper.getMainLooper())
+        val pendingLock = Any()
+        val pendingRemoved = LinkedHashSet<String>()
+        var flushJob: Job? = null
+
+        fun scheduleInvalidation(removed: Collection<String>) {
+            removed.forEach { packageClassificationCache.remove(it) }
+            synchronized(pendingLock) {
+                pendingRemoved.addAll(removed)
+                flushJob?.cancel()
+                flushJob = launch {
+                    delay(CATALOG_INVALIDATION_COALESCE_MS)
+                    val batch = synchronized(pendingLock) {
+                        if (pendingRemoved.isEmpty()) {
+                            emptySet()
+                        } else {
+                            LinkedHashSet(pendingRemoved).also { pendingRemoved.clear() }
+                        }
+                    }
+                    trySend(batch)
+                }
+            }
+        }
+
         val callback = object : LauncherApps.Callback() {
             override fun onPackageRemoved(packageName: String?, user: UserHandle?) {
-                trySend(setOfNotNull(packageName))
+                scheduleInvalidation(setOfNotNull(packageName))
             }
 
             override fun onPackageAdded(packageName: String?, user: UserHandle?) {
-                trySend(emptySet())
+                if (packageName != null) packageClassificationCache.remove(packageName)
+                scheduleInvalidation(emptySet())
             }
 
             override fun onPackageChanged(packageName: String?, user: UserHandle?) {
-                trySend(emptySet())
+                if (packageName != null) packageClassificationCache.remove(packageName)
+                scheduleInvalidation(emptySet())
             }
 
             override fun onPackagesAvailable(
@@ -183,7 +221,8 @@ open class LauncherAppsGateway(
                 user: UserHandle?,
                 replacing: Boolean,
             ) {
-                trySend(emptySet())
+                packageNames?.forEach { packageClassificationCache.remove(it) }
+                scheduleInvalidation(emptySet())
             }
 
             override fun onPackagesUnavailable(
@@ -191,19 +230,20 @@ open class LauncherAppsGateway(
                 user: UserHandle?,
                 replacing: Boolean,
             ) {
+                packageNames?.forEach { packageClassificationCache.remove(it) }
                 if (replacing) {
-                    trySend(emptySet())
+                    scheduleInvalidation(emptySet())
                 } else {
-                    trySend(packageNames?.toSet().orEmpty())
+                    scheduleInvalidation(packageNames?.toSet().orEmpty())
                 }
             }
 
             override fun onPackagesSuspended(packageNames: Array<out String>?, user: UserHandle?) {
-                trySend(emptySet())
+                scheduleInvalidation(emptySet())
             }
 
             override fun onPackagesUnsuspended(packageNames: Array<out String>?, user: UserHandle?) {
-                trySend(emptySet())
+                scheduleInvalidation(emptySet())
             }
         }
 
@@ -224,7 +264,7 @@ open class LauncherAppsGateway(
         }
         val profileReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                trySend(emptySet())
+                scheduleInvalidation(emptySet())
             }
         }
         ContextCompat.registerReceiver(
@@ -235,6 +275,11 @@ open class LauncherAppsGateway(
         )
 
         awaitClose {
+            synchronized(pendingLock) {
+                flushJob?.cancel()
+                flushJob = null
+                pendingRemoved.clear()
+            }
             safeSystemCall { launcherApps?.unregisterCallback(callback) }
             safeSystemCall { context.unregisterReceiver(profileReceiver) }
         }
@@ -556,25 +601,51 @@ open class LauncherAppsGateway(
         val isSystem = (appInfo.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
         val isSuspended = (appInfo.flags and ApplicationInfo.FLAG_SUSPENDED) != 0 || !appInfo.enabled
         val category = appInfo.category.takeIf { it != ApplicationInfo.CATEGORY_UNDEFINED }
+        var installTime = info.firstInstallTime.takeIf { it > 0L } ?: 0L
+        var updateTime = installTime
 
-        val pkgInfo = safeSystemCall {
-            context?.packageManager?.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS)
-        }.getOrNull()
-        val permissions = pkgInfo?.requestedPermissions?.toSet().orEmpty()
-        val installTime = info.firstInstallTime.takeIf { it > 0L } ?: (pkgInfo?.firstInstallTime ?: 0L)
-        val updateTime = pkgInfo?.lastUpdateTime ?: installTime
-
-        val hints = AppClassificationHints(
-            handlesCameraIntent = permissions.contains(android.Manifest.permission.CAMERA),
-            handlesMapsIntent = permissions.contains(android.Manifest.permission.ACCESS_FINE_LOCATION),
-            handlesAudioVideoIntent = permissions.contains(android.Manifest.permission.RECORD_AUDIO),
-        )
-        val classifiedGroup = AppLibraryClassifier.classify(
+        // Skip expensive getPackageInfo(GET_PERMISSIONS) IPC whenever Android system category or package rules already classify the app.
+        val fastGroup = AppLibraryClassifier.classify(
             packageName = pkg,
             userOverride = null,
             systemCategory = category,
-            hints = hints,
         )
+        val classifiedGroup = if (category == null && fastGroup == LibraryGroup.OTHER) {
+            val sourceDir = appInfo.sourceDir
+            val cached = packageClassificationCache[pkg]?.takeIf { it.sourceDir == sourceDir }
+            val hints = if (cached != null) {
+                updateTime = cached.updateTimeEpochMs
+                cached.hints
+            } else {
+                val pkgInfo = safeSystemCall {
+                    context?.packageManager?.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS)
+                }.getOrNull()
+                if (installTime <= 0L) {
+                    installTime = pkgInfo?.firstInstallTime ?: 0L
+                }
+                updateTime = pkgInfo?.lastUpdateTime ?: installTime
+                val permissions = pkgInfo?.requestedPermissions?.toSet().orEmpty()
+                AppClassificationHints(
+                    handlesCameraIntent = permissions.contains(android.Manifest.permission.CAMERA),
+                    handlesMapsIntent = permissions.contains(android.Manifest.permission.ACCESS_FINE_LOCATION),
+                    handlesAudioVideoIntent = permissions.contains(android.Manifest.permission.RECORD_AUDIO),
+                ).also { resolvedHints ->
+                    packageClassificationCache[pkg] = CachedPackageClassification(
+                        sourceDir = sourceDir,
+                        hints = resolvedHints,
+                        updateTimeEpochMs = updateTime,
+                    )
+                }
+            }
+            AppLibraryClassifier.classify(
+                packageName = pkg,
+                userOverride = null,
+                systemCategory = null,
+                hints = hints,
+            )
+        } else {
+            fastGroup
+        }
 
         return AppEntry(
             key = ComponentKey(

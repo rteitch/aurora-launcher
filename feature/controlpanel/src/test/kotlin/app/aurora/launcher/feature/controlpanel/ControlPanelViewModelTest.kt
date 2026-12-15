@@ -1,5 +1,6 @@
 package app.aurora.launcher.feature.controlpanel
 
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.platform.ControlPanelGateway
 import app.aurora.launcher.core.platform.ControlPanelSnapshot
@@ -29,6 +30,11 @@ import org.junit.Test
 class ControlPanelViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private val testDispatchers = AuroraDispatchers(
+        main = testDispatcher,
+        io = testDispatcher,
+        default = testDispatcher,
+    )
 
     private class TestControlPanelGateway(
         initialSnapshot: ControlPanelSnapshot = ControlPanelSnapshot(
@@ -82,7 +88,7 @@ class ControlPanelViewModelTest {
     @Test
     fun `state reflects initial snapshot and updates on volume and torch actions`() = runTest(testDispatcher) {
         val gateway = TestControlPanelGateway()
-        val viewModel = ControlPanelViewModel(gateway)
+        val viewModel = ControlPanelViewModel(gateway, dispatchers = testDispatchers)
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.state.collect()
@@ -104,7 +110,7 @@ class ControlPanelViewModelTest {
     @Test
     fun `media controls dispatch correct key codes`() = runTest(testDispatcher) {
         val gateway = TestControlPanelGateway()
-        val viewModel = ControlPanelViewModel(gateway)
+        val viewModel = ControlPanelViewModel(gateway, dispatchers = testDispatchers)
 
         viewModel.mediaPlayPause()
         assertEquals(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, gateway.lastMediaKeyCode)
@@ -119,7 +125,7 @@ class ControlPanelViewModelTest {
     @Test
     fun `brightness adjustment clamps and updates state`() = runTest(testDispatcher) {
         val gateway = TestControlPanelGateway()
-        val viewModel = ControlPanelViewModel(gateway)
+        val viewModel = ControlPanelViewModel(gateway, dispatchers = testDispatchers)
 
         viewModel.setBrightness(200)
         advanceUntilIdle()
@@ -129,7 +135,7 @@ class ControlPanelViewModelTest {
     @Test
     fun `boostRam trims memory and reports freed megabytes`() = runTest(testDispatcher) {
         val gateway = TestControlPanelGateway()
-        val viewModel = ControlPanelViewModel(gateway)
+        val viewModel = ControlPanelViewModel(gateway, dispatchers = testDispatchers)
 
         val freed = viewModel.boostRam()
         assertTrue(freed >= 1L)
@@ -197,19 +203,24 @@ class ControlPanelViewModelTest {
                 return SystemResult.Success(Unit)
             }
         }
-        val viewModel = ControlPanelViewModel(gateway)
+        val viewModel = ControlPanelViewModel(gateway, dispatchers = testDispatchers)
 
         viewModel.setVolume(99)
+        advanceUntilIdle()
         assertEquals(15, viewModel.state.value.mediaVolume)
         viewModel.setVolume(-5)
+        advanceUntilIdle()
         assertEquals(0, viewModel.state.value.mediaVolume)
 
         viewModel.setBrightness(500)
+        advanceUntilIdle()
         assertEquals(255, viewModel.state.value.brightness)
         viewModel.setBrightness(0)
+        advanceUntilIdle()
         assertEquals(10, viewModel.state.value.brightness)
 
         viewModel.refresh()
+        advanceUntilIdle()
         assertEquals(1, refreshedCount)
         assertTrue(viewModel.state.value.canWriteSettings)
         assertEquals(8, viewModel.state.value.mediaVolume)

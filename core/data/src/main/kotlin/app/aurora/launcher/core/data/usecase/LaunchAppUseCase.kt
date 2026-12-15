@@ -1,6 +1,7 @@
 package app.aurora.launcher.core.data.usecase
 
 import android.graphics.Rect
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.data.repository.AppCatalogRepository
 import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
@@ -9,7 +10,10 @@ import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.platform.LauncherAppsGateway
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -55,13 +59,16 @@ class LaunchAppUseCase @Inject constructor(
     private val appCatalogRepository: AppCatalogRepository,
     private val settingsRepository: LauncherSettingsRepository,
     private val launcherAppsGateway: LauncherAppsGateway,
+    private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
 ) {
+    private val recordScope = CoroutineScope(SupervisorJob() + dispatchers.io)
+
     suspend fun prepareLaunch(
         target: LaunchTarget,
         bypassBiometric: Boolean = false,
     ): LaunchAppResult {
-        val settings = settingsRepository.settings.first()
-        val allApps = appCatalogRepository.allApps.first()
+        val settings = settingsRepository.currentSettingsOrNull() ?: settingsRepository.settings.first()
+        val allApps = appCatalogRepository.cachedAppsOrNull() ?: appCatalogRepository.allApps.first()
         val targetSerial = when (target) {
             is LaunchTarget.Component -> target.key.userSerial
             is LaunchTarget.Pinned -> target.item.userSerial
@@ -119,7 +126,9 @@ class LaunchAppUseCase @Inject constructor(
                     is LaunchTarget.Dynamic -> cachedEntry?.key
                         ?: ComponentKey(target.shortcut.packageName, "", target.shortcut.userSerial)
                 }
-                appCatalogRepository.recordAppLaunch(compKey)
+                recordScope.launch {
+                    runCatching { appCatalogRepository.recordAppLaunch(compKey) }
+                }
                 LaunchAppResult.Success
             }
             is SystemResult.Failure -> {

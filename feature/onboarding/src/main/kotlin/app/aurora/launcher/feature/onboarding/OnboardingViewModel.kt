@@ -3,6 +3,7 @@ package app.aurora.launcher.feature.onboarding
 import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.model.GridPreset
 import app.aurora.launcher.core.model.HomeLayoutStyle
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class OnboardingUiState(
@@ -28,11 +30,16 @@ data class OnboardingUiState(
 class OnboardingViewModel @Inject constructor(
     private val settingsRepository: LauncherSettingsRepository,
     private val roleGateway: RoleGateway,
+    private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
 ) : ViewModel() {
 
-    private val isDefaultFlow = MutableStateFlow(roleGateway.isDefaultHomeLauncher())
+    private val isDefaultFlow = MutableStateFlow(false)
     private var userExplicitlyPickedWallpaper: Boolean = false
     private var completionDispatched: Boolean = false
+
+    init {
+        refreshDefaultRoleState()
+    }
 
     val uiState: StateFlow<OnboardingUiState> = combine(
         settingsRepository.settings,
@@ -45,11 +52,15 @@ class OnboardingViewModel @Inject constructor(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = OnboardingUiState(isDefaultHome = roleGateway.isDefaultHomeLauncher()),
+        initialValue = OnboardingUiState(),
     )
 
     fun refreshDefaultRoleState() {
-        isDefaultFlow.value = roleGateway.isDefaultHomeLauncher()
+        viewModelScope.launch {
+            isDefaultFlow.value = withContext(dispatchers.io) {
+                roleGateway.isDefaultHomeLauncher()
+            }
+        }
     }
 
     fun buildRequestRoleIntent(): Intent? = roleGateway.createRequestDefaultHomeIntent()
@@ -103,7 +114,9 @@ class OnboardingViewModel @Inject constructor(
         completionDispatched = true
         viewModelScope.launch {
             try {
-                refreshDefaultRoleState()
+                isDefaultFlow.value = withContext(dispatchers.io) {
+                    roleGateway.isDefaultHomeLauncher()
+                }
                 settingsRepository.updateSettings { cur ->
                     cur.copy(
                         onboardingCompleted = true,

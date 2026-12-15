@@ -1,6 +1,79 @@
-HSPLapp/aurora/launcher/AuroraApplication;-><init>()V
-HSPLapp/aurora/launcher/LauncherActivity;->onCreate(Landroid/os/Bundle;)V
-HSPLapp/aurora/launcher/LauncherShellViewModel;-><init>(Lapp/aurora/launcher/core/data/repository/LauncherSettingsRepository;Lapp/aurora/launcher/core/data/repository/AppCatalogRepository;Lapp/aurora/launcher/core/data/repository/WorkspaceRepository;Lapp/aurora/launcher/core/platform/LauncherAppsGateway;Lapp/aurora/launcher/core/platform/WallpaperGateway;Lapp/aurora/launcher/core/platform/RoleGateway;Lapp/aurora/launcher/core/platform/BiometricAuthGateway;Lapp/aurora/launcher/core/platform/NotificationBadgeStore;Lapp/aurora/launcher/core/platform/AppWidgetHostManager;Lapp/aurora/launcher/core/platform/IconCacheAndLoader;)V
-PLapp/aurora/launcher/core/designsystem/SquircleShape;->createOutline-Pq9zytI(JLandroidx/compose/ui/unit/LayoutDirection;Landroidx/compose/ui/unit/Density;)Landroidx/compose/ui/graphics/Outline;
-PLapp/aurora/launcher/core/model/GridOccupancyEngine;->buildOccupancyGrid(Ljava/util/List;IILapp/aurora/launcher/core/model/ItemId;)[[Lapp/aurora/launcher/core/model/ItemId;
-PLapp/aurora/launcher/core/model/SpotlightSearchEngine;->search(Ljava/lang/String;Ljava/util/List;Ljava/util/List;Ljava/util/List;I)Lapp/aurora/launcher/core/model/SpotlightResults;
+# Aurora Launcher ART Baseline Profile (v2.8.1)
+# Wildcard class (`$**`, `/**`) and method (`->**(**)**`) descriptors let AGP/R8 expand
+# inner lambdas, Compose singletons, Hilt components, and Room DAO impls cleanly.
+
+# --- Cold & Warm Startup Shell + Hilt DI Graph ---
+Lapp/aurora/launcher/AuroraApplication;
+HSPLapp/aurora/launcher/AuroraApplication;->**(**)**
+Lapp/aurora/launcher/Hilt_**;
+HSPLapp/aurora/launcher/Hilt_**;->**(**)**
+Lapp/aurora/launcher/DaggerAuroraApplication_HiltComponents**;
+HSPLapp/aurora/launcher/DaggerAuroraApplication_HiltComponents**;->**(**)**
+Lapp/aurora/launcher/AuroraApplication_HiltComponents**;
+HSPLapp/aurora/launcher/AuroraApplication_HiltComponents**;->**(**)**
+Lapp/aurora/launcher/LauncherActivity;
+HSPLapp/aurora/launcher/LauncherActivity;->**(**)**
+Lapp/aurora/launcher/LauncherActivity$**;
+HSPLapp/aurora/launcher/LauncherActivity$**;->**(**)**
+Lapp/aurora/launcher/LauncherActivity_**;
+HSPLapp/aurora/launcher/LauncherActivity_**;->**(**)**
+Lapp/aurora/launcher/LauncherActivityKt;
+HSPLapp/aurora/launcher/LauncherActivityKt;->**(**)**
+Lapp/aurora/launcher/LauncherActivityKt$**;
+HSPLapp/aurora/launcher/LauncherActivityKt$**;->**(**)**
+Lapp/aurora/launcher/ComposableSingletons$LauncherActivityKt**;
+HSPLapp/aurora/launcher/ComposableSingletons$LauncherActivityKt**;->**(**)**
+Lapp/aurora/launcher/LauncherShellViewModel;
+HSPLapp/aurora/launcher/LauncherShellViewModel;->**(**)**
+Lapp/aurora/launcher/LauncherShellViewModel$**;
+HSPLapp/aurora/launcher/LauncherShellViewModel$**;->**(**)**
+Lapp/aurora/launcher/ShellUiState**;
+HSPLapp/aurora/launcher/ShellUiState**;->**(**)**
+
+# --- Home Workspace, Layout & Paging CUJ (including all Compose lambdas) ---
+Lapp/aurora/launcher/feature/home/**;
+HSPLapp/aurora/launcher/feature/home/**;->**(**)**
+
+# --- Design System Hot Rendering Primitives ---
+Lapp/aurora/launcher/core/designsystem/**;
+HSPLapp/aurora/launcher/core/designsystem/**;->**(**)**
+
+# --- Platform Icon Pipeline, Sensors & Launch Gateways ---
+Lapp/aurora/launcher/core/platform/**;
+HSPLapp/aurora/launcher/core/platform/**;->**(**)**
+
+# --- Core Common Helpers ---
+Lapp/aurora/launcher/core/common/**;
+HSPLapp/aurora/launcher/core/common/**;->**(**)**
+
+# --- Data Layer: Repositories, Room DB/DAO Impls, DI & Launch Use Case ---
+Lapp/aurora/launcher/core/data/db/**;
+HSPLapp/aurora/launcher/core/data/db/**;->**(**)**
+Lapp/aurora/launcher/core/data/di/**;
+HSPLapp/aurora/launcher/core/data/di/**;->**(**)**
+Lapp/aurora/launcher/core/data/repository/LauncherSettingsRepositoryImpl**;
+HSPLapp/aurora/launcher/core/data/repository/LauncherSettingsRepositoryImpl**;->**(**)**
+Lapp/aurora/launcher/core/data/repository/WorkspaceRepositoryImpl**;
+HSPLapp/aurora/launcher/core/data/repository/WorkspaceRepositoryImpl**;->**(**)**
+Lapp/aurora/launcher/core/data/repository/AppCatalogRepositoryImpl**;
+HSPLapp/aurora/launcher/core/data/repository/AppCatalogRepositoryImpl**;->**(**)**
+Lapp/aurora/launcher/core/data/usecase/LaunchAppUseCase**;
+HSPLapp/aurora/launcher/core/data/usecase/LaunchAppUseCase**;->**(**)**
+
+# --- Core Domain Engines & Models ---
+Lapp/aurora/launcher/core/model/**;
+HSPLapp/aurora/launcher/core/model/**;->**(**)**
+
+# --- Secondary Feature Surfaces (Post-Startup AOT CUJs) ---
+Lapp/aurora/launcher/feature/applibrary/**;
+PLapp/aurora/launcher/feature/applibrary/**;->**(**)**
+Lapp/aurora/launcher/feature/spotlight/**;
+PLapp/aurora/launcher/feature/spotlight/**;->**(**)**
+Lapp/aurora/launcher/feature/folder/**;
+PLapp/aurora/launcher/feature/folder/**;->**(**)**
+Lapp/aurora/launcher/feature/controlpanel/**;
+PLapp/aurora/launcher/feature/controlpanel/**;->**(**)**
+Lapp/aurora/launcher/feature/widgets/**;
+PLapp/aurora/launcher/feature/widgets/**;->**(**)**
+Lapp/aurora/launcher/feature/settings/**;
+PLapp/aurora/launcher/feature/settings/**;->**(**)**

@@ -4,6 +4,7 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Database(
     entities = [
@@ -25,10 +26,13 @@ abstract class AuroraDatabase : RoomDatabase() {
     abstract fun auroraDao(): AuroraDao
 
     companion object {
+        private val migrationPendingPartialIndex = AtomicBoolean(false)
+
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Drop out-of-band partial index so Room's post-migration schema validation passes;
-                // PartialIndexCallback.onOpen immediately recreates uq_item_cell right after validation.
+                // PartialIndexCallback.onOpen recreates uq_item_cell right after validation once.
+                migrationPendingPartialIndex.set(true)
                 db.execSQL("DROP INDEX IF EXISTS `uq_item_cell`")
                 db.execSQL(
                     """
@@ -85,7 +89,9 @@ abstract class AuroraDatabase : RoomDatabase() {
 
             override fun onOpen(db: SupportSQLiteDatabase) {
                 super.onOpen(db)
-                ensurePartialCellIndex(db)
+                if (migrationPendingPartialIndex.compareAndSet(true, false)) {
+                    ensurePartialCellIndex(db)
+                }
             }
 
             private fun ensurePartialCellIndex(db: SupportSQLiteDatabase) {

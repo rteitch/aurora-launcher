@@ -4,7 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +23,8 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -323,13 +324,14 @@ fun OnboardingScreen(
                         style = AuroraTypography.titleMedium,
                         color = palette.onBackground,
                     )
-                    Row(
+                    LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        ONBOARDING_FEATURED_WALLPAPERS.forEach { style ->
+                        items(
+                            items = ONBOARDING_FEATURED_WALLPAPERS,
+                            key = { it.name },
+                        ) { style ->
                             OnboardingWallpaperCard(
                                 style = style,
                                 label = stringResource(onboardingWallpaperLabelRes(style)),
@@ -559,6 +561,7 @@ private fun OnboardingWallpaperCard(
             style = style,
             customWallpaperPath = null,
             potatoMode = potatoMode,
+            thumbnailMode = true,
             modifier = Modifier.fillMaxSize(),
         )
 

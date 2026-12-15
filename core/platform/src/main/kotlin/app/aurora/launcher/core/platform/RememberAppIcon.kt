@@ -1,12 +1,16 @@
 package app.aurora.launcher.core.platform
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.ImageBitmap
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.IconOverrideSpec
+
+val LocalIconCacheEpoch = staticCompositionLocalOf<Long> { Long.MIN_VALUE }
 
 @Composable
 fun rememberAppIcon(
@@ -14,22 +18,35 @@ fun rememberAppIcon(
     key: ComponentKey,
     iconPackPackage: String? = null,
     overrideSpec: IconOverrideSpec? = null,
+    sizePx: Int = IconCacheAndLoader.DEFAULT_ICON_SIZE_PX,
 ): ImageBitmap? {
-    val cacheEpoch by iconLoader.cacheEpoch.collectAsState()
-    val bitmap by produceState(
-        initialValue = iconLoader.peekCachedIcon(key, iconPackPackage, overrideSpec),
-        key1 = key,
-        key2 = iconPackPackage,
-        key3 = overrideSpec to cacheEpoch,
-    ) {
-        val cached = iconLoader.peekCachedIcon(key, iconPackPackage, overrideSpec)
-        value = cached ?: iconLoader.loadAppIcon(
-            key = key,
-            iconPackPackage = iconPackPackage,
-            overrideSpec = overrideSpec,
+    val providedEpoch = LocalIconCacheEpoch.current
+    val cacheEpoch = if (providedEpoch != Long.MIN_VALUE) {
+        providedEpoch
+    } else {
+        iconLoader.cacheEpoch.collectAsState().value.toLong()
+    }
+    val iconState = remember(iconLoader, key, iconPackPackage, overrideSpec, sizePx, cacheEpoch) {
+        mutableStateOf(
+            iconLoader.peekCachedIcon(
+                key = key,
+                iconPackPackage = iconPackPackage,
+                overrideSpec = overrideSpec,
+                sizePx = sizePx,
+            ),
         )
     }
-    return bitmap
+    if (iconState.value == null) {
+        LaunchedEffect(iconLoader, key, iconPackPackage, overrideSpec, sizePx, cacheEpoch) {
+            iconState.value = iconLoader.loadAppIcon(
+                key = key,
+                iconPackPackage = iconPackPackage,
+                sizePx = sizePx,
+                overrideSpec = overrideSpec,
+            )
+        }
+    }
+    return iconState.value
 }
 
 @Composable
@@ -39,17 +56,35 @@ fun rememberShortcutIcon(
     shortcutId: String,
     userSerial: Long,
     iconPackPackage: String? = null,
+    sizePx: Int = IconCacheAndLoader.DEFAULT_ICON_SIZE_PX,
 ): ImageBitmap? {
-    val cacheEpoch by iconLoader.cacheEpoch.collectAsState()
-    val shortcutKey = "$packageName/$shortcutId@$userSerial"
-    val bitmap by produceState(
-        initialValue = iconLoader.peekCachedShortcutIcon(packageName, shortcutId, userSerial, iconPackPackage),
-        key1 = shortcutKey,
-        key2 = iconPackPackage,
-        key3 = cacheEpoch,
-    ) {
-        val cached = iconLoader.peekCachedShortcutIcon(packageName, shortcutId, userSerial, iconPackPackage)
-        value = cached ?: iconLoader.loadShortcutIcon(packageName, shortcutId, userSerial, iconPackPackage)
+    val providedEpoch = LocalIconCacheEpoch.current
+    val cacheEpoch = if (providedEpoch != Long.MIN_VALUE) {
+        providedEpoch
+    } else {
+        iconLoader.cacheEpoch.collectAsState().value.toLong()
     }
-    return bitmap
+    val iconState = remember(iconLoader, packageName, shortcutId, userSerial, iconPackPackage, sizePx, cacheEpoch) {
+        mutableStateOf(
+            iconLoader.peekCachedShortcutIcon(
+                packageName = packageName,
+                shortcutId = shortcutId,
+                userSerial = userSerial,
+                iconPackPackage = iconPackPackage,
+                sizePx = sizePx,
+            ),
+        )
+    }
+    if (iconState.value == null) {
+        LaunchedEffect(iconLoader, packageName, shortcutId, userSerial, iconPackPackage, sizePx, cacheEpoch) {
+            iconState.value = iconLoader.loadShortcutIcon(
+                packageName = packageName,
+                shortcutId = shortcutId,
+                userSerial = userSerial,
+                iconPackPackage = iconPackPackage,
+                sizePx = sizePx,
+            )
+        }
+    }
+    return iconState.value
 }

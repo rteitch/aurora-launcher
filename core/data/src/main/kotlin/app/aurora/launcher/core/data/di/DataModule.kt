@@ -2,6 +2,7 @@ package app.aurora.launcher.core.data.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.data.db.AuroraDao
 import app.aurora.launcher.core.data.db.AuroraDatabase
@@ -36,6 +37,7 @@ object DatabaseProvidesModule {
             AuroraDatabase::class.java,
             "aurora_launcher.db",
         )
+            .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .addMigrations(*AuroraDatabase.ALL_MIGRATIONS)
             .addCallback(AuroraDatabase.PartialIndexCallback)
             .build()

@@ -138,10 +138,10 @@ fun LiveHomePreviewCard(
     val palette = AuroraTheme.palette
     val defaultPreviewTitle = stringResource(R.string.settings_preview_title)
     val previewCd = title ?: caption ?: defaultPreviewTitle
-    val containerShape = RoundedCornerShape(AuroraRadii.card)
+    val containerShape = remember { RoundedCornerShape(AuroraRadii.card) }
     val phoneWidth = if (compact) 90.dp else 114.dp
     val phoneHeight = if (compact) 156.dp else 204.dp
-    val phoneShape = RoundedCornerShape(if (compact) 16.dp else 20.dp)
+    val phoneShape = remember(compact) { RoundedCornerShape(if (compact) 16.dp else 20.dp) }
     val iconShape = remember(settings.iconShape) { resolveIconShape(settings.iconShape) }
     val visualStyle = settings.effectiveIconVisualStyle()
     val showPreviewDock = shouldShowPreviewDock(settings)
@@ -281,6 +281,7 @@ fun LiveHomePreviewCard(
                         dimAlpha = settings.wallpaperDimAlpha,
                         maxDecodeDimension = 480,
                         depthEffectEnabled = settings.depthEffectEnabled,
+                        thumbnailMode = true,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -723,30 +724,57 @@ private fun MiniPreviewAppIcon(
         IconVisualStyle.MONOCHROME -> if (isLightBackdrop) Color(0xFF334155) else Color(0xFFDDE5F0)
         IconVisualStyle.LIQUID_GLASS -> lerp(accentColor, palette.accent, 0.25f)
     }
+    val isLiquidGlass = visualStyle == IconVisualStyle.LIQUID_GLASS
+    val glassFillBrush = if (isLiquidGlass) {
+        remember(palette.glassFill, palette.accent, palette.surface) {
+            Brush.linearGradient(
+                0f to lerp(palette.glassFill, palette.accent, 0.24f).copy(alpha = 0.56f),
+                1f to lerp(palette.glassFill, palette.surface, 0.20f).copy(alpha = 0.42f),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+        }
+    } else {
+        null
+    }
+    val glassBorderBrush = if (isLiquidGlass) {
+        remember(palette.accent) {
+            Brush.linearGradient(
+                0f to Color.White.copy(alpha = 0.88f),
+                1f to palette.accent.copy(alpha = 0.56f),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+        }
+    } else {
+        null
+    }
+    val glassSheenBrush = if (isLiquidGlass) {
+        remember(palette.accent) {
+            Brush.linearGradient(
+                0f to Color.White.copy(alpha = 0.36f),
+                0.45f to Color.White.copy(alpha = 0.08f),
+                0.65f to Color.Transparent,
+                1f to palette.accent.copy(alpha = 0.22f),
+                start = Offset.Zero,
+                end = Offset.Infinite,
+            )
+        }
+    } else {
+        null
+    }
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(size)
             .clip(iconShape)
             .then(
-                if (visualStyle == IconVisualStyle.LIQUID_GLASS) {
+                if (glassFillBrush != null && glassBorderBrush != null) {
                     Modifier
-                        .background(
-                            Brush.linearGradient(
-                                0f to lerp(palette.glassFill, palette.accent, 0.24f).copy(alpha = 0.56f),
-                                1f to lerp(palette.glassFill, palette.surface, 0.20f).copy(alpha = 0.42f),
-                                start = Offset.Zero,
-                                end = Offset.Infinite,
-                            ),
-                        )
+                        .background(glassFillBrush)
                         .border(
                             width = 1.dp,
-                            brush = Brush.linearGradient(
-                                0f to Color.White.copy(alpha = 0.88f),
-                                1f to palette.accent.copy(alpha = 0.56f),
-                                start = Offset.Zero,
-                                end = Offset.Infinite,
-                            ),
+                            brush = glassBorderBrush,
                             shape = iconShape,
                         )
                 } else {
@@ -756,7 +784,7 @@ private fun MiniPreviewAppIcon(
                 },
             ),
     ) {
-        if (visualStyle == IconVisualStyle.LIQUID_GLASS) {
+        if (glassSheenBrush != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize(0.76f)
@@ -766,16 +794,7 @@ private fun MiniPreviewAppIcon(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            0f to Color.White.copy(alpha = 0.36f),
-                            0.45f to Color.White.copy(alpha = 0.08f),
-                            0.65f to Color.Transparent,
-                            1f to palette.accent.copy(alpha = 0.22f),
-                            start = Offset.Zero,
-                            end = Offset.Infinite,
-                        ),
-                    ),
+                    .background(glassSheenBrush),
             )
         } else {
             Box(
@@ -911,18 +930,19 @@ private fun MiniPreviewFolderTile(
             }
         }
         if (isLiquidGlass) {
+            val folderGlassSheenBrush = remember(palette.accent) {
+                Brush.linearGradient(
+                    0f to Color.White.copy(alpha = 0.30f),
+                    0.55f to Color.Transparent,
+                    1f to palette.accent.copy(alpha = 0.20f),
+                    start = Offset.Zero,
+                    end = Offset.Infinite,
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            0f to Color.White.copy(alpha = 0.30f),
-                            0.55f to Color.Transparent,
-                            1f to palette.accent.copy(alpha = 0.20f),
-                            start = Offset.Zero,
-                            end = Offset.Infinite,
-                        ),
-                    ),
+                    .background(folderGlassSheenBrush),
             )
         }
     }
@@ -939,7 +959,7 @@ private fun MiniPreviewSearchPill(
         Color(0xCC141C2B)
     }
     val contentTint = if (isLightBackdrop) Color(0xFF11161F) else Color(0xFFF8FAFC)
-    val pillShape = RoundedCornerShape(6.dp)
+    val pillShape = remember { RoundedCornerShape(6.dp) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -976,7 +996,7 @@ private fun MiniPreviewDock(
     isLightBackdrop: Boolean,
     iconSize: Dp = 14.5.dp,
 ) {
-    val dockShape = RoundedCornerShape(10.dp)
+    val dockShape = remember { RoundedCornerShape(10.dp) }
     val dockBg = if (isLightBackdrop) {
         Color(0xCCF6F5F0)
     } else {

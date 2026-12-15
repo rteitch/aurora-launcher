@@ -22,8 +22,8 @@ android {
 
     defaultConfig {
         applicationId = "app.aurora.launcher"
-        versionCode = 22
-        versionName = "2.7.0"
+        versionCode = 23
+        versionName = "2.8.0"
     }
 
     flavorDimensions += "edition"
@@ -71,6 +71,8 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    experimentalProperties["android.experimental.r8.dex-startup-optimization"] = true
 }
 
 dependencies {
@@ -90,7 +92,7 @@ dependencies {
     implementation(project(":feature:settings"))
 
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.appcompat)
+    implementation(libs.androidx.biometric)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -81,11 +82,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -158,6 +164,7 @@ import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.BadgeServiceCapability
 import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.ContactsAndSettingsSearchGateway
+import app.aurora.launcher.core.platform.HardwareEnvironmentSignals
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackCandidate
 import app.aurora.launcher.core.platform.IconPackGateway
@@ -171,6 +178,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -342,65 +353,118 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private data class ExternalPlatformCapabilities(
-        val iconPacks: List<IconPackCandidate>,
-        val badgeCapability: BadgeServiceCapability,
-        val isContactsSupported: Boolean,
-    )
-
-    private val externalCapabilitiesFlow = MutableStateFlow(
-        ExternalPlatformCapabilities(
-            iconPacks = emptyList(),
-            badgeCapability = badgeGateway.readCapability(),
-            isContactsSupported = contactsAndSettingsGateway.isContactsPermissionDeclaredInPackage(),
+        val iconPacks: List<IconPackCandidate> = emptyList(),
+        val badgeCapability: BadgeServiceCapability = BadgeServiceCapability.UNSUPPORTED_IN_BUILD,
+        val isContactsSupported: Boolean = false,
+        val isBiometricAvailable: Boolean = false,
+        val envSignals: HardwareEnvironmentSignals = HardwareEnvironmentSignals(
+            sdkInt = Build.VERSION.SDK_INT,
+            isLowRamDevice = false,
+            isPowerSaveMode = false,
+            isLiveWallpaperActive = false,
+            systemReduceMotionEnabled = false,
         ),
     )
-    private val bannerFlow = MutableStateFlow<Pair<String?, Boolean>>(null to false)
 
-    val uiState: StateFlow<SettingsUiState> = combine(
+    private val externalCapabilitiesFlow = MutableStateFlow(ExternalPlatformCapabilities())
+    private val customWallpaperAvailableFlow = MutableStateFlow(false)
+    private val bannerFlow = MutableStateFlow<Pair<String?, Boolean>>(null to false)
+    private var hasRefreshedExternalState = false
+    private var lastExternalRefreshNs = 0L
+
+    private data class CoreSettingsInputs(
+        val settings: LauncherSettings,
+        val apps: List<AppEntry>,
+        val snapshots: List<SnapshotSummary>,
+    )
+
+    private val coreInputsFlow = combine(
         settingsRepository.settings,
         appCatalogRepository.allApps,
         workspaceRepository.snapshots,
+    ) { settings, apps, snapshots ->
+        CoreSettingsInputs(settings, apps, snapshots)
+    }
+
+    val uiState: StateFlow<SettingsUiState> = combine(
+        coreInputsFlow,
         externalCapabilitiesFlow,
+        customWallpaperAvailableFlow,
         bannerFlow,
-    ) { settings, apps, snapshots, capabilities, (banner, canUndo) ->
-        val signals = wallpaperGateway.readEnvironmentSignals()
+    ) { core, capabilities, hasCustomFile, (banner, canUndo) ->
+        val settings = core.settings
+        val signals = capabilities.envSignals
         val resolvedTier = settings.resolveGlassTier(
             sdkInt = signals.sdkInt,
             isLowRamDevice = signals.isLowRamDevice,
             isPowerSaveMode = signals.isPowerSaveMode,
             isLiveWallpaperActive = signals.isLiveWallpaperActive,
         )
-        val hasCustomFile = wallpaperGateway.isCustomWallpaperPresent(settings.customWallpaperPath)
         val customMissing = settings.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE && !hasCustomFile
         SettingsUiState(
             settings = settings,
-            hiddenApps = apps.filter { it.isHidden }.sortedBy { settings.effectiveAppLabel(it).lowercase() },
-            lockedApps = apps.filter { it.isLocked }.sortedBy { settings.effectiveAppLabel(it).lowercase() },
-            snapshots = snapshots,
+            hiddenApps = core.apps.filter { it.isHidden }.sortedBy { settings.effectiveAppLabel(it).lowercase() },
+            lockedApps = core.apps.filter { it.isLocked }.sortedBy { settings.effectiveAppLabel(it).lowercase() },
+            snapshots = core.snapshots,
             iconPacks = capabilities.iconPacks,
             activeGlassTier = resolvedTier,
             badgeCapability = capabilities.badgeCapability,
             isContactsSearchSupported = capabilities.isContactsSupported,
-            isBiometricAvailable = biometricGateway.isAuthenticationAvailable(),
+            isBiometricAvailable = capabilities.isBiometricAvailable,
             hasValidCustomWallpaper = hasCustomFile,
             isCustomWallpaperMissing = customMissing,
             statusBanner = banner,
             canUndoLastGridChange = canUndo,
         )
-    }.stateIn(
+    }.flowOn(dispatchers.default)
+     .stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
+        started = SharingStarted.WhileSubscribed(60_000L),
         initialValue = SettingsUiState(),
     )
 
-    fun refreshExternalState() {
+    init {
+        refreshExternalState()
         viewModelScope.launch {
-            val packs = iconPackGateway.discoverIconPacks()
-            externalCapabilitiesFlow.value = ExternalPlatformCapabilities(
-                iconPacks = packs,
-                badgeCapability = badgeGateway.readCapability(),
-                isContactsSupported = contactsAndSettingsGateway.isContactsPermissionDeclaredInPackage(),
-            )
+            settingsRepository.settings
+                .map { it.customWallpaperPath }
+                .distinctUntilChanged()
+                .collect { path ->
+                    customWallpaperAvailableFlow.value = withContext(dispatchers.io) {
+                        wallpaperGateway.isCustomWallpaperPresent(path)
+                    }
+                }
+        }
+    }
+
+    fun refreshExternalState(force: Boolean = false) {
+        val nowNs = System.nanoTime()
+        if (!force && hasRefreshedExternalState && (nowNs - lastExternalRefreshNs) < EXTERNAL_REFRESH_DEDUP_NS) {
+            return
+        }
+        hasRefreshedExternalState = true
+        lastExternalRefreshNs = nowNs
+        viewModelScope.launch {
+            val currentPath = (
+                settingsRepository.currentSettingsOrNull() ?: settingsRepository.settings.first()
+                ).customWallpaperPath
+            val (capabilities, hasCustomFile) = withContext(dispatchers.io) {
+                val packs = iconPackGateway.discoverIconPacks()
+                val badge = badgeGateway.readCapability()
+                val contacts = contactsAndSettingsGateway.isContactsPermissionDeclaredInPackage()
+                val biometric = biometricGateway.isAuthenticationAvailable()
+                val signals = wallpaperGateway.readEnvironmentSignals()
+                val customPresent = wallpaperGateway.isCustomWallpaperPresent(currentPath)
+                ExternalPlatformCapabilities(
+                    iconPacks = packs,
+                    badgeCapability = badge,
+                    isContactsSupported = contacts,
+                    isBiometricAvailable = biometric,
+                    envSignals = signals,
+                ) to customPresent
+            }
+            externalCapabilitiesFlow.value = capabilities
+            customWallpaperAvailableFlow.value = hasCustomFile
         }
     }
 
@@ -517,6 +581,7 @@ class SettingsViewModel @Inject constructor(
             when (val res = wallpaperGateway.importCustomWallpaperFromUri(uri)) {
                 is SystemResult.Success -> {
                     evictWallpaperBitmapCache()
+                    customWallpaperAvailableFlow.value = true
                     settingsRepository.updateSettings {
                         it.copy(
                             wallpaperStyle = WallpaperStyle.CUSTOM_IMAGE,
@@ -534,8 +599,11 @@ class SettingsViewModel @Inject constructor(
 
     fun clearCustomWallpaper() {
         viewModelScope.launch {
-            wallpaperGateway.deleteCustomWallpapers()
+            withContext(dispatchers.io) {
+                wallpaperGateway.deleteCustomWallpapers()
+            }
             evictWallpaperBitmapCache()
+            customWallpaperAvailableFlow.value = false
             settingsRepository.updateSettings { cur ->
                 cur.copy(
                     wallpaperStyle = if (cur.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE) {
@@ -553,10 +621,13 @@ class SettingsViewModel @Inject constructor(
     fun handleMissingCustomWallpaper(fallbackNotice: String) {
         viewModelScope.launch {
             val current = uiState.value.settings
-            if (current.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE &&
-                !wallpaperGateway.isCustomWallpaperPresent(current.customWallpaperPath)
-            ) {
+            val isMissing = current.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE &&
+                withContext(dispatchers.io) {
+                    !wallpaperGateway.isCustomWallpaperPresent(current.customWallpaperPath)
+                }
+            if (isMissing) {
                 evictWallpaperBitmapCache()
+                customWallpaperAvailableFlow.value = false
                 settingsRepository.updateSettings { cur ->
                     cur.copy(
                         wallpaperStyle = WallpaperStyle.BOREALIS_TWILIGHT,
@@ -722,18 +793,19 @@ fun SettingsOverlay(
     onClose: () -> Unit,
     initialSection: SettingsSection? = null,
     onInitialSectionConsumed: () -> Unit = {},
-    viewModel: SettingsViewModel = hiltViewModel(),
+    viewModel: SettingsViewModel? = null,
 ) {
     if (!visible) return
 
+    val resolvedViewModel = viewModel ?: hiltViewModel()
     val navController = rememberNavController()
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val state by resolvedViewModel.uiState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshExternalState()
+                resolvedViewModel.refreshExternalState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -751,7 +823,7 @@ fun SettingsOverlay(
                 state = state,
                 isTabletViewport = isTabletViewport,
                 versionName = versionName,
-                viewModel = viewModel,
+                viewModel = resolvedViewModel,
                 initialSection = initialSection,
                 onInitialSectionConsumed = onInitialSectionConsumed,
                 onClose = onClose,
@@ -765,8 +837,8 @@ fun SettingsOverlay(
             HiddenAppsSubScreen(
                 hiddenApps = state.hiddenApps,
                 settings = state.settings,
-                iconLoader = viewModel.iconLoader,
-                onUnhide = viewModel::unhideApp,
+                iconLoader = resolvedViewModel.iconLoader,
+                onUnhide = resolvedViewModel::unhideApp,
                 onBack = { navController.popBackStack() },
             )
         }
@@ -774,8 +846,8 @@ fun SettingsOverlay(
             LockedAppsSubScreen(
                 lockedApps = state.lockedApps,
                 settings = state.settings,
-                iconLoader = viewModel.iconLoader,
-                onUnlock = viewModel::unlockApp,
+                iconLoader = resolvedViewModel.iconLoader,
+                onUnlock = resolvedViewModel::unlockApp,
                 onBack = { navController.popBackStack() },
             )
         }
@@ -830,28 +902,19 @@ private fun SettingsMainContent(
     val visibleSections = remember(searchQuery.text) {
         filterSettingsSections(searchQuery.text)
     }
-    val activeJumpSection by remember {
-        derivedStateOf {
-            SettingsSection.entries.getOrElse(listState.firstVisibleItemIndex) {
-                SettingsSection.APPEARANCE
-            }
-        }
+    val (itemIndexToSection, sectionFirstItemIndex) = remember(visibleSections) {
+        buildSettingsSectionIndexMapping(visibleSections)
     }
+    val inputShape = remember { RoundedCornerShape(AuroraRadii.input) }
 
     LaunchedEffect(initialSection) {
         if (initialSection != null) {
             if (searchQuery.text.isNotEmpty()) {
                 searchQuery = TextFieldValue("")
             }
-            listState.scrollToItem(initialSection.ordinal)
+            listState.scrollToItem(fullSettingsSectionFirstItemIndex(initialSection))
             pillRowState.animateScrollToItem(initialSection.ordinal)
             onInitialSectionConsumed()
-        }
-    }
-
-    LaunchedEffect(activeJumpSection, isSearching) {
-        if (!isSearching) {
-            pillRowState.animateScrollToItem(activeJumpSection.ordinal)
         }
     }
 
@@ -868,6 +931,24 @@ private fun SettingsMainContent(
     var showDecryptDialog by remember { mutableStateOf(false) }
     var decryptPassphrase by remember { mutableStateOf("") }
     var pendingImportRawJson by remember { mutableStateOf<String?>(null) }
+
+    // Transient drag states keep slider drags silky at 60/120fps and commit to DataStore once on release.
+    var dragWallpaperDimAlpha by remember { mutableStateOf<Float?>(null) }
+    var dragIconSizeDp by remember { mutableStateOf<Float?>(null) }
+    val effectiveWallpaperDimAlpha = (dragWallpaperDimAlpha ?: state.settings.wallpaperDimAlpha).coerceIn(0f, 0.55f)
+    val effectiveIconSizeDp = (dragIconSizeDp?.roundToInt() ?: state.settings.iconSizeDp).coerceIn(52, 68)
+    val previewSettings = remember(state.settings, effectiveWallpaperDimAlpha, effectiveIconSizeDp) {
+        if (effectiveWallpaperDimAlpha == state.settings.wallpaperDimAlpha &&
+            effectiveIconSizeDp == state.settings.iconSizeDp
+        ) {
+            state.settings
+        } else {
+            state.settings.copy(
+                wallpaperDimAlpha = effectiveWallpaperDimAlpha,
+                iconSizeDp = effectiveIconSizeDp,
+            )
+        }
+    }
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -1068,60 +1149,16 @@ private fun SettingsMainContent(
             )
 
             if (!isSearching) {
-                LazyRow(
-                    state = pillRowState,
-                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
-                    contentPadding = PaddingValues(horizontal = AuroraSpacing.md),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = AuroraSpacing.sm),
-                ) {
-                    items(
-                        items = SettingsSection.entries,
-                        key = { "jump_${it.name}" },
-                    ) { section ->
-                        val isCurrent = activeJumpSection == section
-                        val pillShape = RoundedCornerShape(AuroraRadii.input)
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clip(pillShape)
-                                .background(if (isCurrent) palette.accent else palette.surfaceVariant)
-                                .then(
-                                    if (isCurrent) {
-                                        Modifier
-                                    } else {
-                                        Modifier.border(
-                                            width = 1.dp,
-                                            color = palette.outline.copy(alpha = 0.28f),
-                                            shape = pillShape,
-                                        )
-                                    },
-                                )
-                                .auroraFocusRing(pillShape)
-                                .selectable(
-                                    selected = isCurrent,
-                                    role = Role.Tab,
-                                    onClick = {
-                                        scope.launch {
-                                            listState.animateScrollToItem(section.ordinal)
-                                        }
-                                    },
-                                )
-                                .padding(horizontal = 14.dp, vertical = AuroraSpacing.xs),
-                        ) {
-                            Text(
-                                text = stringResource(section.jumpLabelRes),
-                                style = AuroraTypography.bodyMedium,
-                                color = if (isCurrent) palette.onAccent else palette.onSurface,
-                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                SettingsJumpPillBar(
+                    listState = listState,
+                    pillRowState = pillRowState,
+                    itemIndexToSection = itemIndexToSection,
+                    onJumpToSection = { section ->
+                        scope.launch {
+                            listState.animateScrollToItem(sectionFirstItemIndex[section] ?: 0)
                         }
-                    }
-                }
+                    },
+                )
             }
 
             LazyColumn(
@@ -1131,16 +1168,17 @@ private fun SettingsMainContent(
                     end = AuroraSpacing.md,
                     bottom = AuroraSpacing.xl,
                 ),
-                verticalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+                verticalArrangement = Arrangement.Top,
                 modifier = Modifier.fillMaxSize(),
             ) {
                 if (visibleSections.isEmpty()) {
                     item(key = "settings_search_empty") {
-                        val emptyCardShape = RoundedCornerShape(AuroraRadii.card)
+                        val emptyCardShape = remember { RoundedCornerShape(AuroraRadii.card) }
                         Column(
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(bottom = AuroraSpacing.md)
                                 .clip(emptyCardShape)
                                 .background(palette.surface)
                                 .border(1.dp, palette.outline.copy(alpha = 0.25f), emptyCardShape)
@@ -1155,7 +1193,7 @@ private fun SettingsMainContent(
                                 onClick = { searchQuery = TextFieldValue("") },
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                    .auroraFocusRing(inputShape),
                             ) {
                                 Text(
                                     text = stringResource(R.string.action_clear),
@@ -1166,13 +1204,16 @@ private fun SettingsMainContent(
                     }
                 }
 
-                // 1. Appearance & Wallpaper
+                // 1. Appearance & Wallpaper (split into 3 seamless chunks so LazyColumn measures/draws incrementally)
                 if (SettingsSection.APPEARANCE in visibleSections) {
                 item(key = "grp_appearance") {
-                    SettingsGroupCard(title = stringResource(R.string.settings_group_appearance)) {
+                    SettingsGroupCardChunk(
+                        chunk = SettingsCardChunk.TOP,
+                        title = stringResource(R.string.settings_group_appearance),
+                    ) {
                         if (!isSearching) {
                             LiveHomePreviewCard(
-                                settings = state.settings,
+                                settings = previewSettings,
                                 hasValidCustomWallpaper = state.hasValidCustomWallpaper,
                             )
                         }
@@ -1262,7 +1303,10 @@ private fun SettingsMainContent(
                             style = AuroraTypography.labelMedium,
                             color = palette.accent,
                         )
-
+                    }
+                }
+                item(key = "grp_appearance_wallpaper") {
+                    SettingsGroupCardChunk(chunk = SettingsCardChunk.MIDDLE) {
                         Text(
                             text = stringResource(R.string.settings_wallpaper_label),
                             style = AuroraTypography.bodyMedium,
@@ -1294,8 +1338,9 @@ private fun SettingsMainContent(
                                         style = style,
                                         customWallpaperPath = null,
                                         potatoMode = state.settings.potatoModeEnabled,
-                                        dimAlpha = state.settings.wallpaperDimAlpha,
+                                        dimAlpha = effectiveWallpaperDimAlpha,
                                         maxDecodeDimension = 480,
+                                        thumbnailMode = true,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
@@ -1332,13 +1377,13 @@ private fun SettingsMainContent(
                                                 ),
                                             ),
                                     ) {
-                                        if (state.settings.wallpaperDimAlpha > 0f) {
+                                        if (effectiveWallpaperDimAlpha > 0f) {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxSize()
                                                     .background(
                                                         Color.Black.copy(
-                                                            alpha = state.settings.wallpaperDimAlpha.coerceIn(0f, 0.55f),
+                                                            alpha = effectiveWallpaperDimAlpha.coerceIn(0f, 0.55f),
                                                         ),
                                                     ),
                                             )
@@ -1388,11 +1433,12 @@ private fun SettingsMainContent(
                                             style = WallpaperStyle.CUSTOM_IMAGE,
                                             customWallpaperPath = state.settings.customWallpaperPath,
                                             potatoMode = state.settings.potatoModeEnabled,
-                                            dimAlpha = state.settings.wallpaperDimAlpha,
+                                            dimAlpha = effectiveWallpaperDimAlpha,
                                             maxDecodeDimension = 480,
                                             onCustomWallpaperMissing = {
                                                 viewModel.handleMissingCustomWallpaper(wallpaperMissingMsg)
                                             },
+                                            thumbnailMode = true,
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     } else {
@@ -1465,11 +1511,11 @@ private fun SettingsMainContent(
                         if (state.hasValidCustomWallpaper || !state.settings.customWallpaperPath.isNullOrBlank()) {
                             OutlinedButton(
                                 onClick = viewModel::clearCustomWallpaper,
-                                shape = RoundedCornerShape(AuroraRadii.input),
+                                shape = inputShape,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                    .auroraFocusRing(inputShape),
                             ) {
                                 Text(
                                     text = stringResource(R.string.settings_wallpaper_clear_custom),
@@ -1477,18 +1523,26 @@ private fun SettingsMainContent(
                                 )
                             }
                         }
-
-                        val dimPercent = (state.settings.wallpaperDimAlpha.coerceIn(0f, 0.55f) * 100f).roundToInt()
+                    }
+                }
+                item(key = "grp_appearance_effects") {
+                    SettingsGroupCardChunk(chunk = SettingsCardChunk.BOTTOM) {
+                        val dimPercent = (effectiveWallpaperDimAlpha * 100f).roundToInt()
                         Text(
                             text = stringResource(R.string.settings_wallpaper_dim_label, dimPercent),
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurface,
                         )
                         Slider(
-                            value = state.settings.wallpaperDimAlpha.coerceIn(0f, 0.55f),
+                            value = effectiveWallpaperDimAlpha,
                             onValueChange = { v ->
+                                dragWallpaperDimAlpha = v.coerceIn(0f, 0.55f)
+                            },
+                            onValueChangeFinished = {
+                                val finalDim = (dragWallpaperDimAlpha ?: state.settings.wallpaperDimAlpha).coerceIn(0f, 0.55f)
+                                dragWallpaperDimAlpha = null
                                 viewModel.updateSettings {
-                                    it.copy(wallpaperDimAlpha = v.coerceIn(0f, 0.55f))
+                                    it.copy(wallpaperDimAlpha = finalDim)
                                 }
                             },
                             valueRange = 0f..0.55f,
@@ -1534,10 +1588,13 @@ private fun SettingsMainContent(
                 }
                 }
 
-                // 2. Grid & Dock
+                // 2. Grid & Dock (split into 2 seamless chunks for incremental LazyColumn measurement)
                 if (SettingsSection.GRID in visibleSections) {
                 item(key = "grp_grid") {
-                    SettingsGroupCard(title = stringResource(R.string.settings_group_grid)) {
+                    SettingsGroupCardChunk(
+                        chunk = SettingsCardChunk.TOP,
+                        title = stringResource(R.string.settings_group_grid),
+                    ) {
                         Text(
                             text = stringResource(R.string.settings_home_layout_title),
                             style = AuroraTypography.bodyMedium,
@@ -1627,15 +1684,27 @@ private fun SettingsMainContent(
                             checked = state.settings.showSmartHeaderOnPage1,
                             onCheckedChange = { v -> viewModel.updateSettings { it.copy(showSmartHeaderOnPage1 = v) } },
                         )
-
+                    }
+                }
+                item(key = "grp_grid_dock") {
+                    SettingsGroupCardChunk(chunk = SettingsCardChunk.BOTTOM) {
                         Text(
-                            text = stringResource(R.string.settings_icon_size_label, state.settings.iconSizeDp),
+                            text = stringResource(R.string.settings_icon_size_label, effectiveIconSizeDp),
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurface,
                         )
                         Slider(
-                            value = state.settings.iconSizeDp.toFloat(),
-                            onValueChange = { v -> viewModel.updateSettings { it.copy(iconSizeDp = v.roundToInt()) } },
+                            value = dragIconSizeDp ?: state.settings.iconSizeDp.toFloat(),
+                            onValueChange = { v ->
+                                dragIconSizeDp = v.coerceIn(52f, 68f)
+                            },
+                            onValueChangeFinished = {
+                                val finalSize = (dragIconSizeDp ?: state.settings.iconSizeDp.toFloat())
+                                    .roundToInt()
+                                    .coerceIn(52, 68)
+                                dragIconSizeDp = null
+                                viewModel.updateSettings { it.copy(iconSizeDp = finalSize) }
+                            },
                             valueRange = 52f..68f,
                             modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         )
@@ -1793,10 +1862,13 @@ private fun SettingsMainContent(
                 }
                 }
 
-                // 4. Gestures & Search
+                // 4. Gestures & Search (split into 2 seamless chunks for incremental LazyColumn measurement)
                 if (SettingsSection.GESTURES in visibleSections) {
                 item(key = "grp_gestures") {
-                    SettingsGroupCard(title = stringResource(R.string.settings_group_gestures)) {
+                    SettingsGroupCardChunk(
+                        chunk = SettingsCardChunk.TOP,
+                        title = stringResource(R.string.settings_group_gestures),
+                    ) {
                         Text(
                             text = stringResource(R.string.settings_swipe_down_title),
                             style = AuroraTypography.titleSmall,
@@ -1860,7 +1932,10 @@ private fun SettingsMainContent(
                                 onCheckedChange = { v -> viewModel.updateSettings { it.copy(includeContactsInSearch = v) } },
                             )
                         }
-
+                    }
+                }
+                item(key = "grp_gestures_more") {
+                    SettingsGroupCardChunk(chunk = SettingsCardChunk.BOTTOM) {
                         Text(
                             text = stringResource(R.string.settings_swipe_up_label),
                             style = AuroraTypography.titleSmall,
@@ -1909,7 +1984,7 @@ private fun SettingsMainContent(
                                 )
                             }
                         }
-                        val guideShape = RoundedCornerShape(AuroraRadii.input)
+                        val guideShape = remember { RoundedCornerShape(AuroraRadii.input) }
                         Column(
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                             modifier = Modifier
@@ -2477,7 +2552,8 @@ private fun WallpaperPreviewCard(
     previewContent: @Composable () -> Unit,
 ) {
     val palette = AuroraTheme.palette
-    val cardShape = RoundedCornerShape(AuroraRadii.input)
+    val cardShape = remember { RoundedCornerShape(AuroraRadii.input) }
+    val tagShape = remember { RoundedCornerShape(6.dp) }
     Column(
         verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
         modifier = Modifier
@@ -2509,7 +2585,7 @@ private fun WallpaperPreviewCard(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(tagShape)
                         .background(palette.iconLabelScrim)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
@@ -2582,8 +2658,16 @@ private fun SettingsStylePresetChip(
     onClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
-    val chipShape = RoundedCornerShape(AuroraRadii.input)
+    val chipShape = remember { RoundedCornerShape(AuroraRadii.input) }
     val (swatchStart, swatchEnd) = stylePresetSwatchColors(preset)
+    val swatchBrush = remember(swatchStart, swatchEnd) {
+        Brush.linearGradient(
+            0f to swatchStart,
+            0.46f to swatchStart,
+            0.54f to swatchEnd,
+            1f to swatchEnd,
+        )
+    }
     val isLightSwatch = preset == LauncherStylePreset.DAYLIGHT_SILK
     val containerColor = if (selected) {
         palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.14f)
@@ -2625,14 +2709,7 @@ private fun SettingsStylePresetChip(
             modifier = Modifier
                 .size(20.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        0f to swatchStart,
-                        0.46f to swatchStart,
-                        0.54f to swatchEnd,
-                        1f to swatchEnd,
-                    ),
-                )
+                .background(swatchBrush)
                 .border(1.dp, swatchBorderColor, CircleShape),
         )
         Text(
@@ -2744,7 +2821,8 @@ private fun HiddenAppsSubScreen(
                         val fallbackInitial = remember(displayLabel) {
                             displayLabel.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "A"
                         }
-                        val cardShape = RoundedCornerShape(AuroraRadii.card)
+                        val cardShape = remember { RoundedCornerShape(AuroraRadii.card) }
+                        val buttonShape = remember { RoundedCornerShape(AuroraRadii.input) }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
@@ -2767,7 +2845,7 @@ private fun HiddenAppsSubScreen(
                                         bitmap = iconBitmap,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        filterQuality = FilterQuality.High,
+                                        filterQuality = FilterQuality.Medium,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 } else {
@@ -2791,7 +2869,7 @@ private fun HiddenAppsSubScreen(
                                 onClick = { onUnhide(app.key) },
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 44.dp)
-                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                    .auroraFocusRing(buttonShape),
                             ) {
                                 Text(
                                     text = stringResource(R.string.settings_unhide_action),
@@ -2897,7 +2975,8 @@ private fun LockedAppsSubScreen(
                         val fallbackInitial = remember(displayLabel) {
                             displayLabel.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "A"
                         }
-                        val cardShape = RoundedCornerShape(AuroraRadii.card)
+                        val cardShape = remember { RoundedCornerShape(AuroraRadii.card) }
+                        val buttonShape = remember { RoundedCornerShape(AuroraRadii.input) }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
@@ -2920,7 +2999,7 @@ private fun LockedAppsSubScreen(
                                         bitmap = iconBitmap,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        filterQuality = FilterQuality.High,
+                                        filterQuality = FilterQuality.Medium,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 } else {
@@ -2944,7 +3023,7 @@ private fun LockedAppsSubScreen(
                                 onClick = { onUnlock(app.key) },
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 44.dp)
-                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                    .auroraFocusRing(buttonShape),
                             ) {
                                 Text(
                                     text = stringResource(R.string.settings_unlock_action),
@@ -3047,30 +3126,240 @@ private fun StaticInfoSubScreen(
     }
 }
 
+private const val EXTERNAL_REFRESH_DEDUP_NS = 500_000_000L
+
+private fun settingsSectionChunkCount(section: SettingsSection): Int = when (section) {
+    SettingsSection.APPEARANCE -> 3
+    SettingsSection.GRID -> 2
+    SettingsSection.GESTURES -> 2
+    else -> 1
+}
+
+private fun buildSettingsSectionIndexMapping(
+    visibleSections: List<SettingsSection>,
+): Pair<List<SettingsSection>, Map<SettingsSection, Int>> {
+    val indexToSection = ArrayList<SettingsSection>(14)
+    val firstIndex = HashMap<SettingsSection, Int>(8)
+    for (section in SettingsSection.entries) {
+        if (section !in visibleSections) continue
+        firstIndex[section] = indexToSection.size
+        repeat(settingsSectionChunkCount(section)) {
+            indexToSection.add(section)
+        }
+    }
+    return indexToSection to firstIndex
+}
+
+private fun fullSettingsSectionFirstItemIndex(target: SettingsSection): Int {
+    var index = 0
+    for (section in SettingsSection.entries) {
+        if (section == target) return index
+        index += settingsSectionChunkCount(section)
+    }
+    return 0
+}
+
+@Composable
+private fun SettingsJumpPillBar(
+    listState: LazyListState,
+    pillRowState: LazyListState,
+    itemIndexToSection: List<SettingsSection>,
+    onJumpToSection: (SettingsSection) -> Unit,
+) {
+    val palette = AuroraTheme.palette
+    val pillShape = remember { RoundedCornerShape(AuroraRadii.input) }
+    val activeJumpSection by remember(listState, itemIndexToSection) {
+        derivedStateOf {
+            itemIndexToSection.getOrElse(listState.firstVisibleItemIndex) {
+                SettingsSection.APPEARANCE
+            }
+        }
+    }
+
+    LaunchedEffect(activeJumpSection) {
+        pillRowState.animateScrollToItem(activeJumpSection.ordinal)
+    }
+
+    LazyRow(
+        state = pillRowState,
+        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+        contentPadding = PaddingValues(horizontal = AuroraSpacing.md),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = AuroraSpacing.sm),
+    ) {
+        items(
+            items = SettingsSection.entries,
+            key = { "jump_${it.name}" },
+        ) { section ->
+            val isCurrent = activeJumpSection == section
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 44.dp)
+                    .clip(pillShape)
+                    .background(if (isCurrent) palette.accent else palette.surfaceVariant)
+                    .then(
+                        if (isCurrent) {
+                            Modifier
+                        } else {
+                            Modifier.border(
+                                width = 1.dp,
+                                color = palette.outline.copy(alpha = 0.28f),
+                                shape = pillShape,
+                            )
+                        },
+                    )
+                    .auroraFocusRing(pillShape)
+                    .selectable(
+                        selected = isCurrent,
+                        role = Role.Tab,
+                        onClick = { onJumpToSection(section) },
+                    )
+                    .padding(horizontal = 14.dp, vertical = AuroraSpacing.xs),
+            ) {
+                Text(
+                    text = stringResource(section.jumpLabelRes),
+                    style = AuroraTypography.bodyMedium,
+                    color = if (isCurrent) palette.onAccent else palette.onSurface,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+private enum class SettingsCardChunk {
+    SINGLE,
+    TOP,
+    MIDDLE,
+    BOTTOM,
+}
+
+@Composable
+private fun SettingsGroupCardChunk(
+    chunk: SettingsCardChunk,
+    title: String? = null,
+    content: @Composable () -> Unit,
+) {
+    val palette = AuroraTheme.palette
+    val borderColor = palette.outline.copy(alpha = 0.25f)
+    val singleShape = remember { RoundedCornerShape(AuroraRadii.card) }
+    val topShape = remember { RoundedCornerShape(topStart = AuroraRadii.card, topEnd = AuroraRadii.card) }
+    val bottomShape = remember { RoundedCornerShape(bottomStart = AuroraRadii.card, bottomEnd = AuroraRadii.card) }
+    val halfGap = AuroraSpacing.sm / 2
+    val containerModifier = when (chunk) {
+        SettingsCardChunk.SINGLE -> Modifier
+            .fillMaxWidth()
+            .padding(bottom = AuroraSpacing.md)
+            .clip(singleShape)
+            .background(palette.surface)
+            .border(1.dp, borderColor, singleShape)
+            .padding(AuroraSpacing.md)
+
+        SettingsCardChunk.TOP -> Modifier
+            .fillMaxWidth()
+            .clip(topShape)
+            .background(palette.surface)
+            .drawWithContent {
+                drawContent()
+                val strokePx = 1.dp.toPx()
+                val half = strokePx / 2f
+                val r = AuroraRadii.card.toPx()
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(half, half),
+                    size = Size(size.width - strokePx, size.height + r),
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = strokePx),
+                )
+            }
+            .padding(
+                start = AuroraSpacing.md,
+                end = AuroraSpacing.md,
+                top = AuroraSpacing.md,
+                bottom = halfGap,
+            )
+
+        SettingsCardChunk.MIDDLE -> Modifier
+            .fillMaxWidth()
+            .background(palette.surface)
+            .drawWithContent {
+                drawContent()
+                val strokePx = 1.dp.toPx()
+                val half = strokePx / 2f
+                drawLine(
+                    color = borderColor,
+                    start = Offset(half, 0f),
+                    end = Offset(half, size.height),
+                    strokeWidth = strokePx,
+                )
+                drawLine(
+                    color = borderColor,
+                    start = Offset(size.width - half, 0f),
+                    end = Offset(size.width - half, size.height),
+                    strokeWidth = strokePx,
+                )
+            }
+            .padding(
+                horizontal = AuroraSpacing.md,
+                vertical = halfGap,
+            )
+
+        SettingsCardChunk.BOTTOM -> Modifier
+            .fillMaxWidth()
+            .padding(bottom = AuroraSpacing.md)
+            .clip(bottomShape)
+            .background(palette.surface)
+            .drawWithContent {
+                drawContent()
+                val strokePx = 1.dp.toPx()
+                val half = strokePx / 2f
+                val r = AuroraRadii.card.toPx()
+                drawRoundRect(
+                    color = borderColor,
+                    topLeft = Offset(half, -r),
+                    size = Size(size.width - strokePx, size.height + r - half),
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = strokePx),
+                )
+            }
+            .padding(
+                start = AuroraSpacing.md,
+                end = AuroraSpacing.md,
+                top = halfGap,
+                bottom = AuroraSpacing.md,
+            )
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+        modifier = containerModifier,
+    ) {
+        if (title != null) {
+            Text(
+                text = title,
+                style = AuroraTypography.titleMedium,
+                color = palette.accent,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        content()
+    }
+}
+
 @Composable
 private fun SettingsGroupCard(
     title: String,
     content: @Composable () -> Unit,
 ) {
-    val palette = AuroraTheme.palette
-    val cardShape = RoundedCornerShape(AuroraRadii.card)
-    Column(
-        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(palette.surface)
-            .border(1.dp, palette.outline.copy(alpha = 0.25f), cardShape)
-            .padding(AuroraSpacing.md),
-    ) {
-        Text(
-            text = title,
-            style = AuroraTypography.titleMedium,
-            color = palette.accent,
-            fontWeight = FontWeight.SemiBold,
-        )
-        content()
-    }
+    SettingsGroupCardChunk(
+        chunk = SettingsCardChunk.SINGLE,
+        title = title,
+        content = content,
+    )
 }
 
 @Composable
@@ -3082,7 +3371,7 @@ private fun SettingsSwitchRow(
     enabled: Boolean = true,
 ) {
     val palette = AuroraTheme.palette
-    val rowShape = RoundedCornerShape(AuroraRadii.input)
+    val rowShape = remember { RoundedCornerShape(AuroraRadii.input) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -3133,7 +3422,7 @@ private fun SettingsPill(
     horizontalPadding: Dp = AuroraSpacing.md,
 ) {
     val palette = AuroraTheme.palette
-    val shape = RoundedCornerShape(AuroraRadii.input)
+    val shape = remember { RoundedCornerShape(AuroraRadii.input) }
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier

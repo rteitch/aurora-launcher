@@ -11,6 +11,8 @@ import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.safeSystemCall
 import app.aurora.launcher.core.model.ComponentKey
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
@@ -75,6 +77,9 @@ open class IconPackGateway(
 ) {
     private val parsedPacks = ConcurrentHashMap<String, Map<String, String>>()
     private val parsedDrawableCatalogs = ConcurrentHashMap<String, List<String>>()
+    private val packResourcesCache = ConcurrentHashMap<String, Resources>()
+    private val packMappingLocks = ConcurrentHashMap<String, Mutex>()
+    private val packCatalogLocks = ConcurrentHashMap<String, Mutex>()
 
     open suspend fun discoverIconPacks(): List<IconPackCandidate> =
         withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
@@ -105,12 +110,8 @@ open class IconPackGateway(
         limit: Int = 120,
     ): List<String> = withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
         if (packPackage.isBlank() || limit <= 0 || context == null) return@withContext emptyList()
-        val catalog = parsedDrawableCatalogs[packPackage] ?: loadDrawableCatalog(packPackage).also {
-            parsedDrawableCatalogs[packPackage] = it
-        }
-        val mapping = parsedPacks[packPackage] ?: loadPackMapping(packPackage).also {
-            parsedPacks[packPackage] = it
-        }
+        val catalog = getOrLoadDrawableCatalog(packPackage)
+        val mapping = getOrLoadPackMapping(packPackage)
         val combined = LinkedHashSet<String>()
         catalog.forEach { if (it.isNotBlank()) combined.add(it) }
         mapping.values.forEach { if (it.isNotBlank()) combined.add(it) }
@@ -126,7 +127,7 @@ open class IconPackGateway(
         if (packPackage.isBlank() || drawableName.isBlank()) return null
         val ctx = context ?: return null
         return safeSystemCall {
-            val packRes: Resources = ctx.packageManager.getResourcesForApplication(packPackage)
+            val packRes: Resources = getPackResources(packPackage) ?: return@safeSystemCall null
             val resId = packRes.getIdentifier(drawableName, "drawable", packPackage)
                 .takeIf { it != 0 }
                 ?: packRes.getIdentifier(drawableName, "mipmap", packPackage)
@@ -145,9 +146,7 @@ open class IconPackGateway(
         key: ComponentKey,
     ): Drawable? = withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
         if (packPackage.isBlank() || context == null) return@withContext null
-        val mapping = parsedPacks[packPackage] ?: loadPackMapping(packPackage).also {
-            parsedPacks[packPackage] = it
-        }
+        val mapping = getOrLoadPackMapping(packPackage)
         val drawableName = mapping["${key.packageName}/${key.activityClass}"] ?: return@withContext null
         loadSpecificDrawable(packPackage, drawableName)
     }
@@ -155,12 +154,42 @@ open class IconPackGateway(
     fun clearCache() {
         parsedPacks.clear()
         parsedDrawableCatalogs.clear()
+        packResourcesCache.clear()
+    }
+
+    private fun getPackResources(packPackage: String): Resources? {
+        packResourcesCache[packPackage]?.let { return it }
+        val ctx = context ?: return null
+        val loaded = safeSystemCall {
+            ctx.packageManager.getResourcesForApplication(packPackage)
+        }.getOrNull() ?: return null
+        return packResourcesCache.putIfAbsent(packPackage, loaded) ?: loaded
+    }
+
+    private suspend fun getOrLoadPackMapping(packPackage: String): Map<String, String> {
+        parsedPacks[packPackage]?.let { return it }
+        val lock = packMappingLocks.computeIfAbsent(packPackage) { Mutex() }
+        return lock.withLock {
+            parsedPacks[packPackage] ?: loadPackMapping(packPackage).also {
+                parsedPacks[packPackage] = it
+            }
+        }
+    }
+
+    private suspend fun getOrLoadDrawableCatalog(packPackage: String): List<String> {
+        parsedDrawableCatalogs[packPackage]?.let { return it }
+        val lock = packCatalogLocks.computeIfAbsent(packPackage) { Mutex() }
+        return lock.withLock {
+            parsedDrawableCatalogs[packPackage] ?: loadDrawableCatalog(packPackage).also {
+                parsedDrawableCatalogs[packPackage] = it
+            }
+        }
     }
 
     private fun loadPackMapping(packPackage: String): Map<String, String> {
-        val ctx = context ?: return emptyMap()
+        if (context == null) return emptyMap()
         return safeSystemCall {
-            val packRes = ctx.packageManager.getResourcesForApplication(packPackage)
+            val packRes = getPackResources(packPackage) ?: return@safeSystemCall emptyMap()
             val xmlId = packRes.getIdentifier("appfilter", "xml", packPackage)
             if (xmlId != 0) {
                 packRes.getXml(xmlId).use { parser ->
@@ -179,9 +208,9 @@ open class IconPackGateway(
     }
 
     private fun loadDrawableCatalog(packPackage: String): List<String> {
-        val ctx = context ?: return emptyList()
+        if (context == null) return emptyList()
         return safeSystemCall {
-            val packRes = ctx.packageManager.getResourcesForApplication(packPackage)
+            val packRes = getPackResources(packPackage) ?: return@safeSystemCall emptyList()
             val xmlId = packRes.getIdentifier("drawable", "xml", packPackage)
             if (xmlId != 0) {
                 packRes.getXml(xmlId).use { parser ->

@@ -26,13 +26,24 @@ import app.aurora.launcher.core.common.safeSystemCall
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.IconOverrideSpec
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
@@ -50,8 +61,8 @@ open class IconCacheAndLoader(
         am?.isLowRamDevice == true
     }
 
-    // Byte-weighted LruCache: 8 MB on Android Go / low-RAM devices, 24 MB on standard devices (E25).
-    private val maxCacheBytes: Int = if (isLowRamDevice) 8 * 1024 * 1024 else 24 * 1024 * 1024
+    // Byte-weighted LruCache: 8 MB on Android Go / low-RAM devices, 12 MB on standard devices (holds ~150 crisp 144px icons).
+    private val maxCacheBytes: Int = if (isLowRamDevice) 8 * 1024 * 1024 else 12 * 1024 * 1024
 
     private val memoryCache = object : LruCache<String, ImageBitmap>(maxCacheBytes) {
         override fun sizeOf(key: String, value: ImageBitmap): Int {
@@ -59,12 +70,30 @@ open class IconCacheAndLoader(
         }
     }
 
-    private val diskCacheDir: File? = safeSystemCall {
-        val base = context?.cacheDir ?: return@safeSystemCall null
-        File(base, "icons").apply {
-            if (!exists()) mkdirs()
-        }
-    }.getOrNull()
+    private val ioDispatcher: CoroutineDispatcher
+        get() = dispatchers?.io ?: Dispatchers.IO
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val diskPersistDispatcher: CoroutineDispatcher by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        runCatching { ioDispatcher.limitedParallelism(2) }.getOrElse { ioDispatcher }
+    }
+
+    private val loaderScope: CoroutineScope by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        CoroutineScope(SupervisorJob() + ioDispatcher)
+    }
+
+    private val inFlightLoads = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
+    private val knownCacheKeys = ConcurrentHashMap.newKeySet<String>()
+    private val diskWriteCounter = AtomicInteger(0)
+
+    private val diskCacheDir: File? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        safeSystemCall {
+            val base = context?.cacheDir ?: return@safeSystemCall null
+            File(base, "icons").apply {
+                if (!exists()) mkdirs()
+            }
+        }.getOrNull()
+    }
 
     private val _cacheEpoch = MutableStateFlow(0)
     open val cacheEpoch: StateFlow<Int> = _cacheEpoch.asStateFlow()
@@ -76,8 +105,12 @@ open class IconCacheAndLoader(
     }
 
     companion object {
+        const val DEFAULT_ICON_SIZE_PX = 144
+        const val MINI_ICON_SIZE_PX = 64
         internal const val CUSTOM_ICONS_DIR = "custom_icons"
         private const val CUSTOM_ICON_TARGET_PX = 256
+        private const val DISK_PRUNE_INTERVAL = 50
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
 
         internal fun resolveTrimAction(level: Int, isLowRamDevice: Boolean): MemoryTrimAction = when {
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
@@ -105,6 +138,13 @@ open class IconCacheAndLoader(
             deviceDensityDpi: Int,
             targetSizePx: Int,
         ): Int {
+            if (targetSizePx <= 72) {
+                return if (deviceDensityDpi > 0) {
+                    deviceDensityDpi.coerceIn(DisplayMetrics.DENSITY_HIGH, DisplayMetrics.DENSITY_XHIGH)
+                } else {
+                    DisplayMetrics.DENSITY_HIGH
+                }
+            }
             val minCrispDpi = if (targetSizePx >= 192) {
                 DisplayMetrics.DENSITY_XXXHIGH
             } else {
@@ -117,6 +157,7 @@ open class IconCacheAndLoader(
             key: ComponentKey,
             iconPackPackage: String?,
             overrideSpec: IconOverrideSpec? = null,
+            sizePx: Int = DEFAULT_ICON_SIZE_PX,
         ): String {
             val overrideToken = when {
                 overrideSpec == null -> ""
@@ -125,11 +166,12 @@ open class IconCacheAndLoader(
                     "pack:${overrideSpec.iconPackPackage}/${overrideSpec.drawableName}"
                 else -> ""
             }
-            return if (overrideToken.isEmpty()) {
+            val base = if (overrideToken.isEmpty()) {
                 "v2|${iconPackPackage.orEmpty()}|${key.asCompactKey()}"
             } else {
                 "v2|${iconPackPackage.orEmpty()}|$overrideToken|${key.asCompactKey()}"
             }
+            return if (sizePx == DEFAULT_ICON_SIZE_PX) base else "$base|s$sizePx"
         }
 
         internal fun buildShortcutCacheKey(
@@ -137,8 +179,59 @@ open class IconCacheAndLoader(
             shortcutId: String,
             userSerial: Long,
             iconPackPackage: String?,
+            sizePx: Int = DEFAULT_ICON_SIZE_PX,
         ): String {
-            return "v2|sc|${iconPackPackage.orEmpty()}|$packageName/$shortcutId@$userSerial"
+            val base = "v2|sc|${iconPackPackage.orEmpty()}|$packageName/$shortcutId@$userSerial"
+            return if (sizePx == DEFAULT_ICON_SIZE_PX) base else "$base|s$sizePx"
+        }
+    }
+
+    private fun normalizeIconSizePx(sizePx: Int): Int = when {
+        sizePx <= MINI_ICON_SIZE_PX -> MINI_ICON_SIZE_PX
+        isLowRamDevice -> sizePx.coerceIn(MINI_ICON_SIZE_PX, DEFAULT_ICON_SIZE_PX)
+        else -> sizePx.coerceIn(MINI_ICON_SIZE_PX, 160)
+    }
+
+    private fun getMemoryCache(cKey: String): ImageBitmap? {
+        if (context == null) return null
+        return safeSystemCall { memoryCache.get(cKey) }.getOrNull()
+    }
+
+    private fun putMemoryCache(cKey: String, bitmap: ImageBitmap) {
+        if (context == null) return
+        safeSystemCall { memoryCache.put(cKey, bitmap) }
+        knownCacheKeys.add(cKey)
+    }
+
+    private suspend fun deduplicatedLoad(
+        cKey: String,
+        block: suspend () -> ImageBitmap?,
+    ): ImageBitmap? {
+        getMemoryCache(cKey)?.let { return it }
+        var created: Deferred<ImageBitmap?>? = null
+        val newDeferred = loaderScope.async(start = CoroutineStart.LAZY) {
+            try {
+                block()
+            } finally {
+                created?.let { inFlightLoads.remove(cKey, it) }
+            }
+        }
+        created = newDeferred
+        val existing = inFlightLoads.putIfAbsent(cKey, newDeferred)
+        val active = if (existing == null) {
+            newDeferred.start()
+            newDeferred
+        } else {
+            newDeferred.cancel()
+            existing
+        }
+        return active.await()
+    }
+
+    private fun enqueueSaveToDisk(cKey: String, bitmap: Bitmap) {
+        if (context == null) return
+        loaderScope.launch(diskPersistDispatcher) {
+            saveToDisk(cKey, bitmap)
         }
     }
 
@@ -146,8 +239,11 @@ open class IconCacheAndLoader(
         key: ComponentKey,
         iconPackPackage: String? = null,
         overrideSpec: IconOverrideSpec? = null,
+        sizePx: Int = DEFAULT_ICON_SIZE_PX,
     ): ImageBitmap? {
-        return memoryCache.get(cacheKey(key, iconPackPackage, overrideSpec))
+        if (context == null) return null
+        val targetSizePx = normalizeIconSizePx(sizePx)
+        return getMemoryCache(cacheKey(key, iconPackPackage, overrideSpec, targetSizePx))
     }
 
     open fun peekCachedShortcutIcon(
@@ -155,37 +251,41 @@ open class IconCacheAndLoader(
         shortcutId: String,
         userSerial: Long,
         iconPackPackage: String? = null,
+        sizePx: Int = DEFAULT_ICON_SIZE_PX,
     ): ImageBitmap? {
-        return memoryCache.get(shortcutCacheKey(packageName, shortcutId, userSerial, iconPackPackage))
+        if (context == null) return null
+        val targetSizePx = normalizeIconSizePx(sizePx)
+        return getMemoryCache(shortcutCacheKey(packageName, shortcutId, userSerial, iconPackPackage, targetSizePx))
     }
 
     open suspend fun loadAppIcon(
         key: ComponentKey,
         iconPackPackage: String? = null,
-        sizePx: Int = 192,
+        sizePx: Int = DEFAULT_ICON_SIZE_PX,
         overrideSpec: IconOverrideSpec? = null,
     ): ImageBitmap? {
-        val targetSizePx = if (isLowRamDevice) sizePx.coerceIn(144, 168) else sizePx.coerceIn(160, 256)
-        val cKey = cacheKey(key, iconPackPackage, overrideSpec)
-        memoryCache.get(cKey)?.let { return it }
+        if (context == null) return null
+        val targetSizePx = normalizeIconSizePx(sizePx)
+        val cKey = cacheKey(key, iconPackPackage, overrideSpec, targetSizePx)
+        getMemoryCache(cKey)?.let { return it }
 
-        val ioDispatcher = dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO
-        return withContext(ioDispatcher) {
-            memoryCache.get(cKey)?.let { return@withContext it }
+        return deduplicatedLoad(cKey) {
+            getMemoryCache(cKey)?.let { return@deduplicatedLoad it }
 
             loadFromDisk(cKey)?.let { diskBitmap ->
-                memoryCache.put(cKey, diskBitmap)
-                return@withContext diskBitmap
+                putMemoryCache(cKey, diskBitmap)
+                return@deduplicatedLoad diskBitmap
             }
 
             val overrideImagePath = overrideSpec?.customImagePath?.takeIf { it.isNotBlank() }
             if (overrideImagePath != null) {
                 val customRaw = loadCustomImageFile(overrideImagePath, targetSizePx)
                 if (customRaw != null) {
+                    safeSystemCall { customRaw.prepareToDraw() }
                     val bitmap = customRaw.asImageBitmap()
-                    memoryCache.put(cKey, bitmap)
-                    saveToDisk(cKey, customRaw)
-                    return@withContext bitmap
+                    putMemoryCache(cKey, bitmap)
+                    enqueueSaveToDisk(cKey, customRaw)
+                    return@deduplicatedLoad bitmap
                 }
             }
 
@@ -206,15 +306,16 @@ open class IconCacheAndLoader(
                 null
             }
 
-            val drawable = customDrawable ?: resolveSystemDrawable(key, targetSizePx) ?: return@withContext null
+            val drawable = customDrawable ?: resolveSystemDrawable(key, targetSizePx) ?: return@deduplicatedLoad null
             val rawBitmap = rasterizeDrawable(
                 drawable = drawable,
                 sizePx = targetSizePx,
                 fromIconPack = customDrawable != null,
             )
+            safeSystemCall { rawBitmap.prepareToDraw() }
             val bitmap = rawBitmap.asImageBitmap()
-            memoryCache.put(cKey, bitmap)
-            saveToDisk(cKey, rawBitmap)
+            putMemoryCache(cKey, bitmap)
+            enqueueSaveToDisk(cKey, rawBitmap)
             bitmap
         }
     }
@@ -224,23 +325,23 @@ open class IconCacheAndLoader(
         drawableName: String,
         sizePx: Int = 128,
     ): ImageBitmap? {
-        if (packPackage.isBlank() || drawableName.isBlank()) return null
-        val targetSizePx = if (isLowRamDevice) sizePx.coerceIn(128, 144) else sizePx.coerceIn(128, 160)
+        if (context == null || packPackage.isBlank() || drawableName.isBlank()) return null
+        val targetSizePx = if (isLowRamDevice) sizePx.coerceIn(96, 128) else sizePx.coerceIn(96, 144)
         val cKey = "preview|$packPackage/$drawableName"
-        memoryCache.get(cKey)?.let { return it }
+        getMemoryCache(cKey)?.let { return it }
 
-        val ioDispatcher = dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO
-        return withContext(ioDispatcher) {
-            memoryCache.get(cKey)?.let { return@withContext it }
+        return deduplicatedLoad(cKey) {
+            getMemoryCache(cKey)?.let { return@deduplicatedLoad it }
             val drawable = iconPackGateway?.loadSpecificDrawable(packPackage, drawableName)
-                ?: return@withContext null
+                ?: return@deduplicatedLoad null
             val rawBitmap = rasterizeDrawable(
                 drawable = drawable,
                 sizePx = targetSizePx,
                 fromIconPack = true,
             )
+            safeSystemCall { rawBitmap.prepareToDraw() }
             val bitmap = rawBitmap.asImageBitmap()
-            memoryCache.put(cKey, bitmap)
+            putMemoryCache(cKey, bitmap)
             bitmap
         }
     }
@@ -296,17 +397,24 @@ open class IconCacheAndLoader(
 
     open fun deleteCustomIconOverrideFile(path: String?) {
         if (path.isNullOrBlank()) return
-        var deleted = false
-        safeSystemCall {
-            val target = File(path)
-            if (!target.exists() || !target.isFile) return@safeSystemCall
-            val allowedDir = context?.let { File(it.filesDir, CUSTOM_ICONS_DIR).canonicalFile }
-            if (allowedDir == null || target.canonicalFile.parentFile == allowedDir) {
-                deleted = target.delete()
+        val doDelete = {
+            var deleted = false
+            safeSystemCall {
+                val target = File(path)
+                if (!target.exists() || !target.isFile) return@safeSystemCall
+                val allowedDir = context?.let { File(it.filesDir, CUSTOM_ICONS_DIR).canonicalFile }
+                if (allowedDir == null || target.canonicalFile.parentFile == allowedDir) {
+                    deleted = target.delete()
+                }
+            }
+            if (deleted) {
+                _cacheEpoch.update { it + 1 }
             }
         }
-        if (deleted) {
-            _cacheEpoch.update { it + 1 }
+        if (context == null) {
+            doDelete()
+        } else {
+            loaderScope.launch(diskPersistDispatcher) { doDelete() }
         }
     }
 
@@ -315,19 +423,19 @@ open class IconCacheAndLoader(
         shortcutId: String,
         userSerial: Long,
         iconPackPackage: String? = null,
-        sizePx: Int = 192,
+        sizePx: Int = DEFAULT_ICON_SIZE_PX,
     ): ImageBitmap? {
-        val targetSizePx = if (isLowRamDevice) sizePx.coerceIn(128, 168) else sizePx.coerceIn(128, 256)
-        val cKey = shortcutCacheKey(packageName, shortcutId, userSerial, iconPackPackage)
-        memoryCache.get(cKey)?.let { return it }
+        if (context == null) return null
+        val targetSizePx = normalizeIconSizePx(sizePx)
+        val cKey = shortcutCacheKey(packageName, shortcutId, userSerial, iconPackPackage, targetSizePx)
+        getMemoryCache(cKey)?.let { return it }
 
-        val ioDispatcher = dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO
-        return withContext(ioDispatcher) {
-            memoryCache.get(cKey)?.let { return@withContext it }
+        return deduplicatedLoad(cKey) {
+            getMemoryCache(cKey)?.let { return@deduplicatedLoad it }
 
             loadFromDisk(cKey)?.let { diskBitmap ->
-                memoryCache.put(cKey, diskBitmap)
-                return@withContext diskBitmap
+                putMemoryCache(cKey, diskBitmap)
+                return@deduplicatedLoad diskBitmap
             }
 
             val shortcutDrawable = resolveShortcutDrawable(packageName, shortcutId, userSerial, targetSizePx)
@@ -336,16 +444,17 @@ open class IconCacheAndLoader(
             } else {
                 resolveHostAppDrawable(packageName, userSerial, iconPackPackage, targetSizePx)
             }
-            if (drawable == null) return@withContext null
+            if (drawable == null) return@deduplicatedLoad null
 
             val rawBitmap = rasterizeDrawable(
                 drawable = drawable,
                 sizePx = targetSizePx,
                 fromIconPack = fromPack,
             )
+            safeSystemCall { rawBitmap.prepareToDraw() }
             val bitmap = rawBitmap.asImageBitmap()
-            memoryCache.put(cKey, bitmap)
-            saveToDisk(cKey, rawBitmap)
+            putMemoryCache(cKey, bitmap)
+            enqueueSaveToDisk(cKey, rawBitmap)
             bitmap
         }
     }
@@ -355,24 +464,70 @@ open class IconCacheAndLoader(
         iconPackPackage: String? = null,
         overrideSpec: IconOverrideSpec? = null,
     ) {
-        val baseKey = cacheKey(key, iconPackPackage, null)
-        safeSystemCall { memoryCache.remove(baseKey) }
-        deleteDiskFiles(baseKey)
-        if (overrideSpec != null) {
-            val overrideKey = cacheKey(key, iconPackPackage, overrideSpec)
-            safeSystemCall { memoryCache.remove(overrideKey) }
-            deleteDiskFiles(overrideKey)
+        val compactToken = "|${key.asCompactKey()}"
+        val keysToEvict = LinkedHashSet<String>().apply {
+            add(cacheKey(key, iconPackPackage, null, DEFAULT_ICON_SIZE_PX))
+            add(cacheKey(key, iconPackPackage, null, MINI_ICON_SIZE_PX))
+            if (overrideSpec != null) {
+                add(cacheKey(key, iconPackPackage, overrideSpec, DEFAULT_ICON_SIZE_PX))
+                add(cacheKey(key, iconPackPackage, overrideSpec, MINI_ICON_SIZE_PX))
+            }
+            safeSystemCall {
+                memoryCache.snapshot().keys.forEach { if (it.contains(compactToken)) add(it) }
+            }
+            knownCacheKeys.forEach { if (it.contains(compactToken)) add(it) }
+        }
+        keysToEvict.forEach { k ->
+            safeSystemCall { memoryCache.remove(k) }
+            knownCacheKeys.remove(k)
         }
         _cacheEpoch.update { it + 1 }
+        if (context == null) {
+            keysToEvict.forEach { deleteDiskFiles(it) }
+        } else {
+            loaderScope.launch(diskPersistDispatcher) {
+                keysToEvict.forEach { deleteDiskFiles(it) }
+            }
+        }
+    }
+
+    open fun evictPackage(packageName: String) {
+        if (packageName.isBlank()) return
+        val packageToken = "|$packageName/"
+        val keysToEvict = LinkedHashSet<String>().apply {
+            safeSystemCall {
+                memoryCache.snapshot().keys.forEach { if (it.contains(packageToken)) add(it) }
+            }
+            knownCacheKeys.forEach { if (it.contains(packageToken)) add(it) }
+        }
+        keysToEvict.forEach { k ->
+            safeSystemCall { memoryCache.remove(k) }
+            knownCacheKeys.remove(k)
+        }
+        _cacheEpoch.update { it + 1 }
+        if (keysToEvict.isNotEmpty()) {
+            if (context == null) {
+                keysToEvict.forEach { deleteDiskFiles(it) }
+            } else {
+                loaderScope.launch(diskPersistDispatcher) {
+                    keysToEvict.forEach { deleteDiskFiles(it) }
+                }
+            }
+        }
     }
 
     open fun invalidateAll() {
         safeSystemCall { memoryCache.evictAll() }
-        safeSystemCall {
-            diskCacheDir?.listFiles()?.forEach { it.delete() }
-        }
+        knownCacheKeys.clear()
         iconPackGateway?.clearCache()
         _cacheEpoch.update { it + 1 }
+        if (context == null) {
+            safeSystemCall { diskCacheDir?.listFiles()?.forEach { it.delete() } }
+        } else {
+            loaderScope.launch(diskPersistDispatcher) {
+                safeSystemCall { diskCacheDir?.listFiles()?.forEach { it.delete() } }
+            }
+        }
     }
 
     open fun trimMemory(level: Int) {
@@ -601,54 +756,65 @@ open class IconCacheAndLoader(
         key: ComponentKey,
         iconPackPackage: String?,
         overrideSpec: IconOverrideSpec? = null,
-    ): String = buildCacheKey(key, iconPackPackage, overrideSpec)
+        sizePx: Int = DEFAULT_ICON_SIZE_PX,
+    ): String = buildCacheKey(key, iconPackPackage, overrideSpec, sizePx)
 
     private fun shortcutCacheKey(
         packageName: String,
         shortcutId: String,
         userSerial: Long,
         iconPackPackage: String?,
-    ): String = buildShortcutCacheKey(packageName, shortcutId, userSerial, iconPackPackage)
+        sizePx: Int = DEFAULT_ICON_SIZE_PX,
+    ): String = buildShortcutCacheKey(packageName, shortcutId, userSerial, iconPackPackage, sizePx)
 
     private fun deleteDiskFiles(cKey: String) {
-        safeSystemCall { getDiskFile(cKey, "webp")?.delete() }
-        safeSystemCall { getDiskFile(cKey, "png")?.delete() }
+        val dir = diskCacheDir ?: return
+        val hash = hashCacheKey(cKey)
+        safeSystemCall { File(dir, "$hash.webp").delete() }
+        safeSystemCall { File(dir, "$hash.png").delete() }
     }
 
     private fun hashCacheKey(rawKey: String): String {
         return safeSystemCall {
             val md = MessageDigest.getInstance("MD5")
             val bytes = md.digest(rawKey.toByteArray())
-            bytes.joinToString("") { "%02x".format(it) }
+            val hex = CharArray(bytes.size * 2)
+            for (i in bytes.indices) {
+                val v = bytes[i].toInt() and 0xFF
+                hex[i * 2] = HEX_CHARS[v ushr 4]
+                hex[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+            }
+            String(hex)
         }.getOrNull() ?: rawKey.replace(Regex("[^a-zA-Z0-9_.-]"), "_")
     }
 
-    private fun getDiskFile(cKey: String, extension: String = "webp"): File? {
-        val dir = diskCacheDir ?: return null
-        val hash = hashCacheKey(cKey)
+    private fun getDiskFile(dir: File, hash: String, extension: String = "webp"): File {
         return File(dir, "$hash.$extension")
     }
 
     private fun loadFromDisk(cKey: String): ImageBitmap? {
-        val webpFile = getDiskFile(cKey, "webp")
-        val targetFile = if (webpFile != null && webpFile.exists() && webpFile.length() > 0L) {
+        val dir = diskCacheDir ?: return null
+        val hash = hashCacheKey(cKey)
+        val webpFile = getDiskFile(dir, hash, "webp")
+        val targetFile = if (webpFile.exists() && webpFile.length() > 0L) {
             webpFile
         } else {
-            val pngFile = getDiskFile(cKey, "png")
-            if (pngFile != null && pngFile.exists() && pngFile.length() > 0L) pngFile else null
+            val pngFile = getDiskFile(dir, hash, "png")
+            if (pngFile.exists() && pngFile.length() > 0L) pngFile else null
         } ?: return null
 
         return safeSystemCall {
-            targetFile.setLastModified(System.currentTimeMillis())
-            BitmapFactory.decodeFile(targetFile.absolutePath)?.asImageBitmap()
+            val raw = BitmapFactory.decodeFile(targetFile.absolutePath) ?: return@safeSystemCall null
+            raw.prepareToDraw()
+            raw.asImageBitmap()
         }.getOrNull()
     }
 
+    @Suppress("DEPRECATION")
     private fun saveToDisk(cKey: String, bitmap: Bitmap) {
-        val useLosslessWebp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-        val primaryExt = if (useLosslessWebp) "webp" else "png"
-        val staleExt = if (useLosslessWebp) "png" else "webp"
-        val file = getDiskFile(cKey, primaryExt) ?: return
+        val dir = diskCacheDir ?: return
+        val hash = hashCacheKey(cKey)
+        val file = getDiskFile(dir, hash, "webp")
         safeSystemCall {
             val parent = file.parentFile ?: return@safeSystemCall
             if (!parent.exists()) {
@@ -657,23 +823,25 @@ open class IconCacheAndLoader(
             val temp = File(parent, "${file.name}.${System.nanoTime()}.tmp")
             try {
                 temp.outputStream().use { out ->
-                    val format = if (useLosslessWebp) {
-                        Bitmap.CompressFormat.WEBP_LOSSLESS
+                    val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Bitmap.CompressFormat.WEBP_LOSSY
                     } else {
-                        Bitmap.CompressFormat.PNG
+                        Bitmap.CompressFormat.WEBP
                     }
-                    bitmap.compress(format, 100, out)
+                    bitmap.compress(format, 85, out)
                     out.flush()
                 }
                 if (temp.exists()) {
                     if (file.exists()) file.delete()
                     temp.renameTo(file)
-                    val staleFile = getDiskFile(cKey, staleExt)
-                    if (staleFile != null && staleFile.exists()) {
-                        staleFile.delete()
+                    val stalePng = getDiskFile(dir, hash, "png")
+                    if (stalePng.exists()) {
+                        stalePng.delete()
                     }
                 }
-                pruneDiskCacheIfNeeded(parent)
+                if (diskWriteCounter.incrementAndGet() % DISK_PRUNE_INTERVAL == 0) {
+                    pruneDiskCacheIfNeeded(parent)
+                }
             } finally {
                 if (temp.exists()) {
                     temp.delete()

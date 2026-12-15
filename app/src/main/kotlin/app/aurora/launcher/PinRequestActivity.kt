@@ -6,8 +6,8 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.os.UserManager
 import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
-class PinRequestActivity : AppCompatActivity() {
+class PinRequestActivity : ComponentActivity() {
 
     companion object {
         private var lastAcceptedElapsedMs: Long = 0L

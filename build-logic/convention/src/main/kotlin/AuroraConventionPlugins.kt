@@ -7,6 +7,7 @@ import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.dependencies
 import org.gradle.kotlin.dsl.getByType
 import org.gradle.kotlin.dsl.withType
+import org.jetbrains.kotlin.compose.compiler.gradle.ComposeCompilerGradlePluginExtension
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
@@ -36,6 +37,9 @@ class AuroraAndroidApplicationConventionPlugin : org.gradle.api.Plugin<Project> 
                 targetSdk = AuroraSdk.TARGET_SDK
                 testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
             }
+            buildFeatures {
+                buildConfig = true
+            }
             compileOptions {
                 sourceCompatibility = JavaVersion.VERSION_21
                 targetCompatibility = JavaVersion.VERSION_21
@@ -43,6 +47,8 @@ class AuroraAndroidApplicationConventionPlugin : org.gradle.api.Plugin<Project> 
             packaging {
                 resources {
                     excludes += "/META-INF/{AL2.0,LGPL2.1}"
+                    excludes += "/META-INF/**/LICENSE.txt"
+                    excludes += "DebugProbesKt.bin"
                 }
             }
         }
@@ -77,6 +83,11 @@ class AuroraAndroidComposeConventionPlugin : org.gradle.api.Plugin<Project> {
         }
         extensions.findByType(LibraryExtension::class.java)?.apply {
             buildFeatures.compose = true
+        }
+        extensions.configure<ComposeCompilerGradlePluginExtension> {
+            stabilityConfigurationFiles.add(
+                rootProject.layout.projectDirectory.file("compose-stability.conf"),
+            )
         }
         val libs = libsCatalog()
         dependencies {

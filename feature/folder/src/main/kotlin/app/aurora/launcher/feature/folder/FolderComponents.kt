@@ -106,9 +106,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.geometry.Rect as ComposeRect
 import android.graphics.Rect as AndroidRect
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -295,6 +295,8 @@ internal fun filterEligibleAppsForFolder(
         .toList()
 }
 
+private class FolderRef<T>(var value: T)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FolderTilePreview(
@@ -407,6 +409,7 @@ fun FolderTilePreview(
         )
     }
 
+    val focusRingShape = remember { RoundedCornerShape(14.dp) }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -415,7 +418,7 @@ fun FolderTilePreview(
                 minWidth = AuroraSpacing.minTouchTarget,
                 minHeight = AuroraSpacing.minTouchTarget,
             )
-            .auroraFocusRing(RoundedCornerShape(14.dp))
+            .auroraFocusRing(focusRingShape)
             .semantics {
                 contentDescription = fullContentDescription
                 if (accessibilityActions.isNotEmpty()) {
@@ -427,7 +430,11 @@ fun FolderTilePreview(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.graphicsLayer { rotationZ = rotationAnim?.value ?: 0f },
+            modifier = if (rotationAnim != null) {
+                Modifier.graphicsLayer { rotationZ = rotationAnim.value }
+            } else {
+                Modifier
+            },
         ) {
             val previewChildren = remember(folder.children, folderCoverStyle) {
                 previewChildrenForCoverStyle(folder.children, folderCoverStyle)
@@ -487,7 +494,7 @@ fun FolderTilePreview(
                                             contentDescription = null,
                                             contentScale = ContentScale.Crop,
                                             colorFilter = monochromeFilter,
-                                            filterQuality = FilterQuality.High,
+                                            filterQuality = FilterQuality.Medium,
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                         if (isLiquidGlass) {
@@ -604,6 +611,7 @@ fun FolderTilePreview(
                                                         key = child.component,
                                                         iconPackPackage = iconPackPackage,
                                                         overrideSpec = iconOverrides[child.component],
+                                                        sizePx = IconCacheAndLoader.MINI_ICON_SIZE_PX,
                                                     )
                                                     if (bmp != null) {
                                                         Image(
@@ -611,7 +619,7 @@ fun FolderTilePreview(
                                                             contentDescription = null,
                                                             contentScale = ContentScale.Crop,
                                                             colorFilter = monochromeFilter,
-                                                            filterQuality = FilterQuality.High,
+                                                            filterQuality = FilterQuality.Medium,
                                                             modifier = Modifier.fillMaxSize(),
                                                         )
                                                         if (isLiquidGlass) {
@@ -696,6 +704,7 @@ fun FolderTilePreview(
                                                         key = child.component,
                                                         iconPackPackage = iconPackPackage,
                                                         overrideSpec = iconOverrides[child.component],
+                                                        sizePx = IconCacheAndLoader.MINI_ICON_SIZE_PX,
                                                     )
                                                     if (bmp != null) {
                                                         Image(
@@ -703,7 +712,7 @@ fun FolderTilePreview(
                                                             contentDescription = null,
                                                             contentScale = ContentScale.Crop,
                                                             colorFilter = monochromeFilter,
-                                                            filterQuality = FilterQuality.High,
+                                                            filterQuality = FilterQuality.Medium,
                                                             modifier = Modifier.fillMaxSize(),
                                                         )
                                                     } else {
@@ -1337,7 +1346,7 @@ fun FolderOverlayModal(
                                     overrideSpec = iconOverrides[child.component],
                                 )
                                 val badge = badgeCounts[child.component.packageName] ?: 0
-                                var tileBounds by remember { mutableStateOf(ComposeRect.Zero) }
+                                val tileCoordsRef = remember(child.id) { FolderRef<LayoutCoordinates?>(null) }
                                 AppIconTile(
                                     label = label,
                                     iconBitmap = bmp,
@@ -1358,7 +1367,10 @@ fun FolderOverlayModal(
                                         },
                                     ),
                                     onClick = {
-                                        if (onAppClickWithBounds != null && tileBounds.width > 0f && tileBounds.height > 0f) {
+                                        val tileBounds = tileCoordsRef.value
+                                            ?.takeIf { it.isAttached }
+                                            ?.boundsInWindow()
+                                        if (onAppClickWithBounds != null && tileBounds != null && tileBounds.width > 0f && tileBounds.height > 0f) {
                                             onAppClickWithBounds(
                                                 child.component,
                                                 AndroidRect(
@@ -1374,7 +1386,7 @@ fun FolderOverlayModal(
                                     },
                                     onLongClick = { selectedChildForAction = child },
                                     modifier = Modifier.onGloballyPositioned { coords ->
-                                        tileBounds = coords.boundsInWindow()
+                                        tileCoordsRef.value = coords
                                     },
                                 )
                             }

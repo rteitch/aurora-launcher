@@ -133,4 +133,54 @@ class DepthAndCrispIconTest {
         assertFalse(disabled.depthEffectEnabled)
         assertFalse(disabled.depthTiltParallaxEnabled)
     }
+
+    @Test
+    fun `extractGimbalFreeTiltAngles avoids Euler gimbal-lock amplification at upright portrait posture`() {
+        // Default upright handheld portrait gravity (pitch ~85.25 deg, gz = 0.813)
+        val (baseRoll, basePitch) = extractGimbalFreeTiltAngles(0f, 9.776f, 0.813f)
+        val (nudgedRoll, nudgedPitch) = extractGimbalFreeTiltAngles(0.25f, 9.776f, 0.813f)
+
+        val deltaRollDeg = Math.toDegrees((nudgedRoll - baseRoll).toDouble())
+        val deltaPitchDeg = Math.toDegrees((nudgedPitch - basePitch).toDouble())
+        // True physical tilt for 0.25 m/s^2 is ~1.46 deg (NOT 17.09 deg Euler roll singularity)
+        assertEquals(1.46, deltaRollDeg, 0.08)
+        assertEquals(0.0, deltaPitchDeg, 0.01)
+    }
+
+    @Test
+    fun `stepDepthTiltWithHysteresis produces zero emissions on hand-hold micro-nudges and tracks intentional tilt`() {
+        val maxTiltRad = Math.toRadians(22.0)
+        var state = DepthTiltState.Zero
+        var isTilting = false
+
+        // 4 alternating 0.10-0.25 m/s^2 (~0.6-1.46 deg) hand-hold micro-nudges stay strictly at Zero
+        val microNudgeDegs = listOf(0.58, -0.88, 1.17, -1.46, 1.46, -1.46)
+        for (deg in microNudgeDegs) {
+            val rawX = (Math.toRadians(deg) / maxTiltRad).toFloat()
+            val stepped = stepDepthTiltWithHysteresis(state, isTilting, rawX = rawX, rawY = 0f)
+            state = stepped.state
+            isTilting = stepped.isTilting
+            assertEquals(DepthTiltState.Zero, state)
+            assertFalse(isTilting)
+        }
+
+        // Intentional 4.5 deg tilt breaks ENTER_DEADZONE and produces smooth non-zero output
+        val intentionalRaw = (Math.toRadians(4.5) / maxTiltRad).toFloat()
+        repeat(8) {
+            val stepped = stepDepthTiltWithHysteresis(state, isTilting, rawX = intentionalRaw, rawY = 0f)
+            state = stepped.state
+            isTilting = stepped.isTilting
+        }
+        assertTrue(isTilting)
+        assertTrue(state.tiltX > 0.05f)
+
+        // Returning to neutral snaps cleanly back to Zero and exits active tilting state
+        repeat(30) {
+            val stepped = stepDepthTiltWithHysteresis(state, isTilting, rawX = 0f, rawY = 0f)
+            state = stepped.state
+            isTilting = stepped.isTilting
+        }
+        assertEquals(DepthTiltState.Zero, state)
+        assertFalse(isTilting)
+    }
 }

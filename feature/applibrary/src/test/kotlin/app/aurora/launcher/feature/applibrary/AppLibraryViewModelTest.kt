@@ -1,5 +1,6 @@
 package app.aurora.launcher.feature.applibrary
 
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.data.repository.ProfileEnvironmentState
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
@@ -37,6 +38,11 @@ import org.junit.Test
 class AppLibraryViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private val testDispatchers = AuroraDispatchers(
+        main = testDispatcher,
+        io = testDispatcher,
+        default = testDispatcher,
+    )
 
     private val appA = AppEntry(
         key = ComponentKey("com.alpha", "Main", 0L),
@@ -86,6 +92,7 @@ class AppLibraryViewModelTest {
             iconLoader = iconLoader,
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         assertTrue(viewModel.uiState.value.isLoading)
@@ -120,6 +127,7 @@ class AppLibraryViewModelTest {
             iconLoader = iconLoader,
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -148,6 +156,7 @@ class AppLibraryViewModelTest {
             iconLoader = iconLoader,
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -185,6 +194,7 @@ class AppLibraryViewModelTest {
             iconLoader = iconLoader,
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -218,6 +228,7 @@ class AppLibraryViewModelTest {
             iconLoader = iconLoader,
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -268,6 +279,7 @@ class AppLibraryViewModelTest {
             iconLoader = iconLoader,
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -308,6 +320,7 @@ class AppLibraryViewModelTest {
             iconLoader = iconLoader,
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         viewModel.setAppLocked(appA.key, true)
@@ -332,6 +345,7 @@ class AppLibraryViewModelTest {
             iconLoader = iconLoader,
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -388,6 +402,7 @@ class AppLibraryViewModelTest {
             iconLoader = IconCacheAndLoader(),
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -430,6 +445,7 @@ class AppLibraryViewModelTest {
             iconLoader = IconCacheAndLoader(),
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -485,6 +501,7 @@ class AppLibraryViewModelTest {
             iconLoader = IconCacheAndLoader(),
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -518,6 +535,7 @@ class AppLibraryViewModelTest {
             iconLoader = IconCacheAndLoader(),
             biometricAuthGateway = BiometricAuthGateway(),
             iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
         )
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {

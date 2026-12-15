@@ -109,6 +109,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSpacing
@@ -123,7 +124,8 @@ import app.aurora.launcher.core.platform.ControlPanelGateway
 import app.aurora.launcher.core.platform.ControlPanelSnapshot
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -200,9 +202,30 @@ private data class ControlTileSpec(
 class ControlPanelViewModel @Inject constructor(
     private val gateway: ControlPanelGateway,
     val iconLoader: IconCacheAndLoader = IconCacheAndLoader(),
+    private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
 ) : ViewModel() {
     val state: StateFlow<ControlPanelSnapshot> = gateway.state
     private val isTrimmingCache = AtomicBoolean(false)
+    private var refreshJob: Job? = null
+    private val pendingVolumeChannel = Channel<Int>(Channel.CONFLATED)
+    private val pendingBrightnessChannel = Channel<Int>(Channel.CONFLATED)
+
+    init {
+        viewModelScope.launch {
+            for (volume in pendingVolumeChannel) {
+                withContext(dispatchers.io) {
+                    gateway.setMediaVolume(volume)
+                }
+            }
+        }
+        viewModelScope.launch {
+            for (brightness in pendingBrightnessChannel) {
+                withContext(dispatchers.io) {
+                    gateway.setScreenBrightness(brightness)
+                }
+            }
+        }
+    }
 
     fun boostRam(): Long {
         val runtime = Runtime.getRuntime()
@@ -215,10 +238,10 @@ class ControlPanelViewModel @Inject constructor(
 
     fun trimIconCacheAsync(onComplete: () -> Unit) {
         if (!isTrimmingCache.compareAndSet(false, true)) return
-        viewModelScope.launch(Dispatchers.Default) {
+        viewModelScope.launch(dispatchers.default) {
             try {
                 iconLoader.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
-                withContext(Dispatchers.Main) {
+                withContext(dispatchers.main) {
                     onComplete()
                 }
             } finally {
@@ -227,13 +250,28 @@ class ControlPanelViewModel @Inject constructor(
         }
     }
 
-    fun refresh() = gateway.refreshSnapshot()
-    fun toggleTorch() = gateway.toggleTorch()
+    fun refresh() {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch(dispatchers.io) {
+            gateway.refreshSnapshot()
+        }
+    }
+
+    fun toggleTorch() {
+        viewModelScope.launch(dispatchers.io) {
+            gateway.toggleTorch()
+        }
+    }
+
     fun setVolume(volume: Int) {
         val maxVol = state.value.maxMediaVolume.coerceAtLeast(1)
-        gateway.setMediaVolume(volume.coerceIn(0, maxVol))
+        pendingVolumeChannel.trySend(volume.coerceIn(0, maxVol))
     }
-    fun setBrightness(value: Int) = gateway.setScreenBrightness(value.coerceIn(10, 255))
+
+    fun setBrightness(value: Int) {
+        pendingBrightnessChannel.trySend(value.coerceIn(10, 255))
+    }
+
     fun requestBrightnessPermission() = gateway.openWriteSettingsPermission()
     fun openInternet() = gateway.openInternetPanel()
     fun openBluetooth() = gateway.openBluetoothSettings()
@@ -251,7 +289,31 @@ fun ControlPanelOverlay(
     onDismiss: () -> Unit,
     onOpenLauncherSettings: () -> Unit,
     onShowMessage: (String) -> Unit = {},
-    viewModel: ControlPanelViewModel = hiltViewModel(),
+    viewModel: ControlPanelViewModel? = null,
+) {
+    val reduceMotion = AuroraTheme.reduceMotion
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (reduceMotion) fadeIn(tween(80)) else fadeIn(tween(150)) + slideInVertically(tween(180)) { -it / 4 },
+        exit = if (reduceMotion) fadeOut(tween(80)) else fadeOut(tween(120)) + slideOutVertically(tween(140)) { -it / 4 },
+    ) {
+        ControlPanelOverlayContent(
+            glassTier = glassTier,
+            onDismiss = onDismiss,
+            onOpenLauncherSettings = onOpenLauncherSettings,
+            onShowMessage = onShowMessage,
+            viewModel = viewModel ?: hiltViewModel(),
+        )
+    }
+}
+
+@Composable
+private fun ControlPanelOverlayContent(
+    glassTier: GlassTier,
+    onDismiss: () -> Unit,
+    onOpenLauncherSettings: () -> Unit,
+    onShowMessage: (String) -> Unit,
+    viewModel: ControlPanelViewModel,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
@@ -285,23 +347,19 @@ fun ControlPanelOverlay(
         batteryPercent = readControlPanelBatteryPercent(context)
     }
 
-    LaunchedEffect(visible) {
-        if (visible) {
-            dragOffsetY.snapTo(0f)
-            viewModel.refresh()
-            while (true) {
-                refreshLiveStatus()
-                delay(15_000L)
-            }
-        } else {
-            dragVolume = null
-            dragBrightness = null
+    LaunchedEffect(Unit) {
+        dragOffsetY.snapTo(0f)
+        viewModel.refresh()
+        runCatching { focusRequester.requestFocus() }
+        while (true) {
+            refreshLiveStatus()
+            delay(15_000L)
         }
     }
 
-    DisposableEffect(lifecycleOwner, visible) {
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (visible && event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refresh()
                 refreshLiveStatus()
             }
@@ -310,18 +368,7 @@ fun ControlPanelOverlay(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    if (visible) {
-        BackHandler(onBack = onDismiss)
-    }
-
-    AnimatedVisibility(
-        visible = visible,
-        enter = if (reduceMotion) fadeIn(tween(80)) else fadeIn(tween(150)) + slideInVertically(tween(180)) { -it / 4 },
-        exit = if (reduceMotion) fadeOut(tween(80)) else fadeOut(tween(120)) + slideOutVertically(tween(140)) { -it / 4 },
-    ) {
-        LaunchedEffect(Unit) {
-            runCatching { focusRequester.requestFocus() }
-        }
+    BackHandler(onBack = onDismiss)
 
         val tiles = listOf(
             ControlTileSpec(
@@ -896,7 +943,6 @@ fun ControlPanelOverlay(
                 }
             }
         }
-    }
 }
 
 @Composable

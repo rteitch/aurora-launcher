@@ -1,16 +1,20 @@
 package app.aurora.launcher.feature.home
 
 import android.app.SearchManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Resources
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.speech.RecognizerIntent
 import android.text.format.DateFormat as AndroidDateFormat
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -92,6 +96,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
@@ -147,11 +152,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -159,11 +166,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -185,9 +194,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -211,14 +220,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.aurora.launcher.core.designsystem.AppIconTile
 import app.aurora.launcher.core.designsystem.AuroraDarkPalette
@@ -233,6 +244,7 @@ import app.aurora.launcher.core.designsystem.GlassSurface
 import app.aurora.launcher.core.designsystem.IconOverridePickerDialog
 import app.aurora.launcher.core.designsystem.LocalAuroraPalette
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
+import app.aurora.launcher.core.designsystem.ProceduralWallpaperDockBackdrop
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperForegroundDepthLayer
 import app.aurora.launcher.core.designsystem.RenameAppDialog
 import app.aurora.launcher.core.designsystem.resolveWallpaperAdaptivePalette
@@ -269,16 +281,160 @@ import app.aurora.launcher.core.model.ViewportClassifier
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
+import app.aurora.launcher.core.platform.DepthTiltState
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.WallpaperGateway
 import app.aurora.launcher.core.platform.rememberAppIcon
 import app.aurora.launcher.core.platform.rememberShortcutIcon
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+private class PlainRef<T>(var value: T)
+
+private fun LayoutCoordinates?.safeBoundsInWindow(): Rect? =
+    this?.takeIf { it.isAttached }?.boundsInWindow()
+
+private fun LayoutCoordinates?.safePositionInWindow(): Offset =
+    this?.takeIf { it.isAttached }?.positionInWindow() ?: Offset.Zero
+
+private data class HomeClockBatteryState(
+    val epochMinute: Long,
+    val batteryPercent: Int?,
+)
+
+@Composable
+private fun rememberLiveClockAndBattery(context: Context): HomeClockBatteryState {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var clockState by remember {
+        mutableStateOf(
+            HomeClockBatteryState(
+                epochMinute = System.currentTimeMillis() / 60_000L,
+                batteryPercent = null,
+            ),
+        )
+    }
+
+    DisposableEffect(context, lifecycleOwner) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        var registered = false
+        var lifecycleActive = false
+
+        fun updateFromBatteryIntent(intent: Intent?) {
+            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            if (level >= 0 && scale > 0) {
+                val pct = ((level * 100f) / scale.toFloat()).roundToInt().coerceIn(0, 100)
+                if (clockState.batteryPercent != pct) {
+                    clockState = clockState.copy(batteryPercent = pct)
+                }
+            }
+        }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_BATTERY_CHANGED -> updateFromBatteryIntent(intent)
+                    Intent.ACTION_TIME_TICK,
+                    Intent.ACTION_TIME_CHANGED,
+                    Intent.ACTION_TIMEZONE_CHANGED,
+                    Intent.ACTION_DATE_CHANGED,
+                    -> {
+                        val nowMinute = System.currentTimeMillis() / 60_000L
+                        if (clockState.epochMinute != nowMinute || intent.action != Intent.ACTION_TIME_TICK) {
+                            clockState = clockState.copy(epochMinute = nowMinute)
+                        }
+                    }
+                }
+            }
+        }
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+        }
+
+        fun registerIfNeeded() {
+            if (registered || !lifecycleActive) return
+            val stickyBattery = runCatching {
+                ContextCompat.registerReceiver(
+                    context,
+                    receiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+            }.getOrNull()
+            registered = true
+            val nowMinute = System.currentTimeMillis() / 60_000L
+            val level = stickyBattery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = stickyBattery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            val pct = if (level >= 0 && scale > 0) {
+                ((level * 100f) / scale.toFloat()).roundToInt().coerceIn(0, 100)
+            } else {
+                clockState.batteryPercent
+            }
+            if (clockState.epochMinute != nowMinute || clockState.batteryPercent != pct) {
+                clockState = HomeClockBatteryState(epochMinute = nowMinute, batteryPercent = pct)
+            }
+        }
+
+        val deferredRegisterRunnable = Runnable { registerIfNeeded() }
+
+        fun scheduleRegister() {
+            lifecycleActive = true
+            mainHandler.removeCallbacks(deferredRegisterRunnable)
+            mainHandler.post(deferredRegisterRunnable)
+        }
+
+        fun unregisterIfNeeded() {
+            lifecycleActive = false
+            mainHandler.removeCallbacks(deferredRegisterRunnable)
+            if (!registered) return
+            runCatching { context.unregisterReceiver(receiver) }
+            registered = false
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> scheduleRegister()
+                Lifecycle.Event.ON_STOP -> unregisterIfNeeded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            scheduleRegister()
+        }
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            unregisterIfNeeded()
+        }
+    }
+
+    return clockState
+}
+
+@Composable
+private fun HomeDefaultPageBackHandler(
+    pagerState: PagerState,
+    defaultHomePageIndex: Int,
+    onNavigateToDefault: () -> Unit,
+) {
+    val isNotOnDefaultHomePage by remember(pagerState, defaultHomePageIndex) {
+        derivedStateOf { pagerState.currentPage != defaultHomePageIndex }
+    }
+    if (isNotOnDefaultHomePage) {
+        BackHandler(onBack = onNavigateToDefault)
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -333,6 +489,11 @@ fun HomeScreen(
         modifier: Modifier,
     ) -> Unit,
     appLibrarySlot: @Composable () -> Unit,
+    depthTiltState: State<DepthTiltState>? = null,
+    wallpaperParallaxState: MutableFloatState? = null,
+    isCustomWallpaperAvailable: Boolean? = null,
+    systemWallpaperIsLight: Boolean? = null,
+    suppressDockBackdropBlur: Boolean = false,
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(isTabletViewport) {
@@ -398,9 +559,49 @@ fun HomeScreen(
     }
     val totalPagerPages = workspacePages.size + if (showAppLibrary) 1 else 0
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { totalPagerPages.coerceAtLeast(1) })
-    val currentVisiblePageId = workspacePages.getOrNull(pagerState.currentPage)?.id
     var savedPageIndex by rememberSaveable { mutableIntStateOf(-1) }
     var hasInitializedPage by remember { mutableStateOf(false) }
+
+    var settledOnAppLibrary by remember { mutableStateOf(false) }
+    val isCurrentPageFocusList by remember(
+        pagerState,
+        state.settings.homeLayoutStyle,
+        isEditMode,
+        configuration.screenWidthDp,
+        configuration.screenHeightDp,
+    ) {
+        derivedStateOf {
+            !isEditMode &&
+                state.settings.homeLayoutStyle == HomeLayoutStyle.FOCUS_LIST &&
+                pagerState.currentPage == 0 &&
+                !ViewportClassifier.isLandscapeCompactHeight(
+                    screenWidthDp = configuration.screenWidthDp,
+                    screenHeightDp = configuration.screenHeightDp,
+                )
+        }
+    }
+    var hasMountedAppLibraryPage by remember { mutableStateOf(false) }
+    if (showAppLibrary && !hasMountedAppLibraryPage) {
+        LaunchedEffect(pagerState, workspacePages.size) {
+            val appLibIdx = workspacePages.size
+            snapshotFlow {
+                pagerState.currentPage == appLibIdx ||
+                    pagerState.targetPage == appLibIdx ||
+                    abs((pagerState.currentPage + pagerState.currentPageOffsetFraction) - appLibIdx) < 0.85f
+            }.first { it }
+            hasMountedAppLibraryPage = true
+        }
+    }
+    LaunchedEffect(showAppLibrary) {
+        if (!showAppLibrary) {
+            hasMountedAppLibraryPage = false
+        }
+    }
+    var pagerBeyondViewportCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        pagerBeyondViewportCount = 1
+    }
 
     LaunchedEffect(state.isLoading, workspacePages.size, defaultHomePageIndex) {
         if (!state.isLoading && !hasInitializedPage && workspacePages.isNotEmpty()) {
@@ -435,29 +636,35 @@ fun HomeScreen(
                 viewModel.exitEditMode()
             }
         }
-    } else if (pagerState.currentPage != defaultHomePageIndex) {
-        BackHandler {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
-            scope.launch {
-                pagerState.animateScrollToPage(
-                    defaultHomePageIndex,
-                    animationSpec = tween(320, easing = FastOutSlowInEasing),
-                )
+    } else {
+        HomeDefaultPageBackHandler(
+            pagerState = pagerState,
+            defaultHomePageIndex = defaultHomePageIndex,
+            onNavigateToDefault = {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+                scope.launch {
+                    pagerState.animateScrollToPage(
+                        defaultHomePageIndex,
+                        animationSpec = tween(320, easing = FastOutSlowInEasing),
+                    )
+                }
+            },
+        )
+    }
+
+    LaunchedEffect(pagerState, state.isLoading, hasInitializedPage, showAppLibrary, workspacePages.size, totalPagerPages) {
+        var wasOnAppLibrary = showAppLibrary && pagerState.currentPage == workspacePages.size
+        snapshotFlow { pagerState.currentPage }.collect { curPage ->
+            if (!state.isLoading && hasInitializedPage && workspacePages.isNotEmpty() && curPage in 0 until totalPagerPages) {
+                savedPageIndex = curPage
             }
-        }
-    }
-
-    LaunchedEffect(pagerState.currentPage, state.isLoading, hasInitializedPage) {
-        if (!state.isLoading && hasInitializedPage && workspacePages.isNotEmpty() && pagerState.currentPage in 0 until totalPagerPages) {
-            savedPageIndex = pagerState.currentPage
-        }
-    }
-
-    LaunchedEffect(pagerState.isScrollInProgress) {
-        if (pagerState.isScrollInProgress) {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
+            val nowOnAppLibrary = showAppLibrary && curPage == workspacePages.size
+            if (wasOnAppLibrary && !nowOnAppLibrary) {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            }
+            wasOnAppLibrary = nowOnAppLibrary
         }
     }
 
@@ -516,30 +723,52 @@ fun HomeScreen(
         }
     }
 
-    // Pointer drag & layout tracking in window coordinates
+    // Pointer drag & layout tracking in plain non-snapshot refs so swipe/scroll triggers 0 recompositions.
     var draggedWindowPos by remember { mutableStateOf(Offset.Zero) }
     var dragGrabOffset by remember { mutableStateOf(Offset.Zero) }
     var hoveredItemId by remember { mutableStateOf<ItemId?>(null) }
     var hoverStartTimeMs by remember { mutableStateOf(0L) }
     var isHoverHaloActive by remember { mutableStateOf(false) }
     var qaAnchorBounds by remember { mutableStateOf<Rect?>(null) }
-    var gridBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
-    var dockBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
-    var editTopBarBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
-    var editBottomBarBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
-    var homeRootSize by remember { mutableStateOf(IntSize.Zero) }
-    var homeRootOriginInWindow by remember { mutableStateOf(Offset.Zero) }
-    var dockOriginInRoot by remember { mutableStateOf(Offset.Zero) }
-    val desktopItemBounds = remember { mutableStateMapOf<ItemId, Triple<PageId, WorkspaceItem, Rect>>() }
-    val dockItemBounds = remember { mutableStateMapOf<ItemId, Pair<WorkspaceItem, Rect>>() }
-    var edgeScrollJob by remember { mutableStateOf<Job?>(null) }
-    var rootWindowHeightPx by remember { mutableFloatStateOf(0f) }
-    var currentParallaxFraction by remember { mutableFloatStateOf(0f) }
+    val gridCoordsByPageRef = remember { HashMap<Int, LayoutCoordinates>() }
+    val dockCoordsRef = remember { PlainRef<LayoutCoordinates?>(null) }
+    val editTopBarCoordsByPageRef = remember { HashMap<Int, LayoutCoordinates>() }
+    val editBottomBarCoordsRef = remember { PlainRef<LayoutCoordinates?>(null) }
+    val homeRootCoordsRef = remember { PlainRef<LayoutCoordinates?>(null) }
+    val dockOriginInRootRef = remember { PlainRef(Offset.Zero) }
+    val desktopItemCoordsRef = remember { HashMap<ItemId, Triple<PageId, WorkspaceItem, LayoutCoordinates>>() }
+    val dockItemCoordsRef = remember { HashMap<ItemId, Pair<WorkspaceItem, LayoutCoordinates>>() }
+    val edgeScrollJobRef = remember { PlainRef<Job?>(null) }
+    val rootWindowHeightPxRef = remember { PlainRef(0f) }
+    val currentParallaxState = remember { mutableFloatStateOf(0f) }
+    val latestParallaxEnabled = rememberUpdatedState(state.settings.wallpaperParallaxEnabled)
+    val latestDepthTiltX = rememberUpdatedState(depthTiltX)
+    val latestDepthTiltY = rememberUpdatedState(depthTiltY)
 
-    LaunchedEffect(state.settings.wallpaperParallaxEnabled, workspacePages.size) {
+    val effectiveParallaxProvider: () -> Float = remember(wallpaperParallaxState, currentParallaxState) {
+        {
+            if (latestParallaxEnabled.value) {
+                (wallpaperParallaxState ?: currentParallaxState).floatValue
+            } else {
+                0f
+            }
+        }
+    }
+    val effectiveTiltXProvider: () -> Float = remember(depthTiltState) {
+        { depthTiltState?.value?.tiltX ?: latestDepthTiltX.value }
+    }
+    val effectiveTiltYProvider: () -> Float = remember(depthTiltState) {
+        { depthTiltState?.value?.tiltY ?: latestDepthTiltY.value }
+    }
+
+    LaunchedEffect(state.settings.wallpaperParallaxEnabled, workspacePages.size, wallpaperParallaxState) {
         if (!state.settings.wallpaperParallaxEnabled || workspacePages.size <= 1) {
-            currentParallaxFraction = 0f
-            onWallpaperParallaxChanged(0f)
+            currentParallaxState.floatValue = 0f
+            if (wallpaperParallaxState != null) {
+                wallpaperParallaxState.floatValue = 0f
+            } else {
+                onWallpaperParallaxChanged(0f)
+            }
             return@LaunchedEffect
         }
         snapshotFlow {
@@ -547,16 +776,21 @@ fun HomeScreen(
             val pos = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, maxHomeIndex)
             ((pos / maxHomeIndex) * 2f - 1f).coerceIn(-1f, 1f)
         }.collect { fraction ->
-            currentParallaxFraction = fraction
-            onWallpaperParallaxChanged(fraction)
+            currentParallaxState.floatValue = fraction
+            if (wallpaperParallaxState != null) {
+                wallpaperParallaxState.floatValue = fraction
+            } else {
+                onWallpaperParallaxChanged(fraction)
+            }
         }
     }
 
     LaunchedEffect(isEditMode) {
         if (!isEditMode) {
-            editTopBarBoundsInWindow = null
-            editBottomBarBoundsInWindow = null
-            edgeScrollJob?.cancel()
+            editTopBarCoordsByPageRef.clear()
+            editBottomBarCoordsRef.value = null
+            edgeScrollJobRef.value?.cancel()
+            edgeScrollJobRef.value = null
             hoveredItemId = null
             hoverStartTimeMs = 0L
             isHoverHaloActive = false
@@ -566,8 +800,8 @@ fun HomeScreen(
 
     LaunchedEffect(showEditChrome) {
         if (!showEditChrome) {
-            editTopBarBoundsInWindow = null
-            editBottomBarBoundsInWindow = null
+            editTopBarCoordsByPageRef.clear()
+            editBottomBarCoordsRef.value = null
         }
     }
 
@@ -626,17 +860,24 @@ fun HomeScreen(
         return
     }
 
-    val onAppLibraryPage = showAppLibrary && pagerState.currentPage == workspacePages.size
+    val liveClockAndBattery = rememberLiveClockAndBattery(homeContext)
 
-    LaunchedEffect(onAppLibraryPage) {
-        onAppLibraryPageChanged(onAppLibraryPage)
-    }
-
-    LaunchedEffect(pagerState.currentPage, onAppLibraryPage) {
-        if (!onAppLibraryPage) {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
+    LaunchedEffect(pagerState, showAppLibrary, workspacePages.size) {
+        if (!showAppLibrary) {
+            settledOnAppLibrary = false
+            onAppLibraryPageChanged(false)
+            return@LaunchedEffect
         }
+        snapshotFlow { pagerState.isScrollInProgress to pagerState.currentPage }
+            .collect { (scrolling, page) ->
+                if (!scrolling) {
+                    val atLibrary = page == workspacePages.size
+                    if (settledOnAppLibrary != atLibrary) {
+                        settledOnAppLibrary = atLibrary
+                    }
+                    onAppLibraryPageChanged(atLibrary)
+                }
+            }
     }
 
     DisposableEffect(Unit) {
@@ -646,7 +887,7 @@ fun HomeScreen(
     LaunchedEffect(
         isEditMode,
         state.quickActionsTarget,
-        onAppLibraryPage,
+        settledOnAppLibrary,
         showPageManagement,
         showQuickCustomizeSheet,
         showQuickWallpaperSheet,
@@ -654,7 +895,7 @@ fun HomeScreen(
         if (
             !isEditMode &&
             state.quickActionsTarget == null &&
-            !onAppLibraryPage &&
+            !settledOnAppLibrary &&
             !showPageManagement &&
             !showQuickCustomizeSheet &&
             !showQuickWallpaperSheet
@@ -674,13 +915,15 @@ fun HomeScreen(
     }
 
     val latestOnExpandNotificationShade = rememberUpdatedState(onExpandNotificationShade)
+    val latestShowAppLibrary = rememberUpdatedState(showAppLibrary)
+    val latestWorkspacePageCount = rememberUpdatedState(workspacePages.size)
     val effectiveSwipeDown = state.settings.effectiveSwipeDownAction()
     val showDock = state.settings.showDock
 
     LaunchedEffect(showDock) {
         if (!showDock) {
-            dockBoundsInWindow = null
-            dockItemBounds.clear()
+            dockCoordsRef.value = null
+            dockItemCoordsRef.clear()
         }
     }
 
@@ -690,8 +933,9 @@ fun HomeScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .onSizeChanged { homeRootSize = it }
-            .onGloballyPositioned { homeRootOriginInWindow = it.positionInWindow() }
+            .onGloballyPositioned { coords ->
+                homeRootCoordsRef.value = coords
+            }
             .focusRequester(homeFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
@@ -722,8 +966,9 @@ fun HomeScreen(
                             return@onPreviewKeyEvent true
                         }
                     }
+                    val currentlyOnAppLibrary = showAppLibrary && pagerState.currentPage == workspacePages.size
                     if (
-                        !onAppLibraryPage &&
+                        !currentlyOnAppLibrary &&
                         !isEditMode &&
                         !showPageManagement &&
                         !showQuickCustomizeSheet &&
@@ -742,7 +987,6 @@ fun HomeScreen(
                 false
             }
             .pointerInput(
-                onAppLibraryPage,
                 isEditMode,
                 effectiveSwipeDown,
                 state.settings.topRightControlPanelEnabled,
@@ -750,9 +994,12 @@ fun HomeScreen(
                 showAppLibrary,
                 workspacePages.size,
             ) {
-                if (onAppLibraryPage || isEditMode) return@pointerInput
+                if (isEditMode) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (latestShowAppLibrary.value && pagerState.currentPage == latestWorkspacePageCount.value) {
+                        return@awaitEachGesture
+                    }
                     val startX = down.position.x
                     val startY = down.position.y
                     if (startY < 40.dp.toPx()) return@awaitEachGesture
@@ -822,8 +1069,10 @@ fun HomeScreen(
                 }
             },
     ) {
+        val rootWidthPx = constraints.maxWidth
+        val rootHeightPx = constraints.maxHeight
         val windowWidthPx = with(density) { maxWidth.toPx() }
-        rootWindowHeightPx = with(density) { maxHeight.toPx() }
+        rootWindowHeightPxRef.value = with(density) { maxHeight.toPx() }
         val safeInsetsPadding = safeAreaInsets.asPaddingValues()
         val safeWidthDp = (
             maxWidth -
@@ -865,27 +1114,29 @@ fun HomeScreen(
             isEditMode = isEditMode,
             isLandscapeCompactHeight = isLandscapeCompactHeight,
         )
-        val effectiveCurrentPageStyle = HomeLayoutMetricsCalculator.resolveEffectivePageLayoutStyle(
-            requestedStyle = state.settings.homeLayoutStyle,
-            pageIndex = pagerState.currentPage,
-            isEditMode = isEditMode,
-            isLandscapeCompactHeight = isLandscapeCompactHeight,
-        )
-        val showDockOnCurrentPage = showDock && effectiveCurrentPageStyle != HomeLayoutStyle.FOCUS_LIST
+        val showDockOnCurrentPage = showDock && !isCurrentPageFocusList
         val showHomePageIndicator = HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(
             pageCount = totalPagerPages,
             homeLayoutStyle = state.settings.homeLayoutStyle,
         ) || (isEditMode && state.settings.homeLayoutStyle != HomeLayoutStyle.FOCUS_LIST)
         val customWallpaperPath = state.settings.customWallpaperPath
-        val customWallpaperValid = remember(customWallpaperPath) {
-            !customWallpaperPath.isNullOrBlank() &&
-                runCatching { File(customWallpaperPath).isFile }.getOrDefault(false)
+        val customWallpaperValid = if (isCustomWallpaperAvailable != null) {
+            isCustomWallpaperAvailable
+        } else {
+            remember(customWallpaperPath) {
+                !customWallpaperPath.isNullOrBlank() &&
+                    runCatching { File(customWallpaperPath).isFile }.getOrDefault(false)
+            }
         }
-        val systemWallpaperIsLight = remember(homeContext, state.settings.wallpaperStyle, palette.isDark) {
-            if (state.settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER) {
-                WallpaperGateway(context = homeContext).readSystemWallpaperIsLight() ?: !palette.isDark
-            } else {
-                false
+        val resolvedSystemWallpaperIsLight = if (systemWallpaperIsLight != null) {
+            systemWallpaperIsLight
+        } else {
+            remember(homeContext, state.settings.wallpaperStyle, palette.isDark) {
+                if (state.settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER) {
+                    WallpaperGateway(context = homeContext).readSystemWallpaperIsLight() ?: !palette.isDark
+                } else {
+                    false
+                }
             }
         }
         val isLightHomeChrome = remember(
@@ -893,12 +1144,12 @@ fun HomeScreen(
             state.settings.wallpaperDimAlpha,
             state.settings.customWallpaperIsLight,
             customWallpaperValid,
-            systemWallpaperIsLight,
+            resolvedSystemWallpaperIsLight,
         ) {
             HomeLayoutMetricsCalculator.resolveHomeChromeIsLight(
                 settings = state.settings,
                 customWallpaperAvailable = customWallpaperValid,
-                systemWallpaperIsLight = systemWallpaperIsLight,
+                systemWallpaperIsLight = resolvedSystemWallpaperIsLight,
             )
         }
         val homeChromePalette = remember(
@@ -935,7 +1186,7 @@ fun HomeScreen(
         val latestTotalPagerPages = rememberUpdatedState(totalPagerPages)
         val latestWindowWidthPx = rememberUpdatedState(windowWidthPx)
         val latestOnShowMessage = rememberUpdatedState(onShowMessage)
-        val hasOpenHomeOverlay = onAppLibraryPage ||
+        val hasOpenHomeOverlay = settledOnAppLibrary ||
             showPageManagement ||
             showQuickCustomizeSheet ||
             showQuickWallpaperSheet ||
@@ -952,7 +1203,9 @@ fun HomeScreen(
         val pinchToEditPagesModifier = Modifier.pointerInput(Unit) {
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                if (latestIsEditMode.value || latestHasOpenHomeOverlay.value) {
+                val currentlyOnAppLibrary =
+                    latestShowAppLibrary.value && pagerState.currentPage == latestWorkspacePageCount.value
+                if (latestIsEditMode.value || latestHasOpenHomeOverlay.value || currentlyOnAppLibrary) {
                     return@awaitEachGesture
                 }
                 var cumulativeZoom = 1f
@@ -995,16 +1248,19 @@ fun HomeScreen(
             Modifier.pointerInput(isEditMode) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val downWindowPos = homeRootOriginInWindow + down.position
+                    val rootOrigin = homeRootCoordsRef.value.safePositionInWindow()
+                    val downWindowPos = rootOrigin + down.position
 
+                    val currentPageIdx = pagerState.currentPage
+                    val topBarBounds = editTopBarCoordsByPageRef[currentPageIdx].safeBoundsInWindow()
+                    val bottomBarBounds = editBottomBarCoordsRef.value.safeBoundsInWindow()
                     if (
-                        editTopBarBoundsInWindow?.contains(downWindowPos) == true ||
-                        editBottomBarBoundsInWindow?.contains(downWindowPos) == true
+                        topBarBounds?.contains(downWindowPos) == true ||
+                        bottomBarBounds?.contains(downWindowPos) == true
                     ) {
                         return@awaitEachGesture
                     }
 
-                    val currentPageIdx = pagerState.currentPage
                     val currentPage = latestWorkspacePages.value.getOrNull(currentPageIdx)
 
                     var hitItem: WorkspaceItem? = null
@@ -1012,20 +1268,23 @@ fun HomeScreen(
                     var hitOriginPageIdx = currentPageIdx
 
                     if (latestSettings.value.showDock) {
-                        for ((_, pair) in dockItemBounds) {
-                            if (pair.second.contains(downWindowPos)) {
+                        for ((_, pair) in dockItemCoordsRef) {
+                            val itemRect = pair.second.safeBoundsInWindow() ?: continue
+                            if (itemRect.contains(downWindowPos)) {
                                 hitItem = pair.first
-                                hitBounds = pair.second
+                                hitBounds = itemRect
                                 hitOriginPageIdx = -1
                                 break
                             }
                         }
                     }
                     if (hitItem == null && currentPage != null) {
-                        for ((_, triple) in desktopItemBounds) {
-                            if (triple.first == currentPage.id && triple.third.contains(downWindowPos)) {
+                        for ((_, triple) in desktopItemCoordsRef) {
+                            if (triple.first != currentPage.id) continue
+                            val itemRect = triple.third.safeBoundsInWindow() ?: continue
+                            if (itemRect.contains(downWindowPos)) {
                                 hitItem = triple.second
-                                hitBounds = triple.third
+                                hitBounds = itemRect
                                 hitOriginPageIdx = currentPageIdx
                                 break
                             }
@@ -1069,7 +1328,7 @@ fun HomeScreen(
                                         dragStarted = true
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         dragGrabOffset = downWindowPos - draggedBounds.topLeft
-                                        draggedWindowPos = homeRootOriginInWindow + change.position
+                                        draggedWindowPos = homeRootCoordsRef.value.safePositionInWindow() + change.position
                                         viewModel.beginDrag(dragged, hitOriginPageIdx)
                                     } else if (abs(totalDx) > abs(totalDy) * 1.2f) {
                                         change.consume()
@@ -1082,14 +1341,14 @@ fun HomeScreen(
                                 change.consume()
                             } else if (dragStarted && dragged != null) {
                                 change.consume()
-                                draggedWindowPos = homeRootOriginInWindow + change.position
+                                draggedWindowPos = homeRootCoordsRef.value.safePositionInWindow() + change.position
 
                                 val wsPages = latestWorkspacePages.value
                                 val curWindowW = latestWindowWidthPx.value
                                 // Screen-edge dwell turns pages or appends a new page when dragging past the last page.
                                 if (draggedWindowPos.x <= edgeThresholdPx && pagerState.currentPage > 0) {
-                                    if (edgeScrollJob?.isActive != true) {
-                                        edgeScrollJob = scope.launch {
+                                    if (edgeScrollJobRef.value?.isActive != true) {
+                                        edgeScrollJobRef.value = scope.launch {
                                             delay(400L)
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
@@ -1097,8 +1356,8 @@ fun HomeScreen(
                                     }
                                 } else if (draggedWindowPos.x >= curWindowW - edgeThresholdPx) {
                                     if (pagerState.currentPage < wsPages.lastIndex) {
-                                        if (edgeScrollJob?.isActive != true) {
-                                            edgeScrollJob = scope.launch {
+                                        if (edgeScrollJobRef.value?.isActive != true) {
+                                            edgeScrollJobRef.value = scope.launch {
                                                 delay(400L)
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 val maxTarget = latestWorkspacePages.value.lastIndex.coerceAtLeast(0)
@@ -1106,8 +1365,8 @@ fun HomeScreen(
                                             }
                                         }
                                     } else if (pagerState.currentPage == wsPages.lastIndex) {
-                                        if (edgeScrollJob?.isActive != true) {
-                                            edgeScrollJob = scope.launch {
+                                        if (edgeScrollJobRef.value?.isActive != true) {
+                                            edgeScrollJobRef.value = scope.launch {
                                                 delay(550L)
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 viewModel.addNewPage(
@@ -1122,17 +1381,17 @@ fun HomeScreen(
                                         }
                                     }
                                 } else {
-                                    edgeScrollJob?.cancel()
+                                    edgeScrollJobRef.value?.cancel()
                                 }
 
-                                val dRect = if (latestSettings.value.showDock) dockBoundsInWindow else null
-                                val gRect = gridBoundsInWindow
+                                val dRect = if (latestSettings.value.showDock) dockCoordsRef.value.safeBoundsInWindow() else null
+                                val gRect = gridCoordsByPageRef[pagerState.currentPage].safeBoundsInWindow()
                                 var candidateOcc: ItemId? = null
                                 if (dRect != null && dRect.contains(draggedWindowPos)) {
                                     if (dragged is WorkspaceItem.App) {
-                                        for ((targetId, pair) in dockItemBounds) {
+                                        for ((targetId, pair) in dockItemCoordsRef) {
                                             val targetItem = pair.first
-                                            val targetRect = pair.second
+                                            val targetRect = pair.second.safeBoundsInWindow() ?: continue
                                             if (!canMergeHoverTarget(dragged, targetItem)) continue
                                             val coreMarginX = targetRect.width * 0.16f
                                             val coreMarginY = targetRect.height * 0.16f
@@ -1185,9 +1444,9 @@ fun HomeScreen(
                                 scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
                             }
                         } else if (dragStarted && dragged != null) {
-                            edgeScrollJob?.cancel()
-                            val dRect = if (latestSettings.value.showDock) dockBoundsInWindow else null
-                            val gRect = gridBoundsInWindow
+                            edgeScrollJobRef.value?.cancel()
+                            val dRect = if (latestSettings.value.showDock) dockCoordsRef.value.safeBoundsInWindow() else null
+                            val gRect = gridCoordsByPageRef[pagerState.currentPage].safeBoundsInWindow()
                             val hoverId = hoveredItemId
                             val grabOffset = dragGrabOffset
                             hoveredItemId = null
@@ -1272,7 +1531,7 @@ fun HomeScreen(
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         if (dragStarted) {
-                            edgeScrollJob?.cancel()
+                            edgeScrollJobRef.value?.cancel()
                             hoveredItemId = null
                             hoverStartTimeMs = 0L
                             isHoverHaloActive = false
@@ -1295,12 +1554,16 @@ fun HomeScreen(
         ) {
         HorizontalPager(
             state = pagerState,
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = pagerBeyondViewportCount,
             userScrollEnabled = !isEditMode && !isDragging,
             modifier = Modifier.fillMaxSize(),
         ) { pageIndex ->
             if (showAppLibrary && pageIndex == workspacePages.size) {
-                appLibrarySlot()
+                if (hasMountedAppLibraryPage) {
+                    appLibrarySlot()
+                } else {
+                    Box(modifier = Modifier.fillMaxSize())
+                }
             } else {
                 val page = workspacePages.getOrNull(pageIndex)
                 val effectivePageStyle = HomeLayoutMetricsCalculator.resolveEffectivePageLayoutStyle(
@@ -1402,9 +1665,7 @@ fun HomeScreen(
                                 .widthIn(max = HomeLayoutMetricsCalculator.TABLET_GRID_MAX_WIDTH_DP.dp)
                                 .padding(bottom = if (isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm)
                                 .onGloballyPositioned { coords ->
-                                    if (pageIndex == pagerState.currentPage) {
-                                        editTopBarBoundsInWindow = coords.boundsInWindow()
-                                    }
+                                    editTopBarCoordsByPageRef[pageIndex] = coords
                                 },
                         )
                     }
@@ -1434,11 +1695,12 @@ fun HomeScreen(
                                 isLightHomeChrome = isLightHomeChrome,
                                 chromeAccent = homeChromePalette.accent,
                                 chromeOnAccent = homeChromePalette.onAccent,
-                                parallaxFraction = if (state.settings.wallpaperParallaxEnabled) currentParallaxFraction else 0f,
-                                depthTiltX = depthTiltX,
-                                depthTiltY = depthTiltY,
+                                parallaxFractionProvider = effectiveParallaxProvider,
+                                depthTiltXProvider = effectiveTiltXProvider,
+                                depthTiltYProvider = effectiveTiltYProvider,
                                 compactHeader = safeHeightDp < 640.dp,
                                 homeButtonSignal = homeButtonSignal,
+                                clockAndBattery = liveClockAndBattery,
                                 onLaunchApp = { item, bounds ->
                                     val entry = state.catalogByKey[item.component]
                                     if (item.orphanSinceEpochMs != null && entry == null) {
@@ -1551,9 +1813,7 @@ fun HomeScreen(
                                     .fillMaxSize()
                                     .clipToBounds()
                                     .onGloballyPositioned { coords ->
-                                        if (pageIndex == pagerState.currentPage) {
-                                            gridBoundsInWindow = coords.boundsInWindow()
-                                        }
+                                        gridCoordsByPageRef[pageIndex] = coords
                                     },
                             ) {
                                 val rows = state.workspace.gridSpec.rows
@@ -1642,13 +1902,24 @@ fun HomeScreen(
                                             )
                                         }
 
-                                        var itemBoundsInWindow by remember { mutableStateOf(Rect.Zero) }
+                                        val itemCoordsRef = remember(item.id) { PlainRef<LayoutCoordinates?>(null) }
                                         DisposableEffect(item.id, page.id) {
                                             onDispose {
-                                                if (desktopItemBounds[item.id]?.first == page.id) {
-                                                    desktopItemBounds.remove(item.id)
+                                                if (desktopItemCoordsRef[item.id]?.first == page.id) {
+                                                    desktopItemCoordsRef.remove(item.id)
                                                 }
                                             }
+                                        }
+
+                                        val itemDragLayerModifier = if (isEditMode || isBeingDragged || isHoverTarget) {
+                                            Modifier.graphicsLayer {
+                                                alpha = if (isBeingDragged) 0.28f else 1f
+                                                val hoverScale = if (isHoverTarget) 1.12f else 1f
+                                                scaleX = hoverScale
+                                                scaleY = hoverScale
+                                            }
+                                        } else {
+                                            Modifier
                                         }
 
                                         Box(
@@ -1657,16 +1928,10 @@ fun HomeScreen(
                                                 .offset(x = slot.offsetX, y = slot.offsetY)
                                                 .size(width = slot.width, height = slot.height)
                                                 .onGloballyPositioned { coords ->
-                                                    val b = coords.boundsInWindow()
-                                                    itemBoundsInWindow = b
-                                                    desktopItemBounds[item.id] = Triple(page.id, item, b)
+                                                    itemCoordsRef.value = coords
+                                                    desktopItemCoordsRef[item.id] = Triple(page.id, item, coords)
                                                 }
-                                                .graphicsLayer {
-                                                    alpha = if (isBeingDragged) 0.28f else 1f
-                                                    val hoverScale = if (isHoverTarget) 1.12f else 1f
-                                                    scaleX = hoverScale
-                                                    scaleY = hoverScale
-                                                },
+                                                .then(itemDragLayerModifier),
                                         ) {
                                             if (isHoverTarget) {
                                                 Box(
@@ -1742,11 +2007,12 @@ fun HomeScreen(
                                                             if (item.orphanSinceEpochMs != null && entry == null) {
                                                                 onShowMessage(orphanNotice)
                                                             } else {
+                                                                val b = itemCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero
                                                                 val srcRect = android.graphics.Rect(
-                                                                    itemBoundsInWindow.left.toInt(),
-                                                                    itemBoundsInWindow.top.toInt(),
-                                                                    itemBoundsInWindow.right.toInt(),
-                                                                    itemBoundsInWindow.bottom.toInt(),
+                                                                    b.left.toInt(),
+                                                                    b.top.toInt(),
+                                                                    b.right.toInt(),
+                                                                    b.bottom.toInt(),
                                                                 )
                                                                 onLaunchApp(item.component, srcRect)
                                                             }
@@ -1754,7 +2020,7 @@ fun HomeScreen(
                                                         onLongClick = {
                                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                             if (!isEditMode) {
-                                                                qaAnchorBounds = itemBoundsInWindow
+                                                                qaAnchorBounds = itemCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero
                                                                 viewModel.openQuickActions(item)
                                                             }
                                                         },
@@ -1784,11 +2050,12 @@ fun HomeScreen(
                                                         accessibilityActions = a11yActions,
                                                         onClick = {
                                                             if (!isEditMode) {
+                                                                val b = itemCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero
                                                                 val srcRect = android.graphics.Rect(
-                                                                    itemBoundsInWindow.left.toInt(),
-                                                                    itemBoundsInWindow.top.toInt(),
-                                                                    itemBoundsInWindow.right.toInt(),
-                                                                    itemBoundsInWindow.bottom.toInt(),
+                                                                    b.left.toInt(),
+                                                                    b.top.toInt(),
+                                                                    b.right.toInt(),
+                                                                    b.bottom.toInt(),
                                                                 )
                                                                 onLaunchShortcut(LaunchTarget.Pinned(item, srcRect))
                                                             }
@@ -1796,7 +2063,7 @@ fun HomeScreen(
                                                         onLongClick = {
                                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                             if (!isEditMode) {
-                                                                qaAnchorBounds = itemBoundsInWindow
+                                                                qaAnchorBounds = itemCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero
                                                                 viewModel.openQuickActions(item)
                                                             }
                                                         },
@@ -1915,9 +2182,10 @@ fun HomeScreen(
                                             isLightHomeChrome = isLightHomeChrome,
                                             depthEffectEnabled = state.settings.depthEffectEnabled,
                                             potatoMode = state.settings.potatoModeEnabled,
-                                            parallaxFraction = if (state.settings.wallpaperParallaxEnabled) currentParallaxFraction else 0f,
-                                            depthTiltX = depthTiltX,
-                                            depthTiltY = depthTiltY,
+                                            parallaxFractionProvider = effectiveParallaxProvider,
+                                            depthTiltXProvider = effectiveTiltXProvider,
+                                            depthTiltYProvider = effectiveTiltYProvider,
+                                            clockAndBattery = liveClockAndBattery,
                                             compact = thumbMetrics.headerHeightDp < 132f,
                                             modifier = Modifier
                                                 .widthIn(max = HomeLayoutMetricsCalculator.TABLET_SMART_GLANCE_MAX_WIDTH_DP.dp)
@@ -2032,9 +2300,10 @@ fun HomeScreen(
                                                 chromeAccent = homeChromePalette.accent,
                                                 depthEffectEnabled = state.settings.depthEffectEnabled,
                                                 potatoMode = state.settings.potatoModeEnabled,
-                                                parallaxFraction = if (state.settings.wallpaperParallaxEnabled) currentParallaxFraction else 0f,
-                                                depthTiltX = depthTiltX,
-                                                depthTiltY = depthTiltY,
+                                                parallaxFractionProvider = effectiveParallaxProvider,
+                                                depthTiltXProvider = effectiveTiltXProvider,
+                                                depthTiltYProvider = effectiveTiltYProvider,
+                                                clockAndBattery = liveClockAndBattery,
                                                 showInlineSearchBar = !showBottomSearchPill,
                                                 onOpenSearch = { launchSpotlight() },
                                                 isEditMode = isEditMode,
@@ -2101,8 +2370,34 @@ fun HomeScreen(
             }
         }
 
-        // Bottom or Side-End Dock + Page Indicators (hidden on App Library page so App Library scrolls cleanly)
-        if (!onAppLibraryPage) {
+        // Bottom or Side-End Dock + Page Indicators.
+        // Kept mounted across Home <-> App Library swipes and driven purely in graphicsLayer/draw phase
+        // so swiping into App Library never tears down/recreates the Dock subtree mid-gesture.
+        if (showDock || showBottomSearchPill || showHomePageIndicator || showEditChrome) {
+            val appLibPageIdx = workspacePages.size
+            val appLibSwipeProgress: () -> Float = remember(pagerState, showAppLibrary, appLibPageIdx) {
+                {
+                    if (!showAppLibrary || appLibPageIdx <= 0) {
+                        0f
+                    } else {
+                        ((pagerState.currentPage + pagerState.currentPageOffsetFraction) - (appLibPageIdx - 1))
+                            .coerceIn(0f, 1f)
+                    }
+                }
+            }
+            val dockSwipeVisibilityModifier = Modifier
+                .graphicsLayer {
+                    val progress = appLibSwipeProgress()
+                    alpha = (1f - progress * 1.35f).coerceIn(0f, 1f)
+                    val slidePx = if (rootWidthPx > 0) rootWidthPx.toFloat() else size.width * 4f
+                    translationX = -progress * slidePx
+                }
+                .drawWithContent {
+                    if (appLibSwipeProgress() < 0.99f) {
+                        drawContent()
+                    }
+                }
+
             val dockSwipeUpModifier = Modifier.pointerInput(
                 isEditMode,
                 isDragging,
@@ -2115,6 +2410,7 @@ fun HomeScreen(
                 detectVerticalDragGestures(
                     onDragStart = { dySum = 0f },
                     onVerticalDrag = { _, dy ->
+                        if (showAppLibrary && pagerState.currentPage == workspacePages.size) return@detectVerticalDragGestures
                         dySum += dy
                         if (dySum < -32.dp.toPx()) {
                             dySum = 0f
@@ -2141,22 +2437,39 @@ fun HomeScreen(
                 !state.settings.potatoModeEnabled &&
                 !isEditMode &&
                 !isDragging
-            val dockParallaxTxPx = if (dockTiltParallaxActive) {
-                with(density) { (depthTiltX * 2.5f).dp.toPx() }
-            } else {
-                0f
+            val dockTiltTxMaxPx = with(density) { 2.5.dp.toPx() }
+            val dockTiltTyMaxPx = with(density) { 2.dp.toPx() }
+            val latestDockTiltParallaxActive = rememberUpdatedState(dockTiltParallaxActive)
+            val dockParallaxOffsetProvider: () -> Offset = remember(
+                effectiveTiltXProvider,
+                effectiveTiltYProvider,
+                dockTiltTxMaxPx,
+                dockTiltTyMaxPx,
+            ) {
+                {
+                    if (latestDockTiltParallaxActive.value) {
+                        Offset(
+                            x = effectiveTiltXProvider() * dockTiltTxMaxPx,
+                            y = effectiveTiltYProvider() * dockTiltTyMaxPx,
+                        )
+                    } else {
+                        Offset.Zero
+                    }
+                }
             }
-            val dockParallaxTyPx = if (dockTiltParallaxActive) {
-                with(density) { (depthTiltY * 2f).dp.toPx() }
-            } else {
-                0f
+            val dockOriginProvider: () -> Offset = remember(dockOriginInRootRef) {
+                { dockOriginInRootRef.value }
             }
 
             val dockBlurRadiusDp = if (
+                !suppressDockBackdropBlur &&
+                !showQuickWallpaperSheet &&
+                !showQuickCustomizeSheet &&
+                !state.settings.potatoModeEnabled &&
                 state.settings.wallpaperStyle != WallpaperStyle.SYSTEM_WALLPAPER &&
                 glassTier != GlassTier.TIER_C_SOLID &&
-                homeRootSize.width > 0 &&
-                homeRootSize.height > 0
+                rootWidthPx > 0 &&
+                rootHeightPx > 0
             ) {
                 state.settings.resolveDockBlurDp()
             } else {
@@ -2164,30 +2477,22 @@ fun HomeScreen(
             }
             val dockBackdropContent: (@Composable BoxScope.() -> Unit)? = if (dockBlurRadiusDp > 0) {
                 {
-                    val rootWidthDp = with(density) { homeRootSize.width.toDp() }
-                    val rootHeightDp = with(density) { homeRootSize.height.toDp() }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .wrapContentSize(align = Alignment.TopStart, unbounded = true)
-                            .size(width = rootWidthDp, height = rootHeightDp)
-                            .graphicsLayer {
-                                translationX = -(dockOriginInRoot.x + dockParallaxTxPx)
-                                translationY = -(dockOriginInRoot.y + dockParallaxTyPx)
-                            },
-                    ) {
-                        ProceduralWallpaperCanvas(
-                            style = state.settings.wallpaperStyle,
-                            customWallpaperPath = state.settings.customWallpaperPath,
-                            potatoMode = state.settings.potatoModeEnabled,
-                            dimAlpha = state.settings.wallpaperDimAlpha,
-                            parallaxFraction = if (state.settings.wallpaperParallaxEnabled) currentParallaxFraction else 0f,
-                            tiltX = depthTiltX,
-                            tiltY = depthTiltY,
-                            depthEffectEnabled = state.settings.depthEffectEnabled,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                    ProceduralWallpaperDockBackdrop(
+                        style = state.settings.wallpaperStyle,
+                        customWallpaperPath = state.settings.customWallpaperPath,
+                        rootWidthPx = rootWidthPx,
+                        rootHeightPx = rootHeightPx,
+                        blurRadiusDp = dockBlurRadiusDp,
+                        dockOriginInRootProvider = dockOriginProvider,
+                        dockParallaxOffsetProvider = dockParallaxOffsetProvider,
+                        parallaxFractionProvider = effectiveParallaxProvider,
+                        tiltXProvider = effectiveTiltXProvider,
+                        tiltYProvider = effectiveTiltYProvider,
+                        potatoMode = state.settings.potatoModeEnabled,
+                        dimAlpha = state.settings.wallpaperDimAlpha,
+                        depthEffectEnabled = state.settings.depthEffectEnabled,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             } else {
                 null
@@ -2209,28 +2514,75 @@ fun HomeScreen(
                 key(dockItem?.id?.value ?: -(slotIdx + 1L)) {
                     val isDockBeingDragged = activeDrag?.draggedItemId == dockItem?.id
                     val isDockHoverTarget = dockItem != null && hoveredItemId == dockItem.id && !isDockBeingDragged
-                    var dockBoundsInItem by remember { mutableStateOf(Rect.Zero) }
+                    val dockSlotCoordsRef = remember(dockItem?.id) { PlainRef<LayoutCoordinates?>(null) }
                     if (dockItem != null) {
                         DisposableEffect(dockItem.id) {
-                            onDispose { dockItemBounds.remove(dockItem.id) }
+                            onDispose { dockItemCoordsRef.remove(dockItem.id) }
+                        }
+                    }
+                    val dockA11yActions = remember(
+                        dockItem?.id,
+                        dockItem is WorkspaceItem.Folder,
+                        state.settings.desktopLocked,
+                        a11yMoveDialog,
+                        a11yRemove,
+                        lockedNotice,
+                    ) {
+                        if (dockItem == null) {
+                            emptyList()
+                        } else if (dockItem is WorkspaceItem.Folder) {
+                            listOf(
+                                CustomAccessibilityAction(a11yMoveDialog) {
+                                    if (state.settings.desktopLocked) {
+                                        onShowMessage(lockedNotice)
+                                    } else {
+                                        moveDialogTarget = dockItem
+                                    }
+                                    true
+                                },
+                            )
+                        } else {
+                            listOf(
+                                CustomAccessibilityAction(a11yMoveDialog) {
+                                    if (state.settings.desktopLocked) {
+                                        onShowMessage(lockedNotice)
+                                    } else {
+                                        moveDialogTarget = dockItem
+                                    }
+                                    true
+                                },
+                                CustomAccessibilityAction(a11yRemove) {
+                                    if (state.settings.desktopLocked) {
+                                        onShowMessage(lockedNotice)
+                                    } else {
+                                        viewModel.removeItemFromHome(dockItem.id)
+                                    }
+                                    true
+                                },
+                            )
                         }
                     }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = slotModifier
                             .onGloballyPositioned { coords ->
-                                val b = coords.boundsInWindow()
-                                dockBoundsInItem = b
+                                dockSlotCoordsRef.value = coords
                                 if (dockItem != null) {
-                                    dockItemBounds[dockItem.id] = dockItem to b
+                                    dockItemCoordsRef[dockItem.id] = dockItem to coords
                                 }
                             }
-                            .graphicsLayer {
-                                alpha = if (isDockBeingDragged) 0.28f else 1f
-                                val hoverScale = if (isDockHoverTarget) 1.12f else 1f
-                                scaleX = hoverScale
-                                scaleY = hoverScale
-                            },
+                            .then(
+                                if (isEditMode || isDockBeingDragged || isDockHoverTarget) {
+                                    Modifier.graphicsLayer {
+                                        alpha = if (isDockBeingDragged) 0.28f else 1f
+                                        val hoverScale = if (isDockHoverTarget) 1.12f else 1f
+                                        scaleX = hoverScale
+                                        scaleY = hoverScale
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         if (isDockHoverTarget) {
                             Box(
@@ -2300,31 +2652,15 @@ fun HomeScreen(
                                     wallpaperLabelBackdropMode = wallpaperLabelBackdropMode,
                                     hasSwipeUpGesture = hasDockSwipeUpGesture,
                                     modifier = dockAppSwipeModifier,
-                                    accessibilityActions = listOf(
-                                        CustomAccessibilityAction(a11yMoveDialog) {
-                                            if (state.settings.desktopLocked) {
-                                                onShowMessage(lockedNotice)
-                                            } else {
-                                                moveDialogTarget = dockItem
-                                            }
-                                            true
-                                        },
-                                        CustomAccessibilityAction(a11yRemove) {
-                                            if (state.settings.desktopLocked) {
-                                                onShowMessage(lockedNotice)
-                                            } else {
-                                                viewModel.removeItemFromHome(dockItem.id)
-                                            }
-                                            true
-                                        },
-                                    ),
+                                    accessibilityActions = dockA11yActions,
                                     onClick = {
                                         if (!isEditMode) {
+                                            val b = dockSlotCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero
                                             val srcRect = android.graphics.Rect(
-                                                dockBoundsInItem.left.toInt(),
-                                                dockBoundsInItem.top.toInt(),
-                                                dockBoundsInItem.right.toInt(),
-                                                dockBoundsInItem.bottom.toInt(),
+                                                b.left.toInt(),
+                                                b.top.toInt(),
+                                                b.right.toInt(),
+                                                b.bottom.toInt(),
                                             )
                                             onLaunchApp(dockItem.component, srcRect)
                                         }
@@ -2332,7 +2668,7 @@ fun HomeScreen(
                                     onLongClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         if (!isEditMode) {
-                                            qaAnchorBounds = dockBoundsInItem
+                                            qaAnchorBounds = dockSlotCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero
                                             viewModel.openQuickActions(dockItem)
                                         }
                                     },
@@ -2359,31 +2695,15 @@ fun HomeScreen(
                                     isEditMode = isEditMode,
                                     useWallpaperScrimForLabel = showDockLabels,
                                     wallpaperLabelBackdropMode = wallpaperLabelBackdropMode,
-                                    accessibilityActions = listOf(
-                                        CustomAccessibilityAction(a11yMoveDialog) {
-                                            if (state.settings.desktopLocked) {
-                                                onShowMessage(lockedNotice)
-                                            } else {
-                                                moveDialogTarget = dockItem
-                                            }
-                                            true
-                                        },
-                                        CustomAccessibilityAction(a11yRemove) {
-                                            if (state.settings.desktopLocked) {
-                                                onShowMessage(lockedNotice)
-                                            } else {
-                                                viewModel.removeItemFromHome(dockItem.id)
-                                            }
-                                            true
-                                        },
-                                    ),
+                                    accessibilityActions = dockA11yActions,
                                     onClick = {
                                         if (!isEditMode) {
+                                            val b = dockSlotCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero
                                             val srcRect = android.graphics.Rect(
-                                                dockBoundsInItem.left.toInt(),
-                                                dockBoundsInItem.top.toInt(),
-                                                dockBoundsInItem.right.toInt(),
-                                                dockBoundsInItem.bottom.toInt(),
+                                                b.left.toInt(),
+                                                b.top.toInt(),
+                                                b.right.toInt(),
+                                                b.bottom.toInt(),
                                             )
                                             onLaunchShortcut(LaunchTarget.Pinned(dockItem, srcRect))
                                         }
@@ -2391,7 +2711,7 @@ fun HomeScreen(
                                     onLongClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         if (!isEditMode) {
-                                            qaAnchorBounds = dockBoundsInItem
+                                            qaAnchorBounds = dockSlotCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero
                                             viewModel.openQuickActions(dockItem)
                                         }
                                     },
@@ -2406,16 +2726,7 @@ fun HomeScreen(
                                     showDockLabels,
                                     isEditMode,
                                     showDockLabels,
-                                    listOf(
-                                        CustomAccessibilityAction(a11yMoveDialog) {
-                                            if (state.settings.desktopLocked) {
-                                                onShowMessage(lockedNotice)
-                                            } else {
-                                                moveDialogTarget = dockItem
-                                            }
-                                            true
-                                        },
-                                    ),
+                                    dockA11yActions,
                                     { if (!isEditMode) onOpenFolder(dockItem.id) },
                                     {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2445,6 +2756,7 @@ fun HomeScreen(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .then(dockSwipeVisibilityModifier)
                             .windowInsetsPadding(safeAreaInsets)
                             .padding(
                                 start = AuroraSpacing.md,
@@ -2453,12 +2765,12 @@ fun HomeScreen(
                             ),
                     ) {
                         EditModeBottomBar(
-                            onAddWidget = { onOpenWidgetPicker(currentVisiblePageId) },
+                            onAddWidget = { onOpenWidgetPicker(workspacePages.getOrNull(pagerState.currentPage)?.id) },
                             onOpenWallpaperGallery = { showQuickWallpaperSheet = true },
                             onOpenPageManager = { showPageManagement = true },
                             onTidyUp = viewModel::packWorkspace,
                             modifier = Modifier.onGloballyPositioned { coords ->
-                                editBottomBarBoundsInWindow = coords.boundsInWindow()
+                                editBottomBarCoordsRef.value = coords
                             },
                         )
                     }
@@ -2467,6 +2779,7 @@ fun HomeScreen(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .then(dockSwipeVisibilityModifier)
                             .windowInsetsPadding(safeAreaInsets)
                             .padding(
                                 start = AuroraSpacing.md,
@@ -2477,7 +2790,7 @@ fun HomeScreen(
                         PageIndicatorRow(
                             workspacePageCount = workspacePages.size,
                             hasAppLibrary = showAppLibrary,
-                            currentPage = pagerState.currentPage,
+                            currentPageProvider = { pagerState.currentPage },
                             isEditMode = isEditMode,
                             onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
                             onOpenPageManager = { showPageManagement = true },
@@ -2492,10 +2805,23 @@ fun HomeScreen(
                         GlassSurface(
                             tier = glassTier,
                             cornerRadius = AuroraRadii.dock,
-                            blurRadiusDp = dockBlurRadiusDp,
+                            blurRadiusDp = 0,
                             backdropContent = dockBackdropContent,
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
+                                .graphicsLayer {
+                                    val progress = appLibSwipeProgress()
+                                    val shift = dockParallaxOffsetProvider()
+                                    alpha = (1f - progress * 1.35f).coerceIn(0f, 1f)
+                                    val slidePx = if (rootWidthPx > 0) rootWidthPx.toFloat() else size.width * 4f
+                                    translationX = shift.x - progress * slidePx
+                                    translationY = shift.y
+                                }
+                                .drawWithContent {
+                                    if (appLibSwipeProgress() < 0.99f) {
+                                        drawContent()
+                                    }
+                                }
                                 .windowInsetsPadding(safeAreaInsets)
                                 .padding(
                                     end = AuroraSpacing.sm,
@@ -2504,16 +2830,13 @@ fun HomeScreen(
                                 )
                                 .fillMaxHeight()
                                 .onGloballyPositioned { coords ->
-                                    val b = coords.boundsInWindow()
-                                    dockBoundsInWindow = b
-                                    dockOriginInRoot = Offset(
-                                        x = b.left - homeRootOriginInWindow.x,
-                                        y = b.top - homeRootOriginInWindow.y,
-                                    )
-                                }
-                                .graphicsLayer {
-                                    translationX = dockParallaxTxPx
-                                    translationY = dockParallaxTyPx
+                                    dockCoordsRef.value = coords
+                                    val rootCoords = homeRootCoordsRef.value
+                                    dockOriginInRootRef.value = if (rootCoords != null && rootCoords.isAttached && coords.isAttached) {
+                                        rootCoords.localPositionOf(coords, Offset.Zero)
+                                    } else {
+                                        coords.positionInWindow() - rootCoords.safePositionInWindow()
+                                    }
                                 }
                                 .then(dockSwipeUpModifier),
                         ) {
@@ -2539,18 +2862,24 @@ fun HomeScreen(
             } else {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .then(dockSwipeVisibilityModifier)
                         .windowInsetsPadding(safeAreaInsets)
-                        .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
+                        .padding(
+                            start = AuroraSpacing.md,
+                            end = AuroraSpacing.md,
+                            top = 4.dp,
+                            bottom = 6.dp,
+                        )
                         .then(dockSwipeUpModifier),
                 ) {
                     if (showHomePageIndicator && !showPageManagement) {
                         PageIndicatorRow(
                             workspacePageCount = workspacePages.size,
                             hasAppLibrary = showAppLibrary,
-                            currentPage = pagerState.currentPage,
+                            currentPageProvider = { pagerState.currentPage },
                             isEditMode = isEditMode,
                             onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
                             onOpenPageManager = { showPageManagement = true },
@@ -2574,12 +2903,12 @@ fun HomeScreen(
 
                     if (showEditChrome) {
                         EditModeBottomBar(
-                            onAddWidget = { onOpenWidgetPicker(currentVisiblePageId) },
+                            onAddWidget = { onOpenWidgetPicker(workspacePages.getOrNull(pagerState.currentPage)?.id) },
                             onOpenWallpaperGallery = { showQuickWallpaperSheet = true },
                             onOpenPageManager = { showPageManagement = true },
                             onTidyUp = viewModel::packWorkspace,
                             modifier = Modifier.onGloballyPositioned { coords ->
-                                editBottomBarBoundsInWindow = coords.boundsInWindow()
+                                editBottomBarCoordsRef.value = coords
                             },
                         )
                     }
@@ -2590,7 +2919,7 @@ fun HomeScreen(
                             GlassSurface(
                                 tier = glassTier,
                                 cornerRadius = AuroraRadii.dock,
-                                blurRadiusDp = dockBlurRadiusDp,
+                                blurRadiusDp = 0,
                                 backdropContent = dockBackdropContent,
                                 modifier = Modifier
                                     .then(
@@ -2603,16 +2932,18 @@ fun HomeScreen(
                                         },
                                     )
                                     .onGloballyPositioned { coords ->
-                                        val b = coords.boundsInWindow()
-                                        dockBoundsInWindow = b
-                                        dockOriginInRoot = Offset(
-                                            x = b.left - homeRootOriginInWindow.x,
-                                            y = b.top - homeRootOriginInWindow.y,
-                                        )
+                                        dockCoordsRef.value = coords
+                                        val rootCoords = homeRootCoordsRef.value
+                                        dockOriginInRootRef.value = if (rootCoords != null && rootCoords.isAttached && coords.isAttached) {
+                                            rootCoords.localPositionOf(coords, Offset.Zero)
+                                        } else {
+                                            coords.positionInWindow() - rootCoords.safePositionInWindow()
+                                        }
                                     }
                                     .graphicsLayer {
-                                        translationX = dockParallaxTxPx
-                                        translationY = dockParallaxTyPx
+                                        val shift = dockParallaxOffsetProvider()
+                                        translationX = shift.x
+                                        translationY = shift.y
                                     },
                             ) {
                                 CompositionLocalProvider(LocalAuroraPalette provides palette) {
@@ -2657,9 +2988,10 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .offset {
+                        val rootOrigin = homeRootCoordsRef.value.safePositionInWindow()
                         IntOffset(
-                            (draggedWindowPos.x - homeRootOriginInWindow.x - ghostSizePx / 2f).roundToInt(),
-                            (draggedWindowPos.y - homeRootOriginInWindow.y - ghostSizePx / 2f).roundToInt(),
+                            (draggedWindowPos.x - rootOrigin.x - ghostSizePx / 2f).roundToInt(),
+                            (draggedWindowPos.y - rootOrigin.y - ghostSizePx / 2f).roundToInt(),
                         )
                     }
                     .graphicsLayer {
@@ -2790,8 +3122,8 @@ fun HomeScreen(
             is WorkspaceItem.App -> state.settings.effectiveAppLabel(qaItem.component, originalLabel)
             else -> originalLabel
         }
-        val effectiveWindowHeightPx = if (rootWindowHeightPx > 0f) {
-            rootWindowHeightPx
+        val effectiveWindowHeightPx = if (rootWindowHeightPxRef.value > 0f) {
+            rootWindowHeightPxRef.value
         } else {
             with(density) { configuration.screenHeightDp.dp.toPx() }
         }
@@ -2930,7 +3262,7 @@ fun HomeScreen(
                                             bitmap = qaAppIconBitmap,
                                             contentDescription = null,
                                             contentScale = ContentScale.Crop,
-                                            filterQuality = FilterQuality.High,
+                                            filterQuality = FilterQuality.Medium,
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
@@ -3483,7 +3815,7 @@ fun HomeScreen(
         PageManagementOverlay(
             pages = state.workspace.pages,
             hiddenPageIds = state.settings.hiddenPageIds,
-            currentPageId = currentVisiblePageId,
+            currentPageId = workspacePages.getOrNull(pagerState.currentPage)?.id,
             defaultHomePageId = effectiveMainPageId,
             gridSpec = state.workspace.gridSpec,
             onJumpToPage = { pageId ->
@@ -3541,7 +3873,7 @@ fun HomeScreen(
             },
             onAddWidgets = {
                 showQuickCustomizeSheet = false
-                onOpenWidgetPicker(currentVisiblePageId)
+                onOpenWidgetPicker(workspacePages.getOrNull(pagerState.currentPage)?.id)
             },
             onEnterEditMode = {
                 showQuickCustomizeSheet = false
@@ -3839,7 +4171,7 @@ private fun EditModeBottomTile(
 private fun PageIndicatorRow(
     workspacePageCount: Int,
     hasAppLibrary: Boolean,
-    currentPage: Int,
+    currentPageProvider: () -> Int,
     isEditMode: Boolean,
     onSelectPage: (Int) -> Unit,
     onOpenPageManager: () -> Unit,
@@ -3847,6 +4179,7 @@ private fun PageIndicatorRow(
 ) {
     val total = workspacePageCount + if (hasAppLibrary) 1 else 0
     if (total <= 1 && !isEditMode) return
+    val currentPage = currentPageProvider()
 
     val capsuleFill = if (isLightHomeChrome) Color(0xCCEAE8E0) else Color(0x99141C2B)
     val capsuleBorder = if (isLightHomeChrome) Color(0x3311161F) else Color(0x29FFFFFF)
@@ -3856,7 +4189,7 @@ private fun PageIndicatorRow(
     val editPagesCd = stringResource(R.string.edit_bar_pages)
     val rowModifier = if (isEditMode) {
         Modifier
-            .defaultMinSize(minHeight = 44.dp)
+            .defaultMinSize(minHeight = HomeLayoutMetricsCalculator.PAGE_INDICATOR_TOUCH_HEIGHT_DP.dp)
             .clip(CircleShape)
             .auroraFocusRing(CircleShape)
             .semantics { contentDescription = editPagesCd }
@@ -3873,10 +4206,31 @@ private fun PageIndicatorRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier
-                .clip(CircleShape)
-                .background(capsuleFill)
-                .border(0.75.dp, capsuleBorder, CircleShape)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+                .drawWithCache {
+                    val pillHeightPx = HomeLayoutMetricsCalculator.PAGE_INDICATOR_VISUAL_HEIGHT_DP.dp.toPx()
+                        .coerceAtMost(size.height)
+                    val topPx = (size.height - pillHeightPx) * 0.5f
+                    val radius = CornerRadius(pillHeightPx * 0.5f, pillHeightPx * 0.5f)
+                    val borderStroke = Stroke(width = 0.75.dp.toPx())
+                    val pillSize = Size(size.width, pillHeightPx)
+                    val pillTopLeft = Offset(0f, topPx)
+                    onDrawBehind {
+                        drawRoundRect(
+                            color = capsuleFill,
+                            topLeft = pillTopLeft,
+                            size = pillSize,
+                            cornerRadius = radius,
+                        )
+                        drawRoundRect(
+                            color = capsuleBorder,
+                            topLeft = pillTopLeft,
+                            size = pillSize,
+                            cornerRadius = radius,
+                            style = borderStroke,
+                        )
+                    }
+                }
+                .padding(horizontal = 8.dp),
         ) {
             for (idx in 0 until total) {
                 val isLibraryDot = hasAppLibrary && idx == workspacePageCount
@@ -3889,7 +4243,10 @@ private fun PageIndicatorRow(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .defaultMinSize(minWidth = 24.dp, minHeight = 44.dp)
+                        .defaultMinSize(
+                            minWidth = 20.dp,
+                            minHeight = HomeLayoutMetricsCalculator.PAGE_INDICATOR_TOUCH_HEIGHT_DP.dp,
+                        )
                         .clip(CircleShape)
                         .then(
                             if (isEditMode) {
@@ -3901,11 +4258,11 @@ private fun PageIndicatorRow(
                                     .clickable(role = Role.Tab) { onSelectPage(idx) }
                             },
                         )
-                        .padding(horizontal = 4.dp),
+                        .padding(horizontal = 3.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(width = if (selected) 16.dp else 7.dp, height = 7.dp)
+                            .size(width = if (selected) 14.dp else 6.dp, height = 6.dp)
                             .clip(CircleShape)
                             .background(if (selected) activeDotColor else inactiveDotColor),
                     )
@@ -4380,15 +4737,6 @@ private fun desktopCoords(item: WorkspaceItem): Quad? = when (item) {
     is WorkspaceItem.WidgetStack -> Quad(item.cellX, item.cellY, item.spanX, item.spanY)
 }
 
-private fun readBatteryPercentSafe(context: Context): Int? = runCatching {
-    val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        ?: return@runCatching null
-    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-    if (level < 0 || scale <= 0) return@runCatching null
-    ((level * 100f) / scale.toFloat()).roundToInt().coerceIn(0, 100)
-}.getOrNull()
-
 private fun openCalendarApp(context: Context) {
     val selectorIntent = Intent.makeMainSelectorActivity(
         Intent.ACTION_MAIN,
@@ -4503,6 +4851,10 @@ private fun SmartGlanceHeader(
     isEditMode: Boolean = false,
     onDelete: () -> Unit = {},
     modifier: Modifier = Modifier,
+    parallaxFractionProvider: (() -> Float)? = null,
+    depthTiltXProvider: (() -> Float)? = null,
+    depthTiltYProvider: (() -> Float)? = null,
+    clockAndBattery: HomeClockBatteryState? = null,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -4518,33 +4870,29 @@ private fun SmartGlanceHeader(
             )
         }
     }
-    var timeText by remember { mutableStateOf("") }
-    var dateText by remember { mutableStateOf("") }
-    var batteryPercent by remember { mutableStateOf<Int?>(null) }
+    val resolvedClockAndBattery = clockAndBattery ?: rememberLiveClockAndBattery(context)
+    val locale = remember(configuration) { Locale.getDefault() }
+    val is24Hour = remember(configuration, resolvedClockAndBattery.epochMinute) {
+        AndroidDateFormat.is24HourFormat(context)
+    }
+    val timeFormatter = remember(locale, is24Hour) {
+        DateTimeFormatter.ofPattern(if (is24Hour) "HH:mm" else "h:mm a", locale)
+    }
+    val dateFormatter = remember(locale, dateSkeleton) {
+        val pattern = AndroidDateFormat.getBestDateTimePattern(locale, dateSkeleton)
+        DateTimeFormatter.ofPattern(pattern, locale)
+    }
+    val (timeText, dateText) = remember(resolvedClockAndBattery.epochMinute, timeFormatter, dateFormatter) {
+        val now = ZonedDateTime.now()
+        timeFormatter.format(now) to dateFormatter.format(now)
+    }
+    val batteryPercent = resolvedClockAndBattery.batteryPercent
     val searchHintA11y = stringResource(R.string.smart_glance_search_hint)
     val useShortSearchPlaceholder = isCompact || isLandscapeViewport || availableWidthDp < 440f
     val searchDisplayHint = if (useShortSearchPlaceholder) {
         stringResource(R.string.home_search_short_placeholder)
     } else {
         searchHintA11y
-    }
-
-    LaunchedEffect(configuration, dateSkeleton) {
-        var tick = 0
-        while (true) {
-            val now = Date()
-            val locale = Locale.getDefault()
-            val is24Hour = AndroidDateFormat.is24HourFormat(context)
-            val timePattern = if (is24Hour) "HH:mm" else "h:mm a"
-            val datePattern = AndroidDateFormat.getBestDateTimePattern(locale, dateSkeleton)
-            timeText = SimpleDateFormat(timePattern, locale).format(now)
-            dateText = SimpleDateFormat(datePattern, locale).format(now)
-            if (tick % 30 == 0) {
-                batteryPercent = readBatteryPercentSafe(context)
-            }
-            tick++
-            delay(1000L)
-        }
     }
 
     val openAlarms: () -> Unit = {
@@ -4809,6 +5157,9 @@ private fun SmartGlanceHeader(
                     parallaxFraction = parallaxFraction,
                     tiltX = depthTiltX,
                     tiltY = depthTiltY,
+                    parallaxFractionProvider = parallaxFractionProvider,
+                    tiltXProvider = depthTiltXProvider,
+                    tiltYProvider = depthTiltYProvider,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxSize(),
@@ -5622,11 +5973,15 @@ private fun EditorialDepthClockHeader(
     isLightHomeChrome: Boolean = wallpaperLabelBackdropMode == WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW,
     depthEffectEnabled: Boolean,
     potatoMode: Boolean,
-    parallaxFraction: Float,
-    depthTiltX: Float,
-    depthTiltY: Float,
+    parallaxFraction: Float = 0f,
+    depthTiltX: Float = 0f,
+    depthTiltY: Float = 0f,
     compact: Boolean = false,
     modifier: Modifier = Modifier,
+    parallaxFractionProvider: (() -> Float)? = null,
+    depthTiltXProvider: (() -> Float)? = null,
+    depthTiltYProvider: (() -> Float)? = null,
+    clockAndBattery: HomeClockBatteryState? = null,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -5637,27 +5992,23 @@ private fun EditorialDepthClockHeader(
     val adaptiveClockSp = (baseClockSp / (1f + (clampedFontScale - 1f) * 0.65f)).sp
     val adaptiveLineHeightSp = (adaptiveClockSp.value * 1.06f).sp
 
-    var timeText by remember { mutableStateOf("") }
-    var dateText by remember { mutableStateOf("") }
-    var batteryPercent by remember { mutableStateOf<Int?>(null) }
-
-    LaunchedEffect(configuration) {
-        var tick = 0
-        while (true) {
-            val now = Date()
-            val locale = Locale.getDefault()
-            val is24Hour = AndroidDateFormat.is24HourFormat(context)
-            val timePattern = if (is24Hour) "HH:mm" else "h:mm"
-            val datePattern = AndroidDateFormat.getBestDateTimePattern(locale, "EEEEMMMd")
-            timeText = SimpleDateFormat(timePattern, locale).format(now)
-            dateText = SimpleDateFormat(datePattern, locale).format(now)
-            if (tick % 30 == 0) {
-                batteryPercent = readBatteryPercentSafe(context)
-            }
-            tick++
-            delay(1000L)
-        }
+    val resolvedClockAndBattery = clockAndBattery ?: rememberLiveClockAndBattery(context)
+    val locale = remember(configuration) { Locale.getDefault() }
+    val is24Hour = remember(configuration, resolvedClockAndBattery.epochMinute) {
+        AndroidDateFormat.is24HourFormat(context)
     }
+    val timeFormatter = remember(locale, is24Hour) {
+        DateTimeFormatter.ofPattern(if (is24Hour) "HH:mm" else "h:mm", locale)
+    }
+    val dateFormatter = remember(locale) {
+        val pattern = AndroidDateFormat.getBestDateTimePattern(locale, "EEEEMMMd")
+        DateTimeFormatter.ofPattern(pattern, locale)
+    }
+    val (timeText, dateText) = remember(resolvedClockAndBattery.epochMinute, timeFormatter, dateFormatter) {
+        val now = ZonedDateTime.now()
+        timeFormatter.format(now) to dateFormatter.format(now)
+    }
+    val batteryPercent = resolvedClockAndBattery.batteryPercent
 
     val openClockApp: () -> Unit = {
         val clockIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
@@ -5811,6 +6162,9 @@ private fun EditorialDepthClockHeader(
                 tiltX = depthTiltX,
                 tiltY = depthTiltY,
                 prominentDepthCrest = true,
+                parallaxFractionProvider = parallaxFractionProvider,
+                tiltXProvider = depthTiltXProvider,
+                tiltYProvider = depthTiltYProvider,
                 modifier = Modifier.matchParentSize(),
             )
         }
@@ -5818,34 +6172,52 @@ private fun EditorialDepthClockHeader(
 }
 
 private fun Modifier.focusListVerticalEdgeFade(listState: LazyListState): Modifier = this
-    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithContent {
-        drawContent()
+    .graphicsLayer {
+        compositingStrategy = if (listState.canScrollBackward || listState.canScrollForward) {
+            CompositingStrategy.Offscreen
+        } else {
+            CompositingStrategy.Auto
+        }
+    }
+    .drawWithCache {
         val fadeTopPx = 14.dp.toPx().coerceAtMost(size.height * 0.12f)
         val fadeBottomPx = 28.dp.toPx().coerceAtMost(size.height * 0.20f)
-        if (listState.canScrollBackward && fadeTopPx > 0f) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, Color.Black),
-                    startY = 0f,
-                    endY = fadeTopPx,
-                ),
-                size = Size(size.width, fadeTopPx),
-                blendMode = BlendMode.DstIn,
+        val topBrush = if (fadeTopPx > 0f) {
+            Brush.verticalGradient(
+                colors = listOf(Color.Transparent, Color.Black),
+                startY = 0f,
+                endY = fadeTopPx,
             )
+        } else {
+            null
         }
-        if (listState.canScrollForward && fadeBottomPx > 0f) {
-            val startY = (size.height - fadeBottomPx).coerceAtLeast(0f)
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.Black, Color.Transparent),
-                    startY = startY,
-                    endY = size.height,
-                ),
-                topLeft = Offset(0f, startY),
-                size = Size(size.width, fadeBottomPx),
-                blendMode = BlendMode.DstIn,
+        val bottomStartY = (size.height - fadeBottomPx).coerceAtLeast(0f)
+        val bottomBrush = if (fadeBottomPx > 0f) {
+            Brush.verticalGradient(
+                colors = listOf(Color.Black, Color.Transparent),
+                startY = bottomStartY,
+                endY = size.height,
             )
+        } else {
+            null
+        }
+        onDrawWithContent {
+            drawContent()
+            if (listState.canScrollBackward && topBrush != null) {
+                drawRect(
+                    brush = topBrush,
+                    size = Size(size.width, fadeTopPx),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+            if (listState.canScrollForward && bottomBrush != null) {
+                drawRect(
+                    brush = bottomBrush,
+                    topLeft = Offset(0f, bottomStartY),
+                    size = Size(size.width, fadeBottomPx),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
         }
     }
 
@@ -5864,10 +6236,11 @@ private fun FocusListPageContent(
     isLightHomeChrome: Boolean = false,
     chromeAccent: Color = if (isLightHomeChrome) AuroraLightPalette.accent else AuroraDarkPalette.accent,
     chromeOnAccent: Color = if (isLightHomeChrome) AuroraLightPalette.onAccent else AuroraDarkPalette.onAccent,
-    parallaxFraction: Float,
-    depthTiltX: Float,
-    depthTiltY: Float,
+    parallaxFractionProvider: () -> Float,
+    depthTiltXProvider: () -> Float,
+    depthTiltYProvider: () -> Float,
     compactHeader: Boolean,
+    clockAndBattery: HomeClockBatteryState? = null,
     homeButtonSignal: Int = 0,
     onLaunchApp: (WorkspaceItem.App, Rect) -> Unit,
     onLaunchAppEntry: (AppEntry, Rect) -> Unit,
@@ -5967,9 +6340,10 @@ private fun FocusListPageContent(
             isLightHomeChrome = isLightHomeChrome,
             depthEffectEnabled = settings.depthEffectEnabled,
             potatoMode = settings.potatoModeEnabled,
-            parallaxFraction = parallaxFraction,
-            depthTiltX = depthTiltX,
-            depthTiltY = depthTiltY,
+            parallaxFractionProvider = parallaxFractionProvider,
+            depthTiltXProvider = depthTiltXProvider,
+            depthTiltYProvider = depthTiltYProvider,
+            clockAndBattery = clockAndBattery,
             compact = compactHeader,
             modifier = Modifier
                 .fillMaxWidth()
@@ -6062,7 +6436,7 @@ private fun FocusListPageContent(
                             items = section.apps,
                             key = { "focus_az_app_${it.key.asCompactKey()}" },
                         ) { app ->
-                            var rowBoundsInWindow by remember { mutableStateOf(Rect.Zero) }
+                            val rowCoordsRef = remember(app.key) { PlainRef<LayoutCoordinates?>(null) }
                             val rowInteraction = remember { MutableInteractionSource() }
                             val isRowPressed by rowInteraction.collectIsPressedAsState()
                             val pressScale = if (isRowPressed && !reduceMotion) 0.985f else 1f
@@ -6120,7 +6494,7 @@ private fun FocusListPageContent(
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 56.dp)
                                     .onGloballyPositioned { coords ->
-                                        rowBoundsInWindow = coords.boundsInWindow()
+                                        rowCoordsRef.value = coords
                                     }
                                     .graphicsLayer {
                                         scaleX = pressScale
@@ -6136,11 +6510,12 @@ private fun FocusListPageContent(
                                         onClick = {
                                             isBrowsingAllApps = false
                                             activeScrubLetter = null
-                                            onLaunchAppEntry(app, rowBoundsInWindow)
+                                            onLaunchAppEntry(app, rowCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero)
                                         },
                                         onLongClick = {
+                                            val b = rowCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero
                                             if (pinnedMatch != null) {
-                                                onOpenQuickActions(pinnedMatch, rowBoundsInWindow)
+                                                onOpenQuickActions(pinnedMatch, b)
                                             } else {
                                                 onOpenAppInfo(app.key)
                                             }
@@ -6207,7 +6582,7 @@ private fun FocusListPageContent(
                             items = items,
                             key = { it.id.value },
                         ) { item ->
-                            var rowBoundsInWindow by remember { mutableStateOf(Rect.Zero) }
+                            val rowCoordsRef = remember(item.id) { PlainRef<LayoutCoordinates?>(null) }
                             val rowInteraction = remember { MutableInteractionSource() }
                             val isRowPressed by rowInteraction.collectIsPressedAsState()
                             val pressScale = if (isRowPressed && !reduceMotion) 0.985f else 1f
@@ -6268,7 +6643,7 @@ private fun FocusListPageContent(
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 56.dp)
                                             .onGloballyPositioned { coords ->
-                                                rowBoundsInWindow = coords.boundsInWindow()
+                                                rowCoordsRef.value = coords
                                             }
                                             .graphicsLayer {
                                                 scaleX = pressScale
@@ -6281,8 +6656,8 @@ private fun FocusListPageContent(
                                             .combinedClickable(
                                                 interactionSource = rowInteraction,
                                                 indication = LocalIndication.current,
-                                                onClick = { onLaunchApp(item, rowBoundsInWindow) },
-                                                onLongClick = { onOpenQuickActions(item, rowBoundsInWindow) },
+                                                onClick = { onLaunchApp(item, rowCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero) },
+                                                onLongClick = { onOpenQuickActions(item, rowCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero) },
                                             )
                                             .padding(horizontal = 10.dp, vertical = 4.dp),
                                     ) {
@@ -6328,7 +6703,7 @@ private fun FocusListPageContent(
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 56.dp)
                                             .onGloballyPositioned { coords ->
-                                                rowBoundsInWindow = coords.boundsInWindow()
+                                                rowCoordsRef.value = coords
                                             }
                                             .graphicsLayer {
                                                 scaleX = pressScale
@@ -6341,8 +6716,8 @@ private fun FocusListPageContent(
                                             .combinedClickable(
                                                 interactionSource = rowInteraction,
                                                 indication = LocalIndication.current,
-                                                onClick = { onLaunchShortcut(item, rowBoundsInWindow) },
-                                                onLongClick = { onOpenQuickActions(item, rowBoundsInWindow) },
+                                                onClick = { onLaunchShortcut(item, rowCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero) },
+                                                onLongClick = { onOpenQuickActions(item, rowCoordsRef.value.safeBoundsInWindow() ?: Rect.Zero) },
                                             )
                                             .padding(horizontal = 10.dp, vertical = 4.dp),
                                     ) {
@@ -6859,19 +7234,21 @@ private fun HomeBottomSearchPill(
     val voiceCd = stringResource(R.string.spotlight_voice_cd)
     val capsuleFill = if (isLightHomeChrome) Color(0xE6F6F5F0) else Color(0xD4141C2B)
     val textColor = if (isLightHomeChrome) Color(0xFF11161F) else Color(0xFFF2F4F8)
-    val hairlineBrush = Brush.verticalGradient(
-        colors = if (isLightHomeChrome) {
-            listOf(
-                Color(0xC7FFFFFF),
-                Color(0x3311161F),
-            )
-        } else {
-            listOf(
-                Color(0x4DFFFFFF),
-                Color(0x26FFFFFF),
-            )
-        },
-    )
+    val hairlineBrush = remember(isLightHomeChrome) {
+        Brush.verticalGradient(
+            colors = if (isLightHomeChrome) {
+                listOf(
+                    Color(0xC7FFFFFF),
+                    Color(0x3311161F),
+                )
+            } else {
+                listOf(
+                    Color(0x4DFFFFFF),
+                    Color(0x26FFFFFF),
+                )
+            },
+        )
+    }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -6959,7 +7336,7 @@ private fun HomeQuickCustomizeSheet(
     BackHandler(onBack = onDismiss)
     val palette = AuroraTheme.palette
     val focusRequester = remember { FocusRequester() }
-    val sheetShape = RoundedCornerShape(AuroraRadii.folder)
+    val sheetShape = remember { RoundedCornerShape(AuroraRadii.folder) }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -6998,17 +7375,11 @@ private fun HomeQuickCustomizeSheet(
                 .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .shadow(
-                    elevation = 16.dp,
-                    shape = sheetShape,
-                    ambientColor = Color.Black.copy(alpha = 0.32f),
-                    spotColor = Color.Black.copy(alpha = 0.36f),
-                )
                 .clip(sheetShape)
                 .background(palette.surface.copy(alpha = 1f))
                 .border(
                     width = 1.dp,
-                    color = palette.outline.copy(alpha = if (palette.isDark) 0.42f else 0.34f),
+                    color = palette.outline.copy(alpha = if (palette.isDark) 0.48f else 0.38f),
                     shape = sheetShape,
                 )
                 .clickable(
@@ -7090,7 +7461,7 @@ private fun HomeQuickCustomizeActionRow(
     onClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
-    val rowShape = RoundedCornerShape(AuroraRadii.input)
+    val rowShape = remember { RoundedCornerShape(AuroraRadii.input) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
@@ -7151,7 +7522,8 @@ private fun HomeQuickWallpaperSheet(
     val focusRequester = remember { FocusRequester() }
     val galleryState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val sheetShape = RoundedCornerShape(AuroraRadii.folder)
+    val sheetShape = remember { RoundedCornerShape(AuroraRadii.folder) }
+    val buttonShape = remember { RoundedCornerShape(AuroraRadii.input) }
     val galleryItems = remember { WallpaperStyle.curatedPresets + WallpaperStyle.SYSTEM_WALLPAPER }
     val activeIconStyle = settings.effectiveIconVisualStyle()
     val activeStylePreset = settings.matchingStylePreset()
@@ -7197,17 +7569,11 @@ private fun HomeQuickWallpaperSheet(
                 .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
                 .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .shadow(
-                    elevation = 16.dp,
-                    shape = sheetShape,
-                    ambientColor = Color.Black.copy(alpha = 0.32f),
-                    spotColor = Color.Black.copy(alpha = 0.36f),
-                )
                 .clip(sheetShape)
                 .background(palette.surface.copy(alpha = 1f))
                 .border(
                     width = 1.dp,
-                    color = palette.outline.copy(alpha = if (palette.isDark) 0.42f else 0.34f),
+                    color = palette.outline.copy(alpha = if (palette.isDark) 0.48f else 0.38f),
                     shape = sheetShape,
                 )
                 .clickable(
@@ -7248,11 +7614,11 @@ private fun HomeQuickWallpaperSheet(
                         containerColor = palette.accent,
                         contentColor = palette.onAccent,
                     ),
-                    shape = RoundedCornerShape(AuroraRadii.input),
+                    shape = buttonShape,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 44.dp)
-                        .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                        .auroraFocusRing(buttonShape),
                 ) {
                     Text(
                         text = stringResource(R.string.action_done),
@@ -7332,6 +7698,7 @@ private fun HomeQuickWallpaperSheet(
                             potatoMode = settings.potatoModeEnabled,
                             dimAlpha = settings.wallpaperDimAlpha,
                             maxDecodeDimension = 360,
+                            thumbnailMode = true,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -7427,7 +7794,8 @@ private fun QuickWallpaperPreviewCard(
     previewContent: @Composable () -> Unit,
 ) {
     val palette = AuroraTheme.palette
-    val cardShape = RoundedCornerShape(AuroraRadii.input)
+    val cardShape = remember { RoundedCornerShape(AuroraRadii.input) }
+    val tagShape = remember { RoundedCornerShape(5.dp) }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -7460,7 +7828,7 @@ private fun QuickWallpaperPreviewCard(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(4.dp)
-                        .clip(RoundedCornerShape(5.dp))
+                        .clip(tagShape)
                         .background(palette.iconLabelScrim)
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 ) {
@@ -7518,7 +7886,7 @@ private fun QuickStyleChip(
     onClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
-    val chipShape = RoundedCornerShape(AuroraRadii.input)
+    val chipShape = remember { RoundedCornerShape(AuroraRadii.input) }
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -7582,7 +7950,15 @@ private fun QuickStylePresetChip(
     onClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
-    val chipShape = RoundedCornerShape(AuroraRadii.input)
+    val chipShape = remember { RoundedCornerShape(AuroraRadii.input) }
+    val swatchBrush = remember(swatchColors) {
+        Brush.linearGradient(
+            0f to swatchColors.first,
+            0.46f to swatchColors.first,
+            0.54f to swatchColors.second,
+            1f to swatchColors.second,
+        )
+    }
     val containerColor = if (selected) {
         palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.14f)
     } else {
@@ -7623,14 +7999,7 @@ private fun QuickStylePresetChip(
             modifier = Modifier
                 .size(18.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        0f to swatchColors.first,
-                        0.46f to swatchColors.first,
-                        0.54f to swatchColors.second,
-                        1f to swatchColors.second,
-                    ),
-                )
+                .background(swatchBrush)
                 .border(1.dp, swatchBorderColor, CircleShape),
         )
         Text(

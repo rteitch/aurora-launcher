@@ -39,6 +39,7 @@ import app.aurora.launcher.core.testing.FakeAppCatalogRepository
 import app.aurora.launcher.core.testing.FakeLauncherAppsGateway
 import app.aurora.launcher.core.testing.FakeSettingsRepository
 import app.aurora.launcher.core.testing.FakeWorkspaceRepository
+import dagger.Lazy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -139,13 +140,14 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = launcherAppsGateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
-            launchAppUseCase = launchAppUseCase,
+            launchAppUseCaseProvider = Lazy { launchAppUseCase },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
-            widgetHostManager = widgetHostManager,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
             iconLoader = iconLoader,
-            iconPackGateway = iconPackGateway,
-            controlPanelGateway = controlPanelGateway,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
         )
     }
 
@@ -163,7 +165,8 @@ class LauncherShellViewModelTest {
         advanceUntilIdle()
         rebindRequested = false
 
-        viewModel.onActivityResumed()
+        viewModel.onActivityResumed(force = true)
+        advanceUntilIdle()
         assertTrue(rebindRequested)
     }
 
@@ -271,13 +274,14 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = seededGateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
-            launchAppUseCase = LaunchAppUseCase(localCatalog, settingsRepository, seededGateway),
+            launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, settingsRepository, seededGateway) },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
-            widgetHostManager = widgetHostManager,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
             iconLoader = iconLoader,
-            iconPackGateway = iconPackGateway,
-            controlPanelGateway = controlPanelGateway,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
         )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             vm.uiState.collect()
@@ -310,13 +314,14 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = launcherAppsGateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
-            launchAppUseCase = launchAppUseCase,
+            launchAppUseCaseProvider = Lazy { launchAppUseCase },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
-            widgetHostManager = widgetHostManager,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
             iconLoader = iconLoader,
-            iconPackGateway = iconPackGateway,
-            controlPanelGateway = controlPanelGateway,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
         )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             vm.uiState.collect()
@@ -397,7 +402,7 @@ class LauncherShellViewModelTest {
 
         // Do not collect uiState yet so uiState.value.isReady stays false.
         assertFalse(viewModel.uiState.value.isReady)
-        viewModel.onActivityResumed()
+        viewModel.onActivityResumed(force = true)
         advanceUntilIdle()
 
         assertTrue(rebindRequested)
@@ -510,16 +515,6 @@ class LauncherShellViewModelTest {
     @Test
     fun `shareApp and folder app quick action helpers delegate cleanly`() = runTest {
         val key = ComponentKey("app.aurora.mail", "MainActivity", 0L)
-        appCatalogRepository.syncInstalledApps(
-            listOf(
-                AppEntry(
-                    key = key,
-                    label = "Aurora Mail",
-                    sortKey = "aurora mail",
-                    libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE,
-                ),
-            ),
-        )
         launcherAppsGateway.stubShortcutsByPackage = mapOf(
             key.packageName to listOf(
                 AppShortcutItem(
@@ -535,6 +530,17 @@ class LauncherShellViewModelTest {
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
         }
+        advanceUntilIdle()
+        appCatalogRepository.syncInstalledApps(
+            listOf(
+                AppEntry(
+                    key = key,
+                    label = "Aurora Mail",
+                    sortKey = "aurora mail",
+                    libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE,
+                ),
+            ),
+        )
         advanceUntilIdle()
 
         viewModel.shareApp(key, "Aurora Mail", "Check out Aurora Mail: https://play.google.com/store/apps/details?id=app.aurora.mail")
@@ -665,13 +671,14 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = dynamicGateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
-            launchAppUseCase = LaunchAppUseCase(localCatalog, localSettings, dynamicGateway),
+            launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, dynamicGateway) },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
-            widgetHostManager = widgetHostManager,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
             iconLoader = iconLoader,
-            iconPackGateway = iconPackGateway,
-            controlPanelGateway = controlPanelGateway,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
         )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             vm.uiState.collect()
@@ -760,13 +767,14 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = gateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
-            launchAppUseCase = LaunchAppUseCase(localCatalog, localSettings, gateway),
+            launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, gateway) },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
-            widgetHostManager = widgetHostManager,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
             iconLoader = iconLoader,
-            iconPackGateway = iconPackGateway,
-            controlPanelGateway = controlPanelGateway,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
         )
         // Start in 6x5 tablet viewport before collecting so initial layout stays tablet-sized.
         vm.updateTabletViewport(true)
@@ -922,13 +930,14 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = gateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
-            launchAppUseCase = LaunchAppUseCase(localCatalog, localSettings, gateway),
+            launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, gateway) },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
-            widgetHostManager = widgetHostManager,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
             iconLoader = iconLoader,
-            iconPackGateway = iconPackGateway,
-            controlPanelGateway = controlPanelGateway,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
         )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             vm.uiState.collect()
@@ -1004,13 +1013,14 @@ class LauncherShellViewModelTest {
             launcherAppsGateway = gateway,
             wallpaperGateway = wallpaperGateway,
             roleGateway = roleGateway,
-            launchAppUseCase = LaunchAppUseCase(localCatalog, localSettings, gateway),
+            launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, gateway) },
             badgeStore = badgeStore,
             badgeGateway = badgeGateway,
-            widgetHostManager = widgetHostManager,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
             iconLoader = iconLoader,
-            iconPackGateway = iconPackGateway,
-            controlPanelGateway = controlPanelGateway,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
         )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             vm.uiState.collect()
@@ -1053,5 +1063,16 @@ class LauncherShellViewModelTest {
         advanceUntilIdle()
         assertEquals(ShellOverlay.None, viewModel.uiState.value.overlay)
         assertEquals(null, viewModel.uiState.value.settingsInitialSection)
+    }
+
+    @Test
+    fun `uiState tracks isDefaultHomeResolved after initial platform probe completes`() = runTest {
+        assertFalse(viewModel.uiState.value.isDefaultHomeResolved)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isReady)
+        assertTrue(viewModel.uiState.value.isDefaultHomeResolved)
     }
 }

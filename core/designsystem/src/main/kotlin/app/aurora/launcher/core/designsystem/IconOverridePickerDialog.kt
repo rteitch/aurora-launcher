@@ -249,7 +249,7 @@ fun IconOverridePickerDialog(
                                                     bitmap = bmp,
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
-                                                    filterQuality = FilterQuality.High,
+                                                    filterQuality = FilterQuality.Medium,
                                                     modifier = Modifier.fillMaxSize(),
                                                 )
                                             } else {

@@ -1,6 +1,7 @@
 package app.aurora.launcher.core.data.repository
 
 import androidx.room.withTransaction
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.data.db.AppEntryEntity
 import app.aurora.launcher.core.data.db.AppUsageDailyEntity
 import app.aurora.launcher.core.data.db.AppUsageSlotEntity
@@ -16,11 +17,19 @@ import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.UsageSlotSignal
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.shareIn
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -28,26 +37,47 @@ import javax.inject.Singleton
 class AppCatalogRepositoryImpl @Inject constructor(
     private val database: AuroraDatabase,
     private val dao: AuroraDao,
+    private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
 ) : AppCatalogRepository {
 
-    override val allApps: Flow<List<AppEntry>> = dao.observeApps().map { list ->
-        list.map { it.toDomain() }
-    }
+    private val repoScope = CoroutineScope(SupervisorJob() + dispatchers.default)
+    private val lastPruneEpochMs = AtomicLong(0L)
+    @Volatile
+    private var cachedApps: List<AppEntry>? = null
 
-    override val recentlyAddedApps: Flow<List<AppEntry>> = allApps.map { list ->
-        list.filter { !it.isHidden }
-            .sortedByDescending { it.installTimeEpochMs }
-            .take(8)
-    }
+    override fun cachedAppsOrNull(): List<AppEntry>? = cachedApps
 
-    override val frequentlyUsedApps: Flow<List<AppEntry>> = allApps.map { list ->
-        list.filter { !it.isHidden && it.launchCount > 0 }
-            .sortedWith(
-                compareByDescending<AppEntry> { it.launchCount }
-                    .thenByDescending { it.lastLaunchEpochMs ?: 0L },
-            )
-            .take(8)
-    }
+    override val allApps: Flow<List<AppEntry>> = dao.observeApps()
+        .map { list -> list.map { it.toDomain() } }
+        .distinctUntilChanged()
+        .onEach { cachedApps = it }
+        .flowOn(dispatchers.default)
+        .shareIn(
+            scope = repoScope,
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 60_000L),
+            replay = 1,
+        )
+
+    override val recentlyAddedApps: Flow<List<AppEntry>> = allApps
+        .map { list ->
+            list.filter { !it.isHidden }
+                .sortedByDescending { it.installTimeEpochMs }
+                .take(8)
+        }
+        .distinctUntilChanged()
+        .flowOn(dispatchers.default)
+
+    override val frequentlyUsedApps: Flow<List<AppEntry>> = allApps
+        .map { list ->
+            list.filter { !it.isHidden && it.launchCount > 0 }
+                .sortedWith(
+                    compareByDescending<AppEntry> { it.launchCount }
+                        .thenByDescending { it.lastLaunchEpochMs ?: 0L },
+                )
+                .take(8)
+        }
+        .distinctUntilChanged()
+        .flowOn(dispatchers.default)
 
     override val contextualRecommendedApps: Flow<List<AppEntry>> = combine(
         allApps,
@@ -64,13 +94,23 @@ class AppCatalogRepositoryImpl @Inject constructor(
             limit = 8,
         )
     }
+        .distinctUntilChanged()
+        .flowOn(dispatchers.default)
 
-    override val iconOverrides: Flow<Map<ComponentKey, IconOverrideSpec>> = dao.observeIconOverrides().map { rows ->
-        rows.associate { entity ->
-            val spec = entity.toDomain()
-            spec.component to spec
+    override val iconOverrides: Flow<Map<ComponentKey, IconOverrideSpec>> = dao.observeIconOverrides()
+        .map { rows ->
+            rows.associate { entity ->
+                val spec = entity.toDomain()
+                spec.component to spec
+            }
         }
-    }
+        .distinctUntilChanged()
+        .flowOn(dispatchers.default)
+        .shareIn(
+            scope = repoScope,
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 60_000L),
+            replay = 1,
+        )
 
     private val _isPrivateSpaceLocked = MutableStateFlow(false)
     override val isPrivateSpaceLocked: Flow<Boolean> = _isPrivateSpaceLocked.asStateFlow()
@@ -86,42 +126,49 @@ class AppCatalogRepositoryImpl @Inject constructor(
         val effectivePrivateLocked = isPrivateSpaceLocked || profileEnvironment.isPrivateSpaceLocked
         _isPrivateSpaceLocked.value = effectivePrivateLocked
         _profileEnvironment.value = profileEnvironment.copy(isPrivateSpaceLocked = effectivePrivateLocked)
+        val existingByKey = dao.getApps().associateBy {
+            ComponentKey(it.packageName, it.activityClass, it.userSerial)
+        }
+        val newlyAdded = computeNewlyAddedKeys(existingByKey.keys, installed)
+        val changedOrNew = ArrayList<AppEntryEntity>()
+        val incomingKeys = HashSet<ComponentKey>(installed.size * 2)
+        for (incoming in installed) {
+            incomingKeys.add(incoming.key)
+            val prev = existingByKey[incoming.key]
+            val candidate = AppEntryEntity(
+                packageName = incoming.key.packageName,
+                activityClass = incoming.key.activityClass,
+                userSerial = incoming.key.userSerial,
+                label = incoming.label,
+                labelSortKey = incoming.sortKey,
+                category = incoming.systemCategory,
+                libraryGroup = incoming.libraryGroup.name,
+                userGroupOverride = prev?.userGroupOverride ?: incoming.userGroupOverride?.name,
+                isHidden = prev?.isHidden ?: incoming.isHidden,
+                isLocked = prev?.isLocked ?: incoming.isLocked,
+                isSystem = incoming.isSystemApp,
+                isSuspended = incoming.isSuspended,
+                isQuietPaused = incoming.isQuietModePaused,
+                profileBadge = incoming.profileBadge.name,
+                installTime = incoming.installTimeEpochMs,
+                updateTime = incoming.updateTimeEpochMs,
+                launchCount = prev?.launchCount ?: incoming.launchCount,
+                lastLaunchAt = prev?.lastLaunchAt ?: incoming.lastLaunchEpochMs,
+            )
+            if (prev == null || prev != candidate) {
+                changedOrNew.add(candidate)
+            }
+        }
+        val removedKeys = existingByKey.keys.filter { it !in incomingKeys }
+        if (changedOrNew.isEmpty() && removedKeys.isEmpty()) {
+            return newlyAdded
+        }
         return database.withTransaction {
-            val existingByKey = dao.getApps().associateBy {
-                ComponentKey(it.packageName, it.activityClass, it.userSerial)
+            for (oldKey in removedKeys) {
+                dao.deleteAppEntry(oldKey.packageName, oldKey.activityClass, oldKey.userSerial)
             }
-            val newlyAdded = computeNewlyAddedKeys(existingByKey.keys, installed)
-            val merged = installed.map { incoming ->
-                val prev = existingByKey[incoming.key]
-                AppEntryEntity(
-                    packageName = incoming.key.packageName,
-                    activityClass = incoming.key.activityClass,
-                    userSerial = incoming.key.userSerial,
-                    label = incoming.label,
-                    labelSortKey = incoming.sortKey,
-                    category = incoming.systemCategory,
-                    libraryGroup = incoming.libraryGroup.name,
-                    userGroupOverride = prev?.userGroupOverride ?: incoming.userGroupOverride?.name,
-                    isHidden = prev?.isHidden ?: incoming.isHidden,
-                    isLocked = prev?.isLocked ?: incoming.isLocked,
-                    isSystem = incoming.isSystemApp,
-                    isSuspended = incoming.isSuspended,
-                    isQuietPaused = incoming.isQuietModePaused,
-                    profileBadge = incoming.profileBadge.name,
-                    installTime = incoming.installTimeEpochMs,
-                    updateTime = incoming.updateTimeEpochMs,
-                    launchCount = prev?.launchCount ?: incoming.launchCount,
-                    lastLaunchAt = prev?.lastLaunchAt ?: incoming.lastLaunchEpochMs,
-                )
-            }
-            val incomingKeys = installed.map { it.key }.toSet()
-            for (oldKey in existingByKey.keys) {
-                if (oldKey !in incomingKeys) {
-                    dao.deleteAppEntry(oldKey.packageName, oldKey.activityClass, oldKey.userSerial)
-                }
-            }
-            if (merged.isNotEmpty()) {
-                dao.upsertApps(merged)
+            if (changedOrNew.isNotEmpty()) {
+                dao.upsertApps(changedOrNew)
             }
             newlyAdded
         }
@@ -134,6 +181,7 @@ class AppCatalogRepositoryImpl @Inject constructor(
     override suspend fun recordAppLaunch(key: ComponentKey, epochMs: Long) {
         val epochDay = epochMs / MILLIS_PER_DAY
         val timeBucket = ContextualRecommendationEngine.bucketForEpochMs(epochMs)
+        val shouldPrune = shouldPruneUsageTables(epochMs)
         database.withTransaction {
             dao.incrementLaunchCount(key.packageName, key.activityClass, key.userSerial, epochMs)
             val prevDaily = dao.getDailyUsage(key.packageName, epochDay)
@@ -144,7 +192,9 @@ class AppCatalogRepositoryImpl @Inject constructor(
                     launches = (prevDaily?.launches ?: 0) + 1,
                 ),
             )
-            dao.pruneDailyUsageBefore(epochDay - RETENTION_DAYS)
+            if (shouldPrune) {
+                dao.pruneDailyUsageBefore(epochDay - RETENTION_DAYS)
+            }
 
             val prevSlot = dao.getUsageSlot(key.packageName, key.activityClass, key.userSerial, timeBucket.name)
             dao.upsertUsageSlot(
@@ -157,8 +207,18 @@ class AppCatalogRepositoryImpl @Inject constructor(
                     lastLaunchAt = epochMs,
                 ),
             )
-            dao.pruneUsageSlotsBefore(epochMs - RETENTION_DAYS * MILLIS_PER_DAY)
+            if (shouldPrune) {
+                dao.pruneUsageSlotsBefore(epochMs - RETENTION_DAYS * MILLIS_PER_DAY)
+            }
         }
+    }
+
+    private fun shouldPruneUsageTables(nowEpochMs: Long): Boolean {
+        val prev = lastPruneEpochMs.get()
+        if (prev != 0L && nowEpochMs - prev in 0L until MILLIS_PER_DAY) {
+            return false
+        }
+        return lastPruneEpochMs.compareAndSet(prev, nowEpochMs)
     }
 
     override suspend fun setAppHidden(key: ComponentKey, hidden: Boolean) {

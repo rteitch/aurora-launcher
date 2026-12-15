@@ -2,6 +2,7 @@ package app.aurora.launcher.feature.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.data.repository.AppCatalogRepository
 import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
@@ -41,9 +42,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class QuickActionsTarget(
@@ -78,6 +81,7 @@ class HomeViewModel @Inject constructor(
     private val widgetHostManager: AppWidgetHostManager,
     val iconLoader: IconCacheAndLoader,
     val iconPackGateway: IconPackGateway,
+    private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
 ) : ViewModel() {
 
     private val isTabletFlow = MutableStateFlow(false)
@@ -168,9 +172,27 @@ class HomeViewModel @Inject constructor(
         workspaceRepository.observeWorkspace(MutableStateFlow(spec))
     }
 
+    private val catalogByKeyFlow = appCatalogRepository.allApps
+        .map { apps -> apps.associateBy { it.key } }
+        .distinctUntilChanged()
+        .flowOn(dispatchers.default)
+
+    private fun buildInitialUiState(): HomeUiState {
+        val cachedSettings = settingsRepository.currentSettingsOrNull() ?: return HomeUiState()
+        val cachedApps = appCatalogRepository.cachedAppsOrNull() ?: return HomeUiState()
+        val gridSpec = cachedSettings.effectiveGridSpec(isTabletFlow.value)
+        val cachedWorkspace = workspaceRepository.cachedSnapshotOrNull(gridSpec) ?: return HomeUiState()
+        return HomeUiState(
+            isLoading = false,
+            workspace = cachedWorkspace,
+            catalogByKey = cachedApps.associateBy { it.key },
+            settings = cachedSettings,
+        )
+    }
+
     val uiState: StateFlow<HomeUiState> = combine(
         workspaceFlow,
-        appCatalogRepository.allApps,
+        catalogByKeyFlow,
         settingsRepository.settings,
         modeFlow,
         quickActionsFlow,
@@ -180,7 +202,7 @@ class HomeViewModel @Inject constructor(
     ) { args: Array<Any?> ->
         val workspace = args[0] as WorkspaceSnapshot
         @Suppress("UNCHECKED_CAST")
-        val apps = args[1] as List<AppEntry>
+        val catalogByKey = args[1] as Map<ComponentKey, AppEntry>
         val settings = args[2] as LauncherSettings
         val mode = args[3] as HomeUiMode
         val quickActions = args[4] as? QuickActionsTarget
@@ -191,7 +213,7 @@ class HomeViewModel @Inject constructor(
         HomeUiState(
             isLoading = false,
             workspace = workspace,
-            catalogByKey = apps.associateBy { it.key },
+            catalogByKey = catalogByKey,
             settings = settings,
             mode = mode,
             quickActionsTarget = quickActions,
@@ -199,10 +221,10 @@ class HomeViewModel @Inject constructor(
             canRedo = canRedo,
             iconOverrides = iconOverrides,
         )
-    }.stateIn(
+    }.flowOn(dispatchers.default).stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = HomeUiState(),
+        started = SharingStarted.WhileSubscribed(60_000L),
+        initialValue = buildInitialUiState(),
     )
 
     fun updateViewportTabletFlag(isTablet: Boolean) {
@@ -550,11 +572,13 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             appCatalogRepository.setIconOverride(spec)
             val oldPath = previous?.customImagePath
-            if (!oldPath.isNullOrBlank() && oldPath != spec.customImagePath) {
-                iconLoader.deleteCustomIconOverrideFile(oldPath)
+            withContext(dispatchers.io) {
+                if (!oldPath.isNullOrBlank() && oldPath != spec.customImagePath) {
+                    iconLoader.deleteCustomIconOverrideFile(oldPath)
+                }
+                iconLoader.evict(spec.component, activePack, previous)
+                iconLoader.evict(spec.component, activePack, spec)
             }
-            iconLoader.evict(spec.component, activePack, previous)
-            iconLoader.evict(spec.component, activePack, spec)
         }
     }
 
@@ -563,8 +587,10 @@ class HomeViewModel @Inject constructor(
         val activePack = uiState.value.settings.selectedIconPackPackage
         viewModelScope.launch {
             appCatalogRepository.clearIconOverride(key)
-            iconLoader.deleteCustomIconOverrideFile(previous?.customImagePath)
-            iconLoader.evict(key, activePack, previous)
+            withContext(dispatchers.io) {
+                iconLoader.deleteCustomIconOverrideFile(previous?.customImagePath)
+                iconLoader.evict(key, activePack, previous)
+            }
         }
     }
 
@@ -639,11 +665,16 @@ class HomeViewModel @Inject constructor(
 
     fun cycleWallpaperStyle(onChanged: ((WallpaperStyle) -> Unit)? = null) {
         viewModelScope.launch {
+            val customPath = uiState.value.settings.customWallpaperPath
+            val hasValidCustom = if (!customPath.isNullOrBlank()) {
+                withContext(dispatchers.io) {
+                    runCatching { File(customPath).let { it.isFile && it.length() > 0L } }.getOrDefault(false)
+                }
+            } else {
+                false
+            }
             var selectedNext: WallpaperStyle? = null
             settingsRepository.updateSettings { cur ->
-                val customPath = cur.customWallpaperPath
-                val hasValidCustom = !customPath.isNullOrBlank() &&
-                    runCatching { File(customPath).let { it.isFile && it.length() > 0L } }.getOrDefault(false)
                 val next = cur.nextWallpaperStyleInCycle(hasValidCustomWallpaper = hasValidCustom)
                 selectedNext = next
                 cur.copy(wallpaperStyle = next)

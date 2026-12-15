@@ -4,5 +4,9 @@
 -keepclassmembers class kotlinx.serialization.json.** { *** Companion; }
 -keepclasseswithmembers class kotlinx.serialization.json.** { kotlinx.serialization.KSerializer serializer(...); }
 -keep,includedescriptorclasses class app.aurora.launcher.**$$serializer { *; }
--keepclassmembers class app.aurora.launcher.** { *** Companion; }
--keepclasseswithmembers class app.aurora.launcher.** { kotlinx.serialization.KSerializer serializer(...); }
+-keepclassmembers @kotlinx.serialization.Serializable class app.aurora.launcher.** { *** Companion; }
+-keepclasseswithmembers @kotlinx.serialization.Serializable class app.aurora.launcher.** { kotlinx.serialization.KSerializer serializer(...); }
+-keepclassmembers class app.aurora.launcher.core.model.** { *** Companion; }
+-keepclassmembers class app.aurora.launcher.core.data.backup.** { *** Companion; }
+-keepclassmembers class app.aurora.launcher.core.data.repository.EncryptedBackupEnvelope { *** Companion; }
+-keepclassmembers class app.aurora.launcher.feature.settings.*Route { *** Companion; }

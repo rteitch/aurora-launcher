@@ -1049,4 +1049,39 @@ class HomeLayoutMetricsTest {
             ),
         )
     }
+
+    @Test
+    fun `bottom workspace reserve clears dock, search pill, and sleek page indicator without overlap`() {
+        val dock = HomeLayoutMetricsCalculator.computeDockMetrics(
+            safeWidthDp = 411f,
+            safeHeightDp = 840f,
+            preferredIconSizeDp = 60,
+            dockSlotCount = 4,
+            isTabletViewport = false,
+            isLandscapeCompactHeight = false,
+        )
+        val actualDockHeight = dock.iconSizeDp + 4f + dock.containerPaddingVerticalDp * 2f
+        val actualBottomStackHeight = actualDockHeight +
+            6f + HomeLayoutMetricsCalculator.BOTTOM_SEARCH_PILL_HEIGHT_DP +
+            6f + HomeLayoutMetricsCalculator.PAGE_INDICATOR_TOUCH_HEIGHT_DP +
+            10f // top 4dp + bottom 6dp padding
+
+        val reserved = HomeLayoutMetricsCalculator.computeWorkspaceBottomReserveDp(
+            dockMetrics = dock,
+            showDock = true,
+            showDockLabels = false,
+            showBottomSearchPill = true,
+            hasPageIndicator = true,
+            isLandscapeCompactHeight = false,
+            showEditBottomBar = false,
+        )
+        assertTrue(
+            "Bottom reserve ($reserved dp) must exceed full bottom stack ($actualBottomStackHeight dp) so page indicator never overlaps bottom icons",
+            reserved >= actualBottomStackHeight + 4f,
+        )
+        assertTrue(
+            "Page indicator visual capsule stays sleek (<= 20dp)",
+            HomeLayoutMetricsCalculator.PAGE_INDICATOR_VISUAL_HEIGHT_DP <= 20f,
+        )
+    }
 }

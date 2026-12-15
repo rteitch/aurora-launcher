@@ -430,98 +430,100 @@ fun AuroraLauncherTheme(
     }
     val effectiveReduceMotion = reduceMotionOverride ?: systemReduceMotion
 
-    val materialScheme: ColorScheme = if (useDark) {
-        val primaryContainerColor = if (wallpaperAdaptiveAccent) {
-            lerp(palette.surface, palette.accent, 0.22f)
+    val materialScheme: ColorScheme = remember(useDark, palette, inverseAccent, wallpaperAdaptiveAccent) {
+        if (useDark) {
+            val primaryContainerColor = if (wallpaperAdaptiveAccent) {
+                lerp(palette.surface, palette.accent, 0.22f)
+            } else {
+                Color(0xFF133A52)
+            }
+            val onPrimaryContainerColor = if (wallpaperAdaptiveAccent) {
+                palette.onSurface
+            } else {
+                Color(0xFFD4F0FF)
+            }
+            darkColorScheme(
+                primary = palette.accent,
+                onPrimary = palette.onAccent,
+                primaryContainer = primaryContainerColor,
+                onPrimaryContainer = onPrimaryContainerColor,
+                inversePrimary = inverseAccent,
+                secondary = palette.onSurfaceSecondary,
+                onSecondary = palette.background,
+                secondaryContainer = Color(0xFF263244),
+                onSecondaryContainer = palette.onSurface,
+                tertiary = palette.accent,
+                onTertiary = palette.onAccent,
+                tertiaryContainer = primaryContainerColor,
+                onTertiaryContainer = onPrimaryContainerColor,
+                background = palette.background,
+                onBackground = palette.onBackground,
+                surface = palette.surface,
+                onSurface = palette.onSurface,
+                surfaceVariant = palette.surfaceVariant,
+                onSurfaceVariant = palette.onSurfaceSecondary,
+                surfaceTint = palette.accent,
+                inverseSurface = Color(0xFFF6F5F0),
+                inverseOnSurface = Color(0xFF11161F),
+                surfaceContainerLowest = Color(0xFF080B10),
+                surfaceContainerLow = Color(0xFF101620),
+                surfaceContainer = palette.surface,
+                surfaceContainerHigh = Color(0xFF1A2230),
+                surfaceContainerHighest = palette.surfaceVariant,
+                outline = palette.outline,
+                outlineVariant = Color(0xFF2E3A4D),
+                error = palette.error,
+                onError = Color(0xFF4A0904),
+                errorContainer = Color(0xFF5C1410),
+                onErrorContainer = Color(0xFFFFDAD6),
+            )
         } else {
-            Color(0xFF133A52)
+            val primaryContainerColor = if (wallpaperAdaptiveAccent) {
+                lerp(palette.surface, palette.accent, 0.14f)
+            } else {
+                Color(0xFFD4EAF7)
+            }
+            val onPrimaryContainerColor = if (wallpaperAdaptiveAccent) {
+                palette.onSurface
+            } else {
+                Color(0xFF073A57)
+            }
+            lightColorScheme(
+                primary = palette.accent,
+                onPrimary = palette.onAccent,
+                primaryContainer = primaryContainerColor,
+                onPrimaryContainer = onPrimaryContainerColor,
+                inversePrimary = inverseAccent,
+                secondary = palette.onSurfaceSecondary,
+                onSecondary = Color(0xFFFFFFFF),
+                secondaryContainer = Color(0xFFE2E0D6),
+                onSecondaryContainer = palette.onSurface,
+                tertiary = palette.accent,
+                onTertiary = palette.onAccent,
+                tertiaryContainer = primaryContainerColor,
+                onTertiaryContainer = onPrimaryContainerColor,
+                background = palette.background,
+                onBackground = palette.onBackground,
+                surface = palette.surface,
+                onSurface = palette.onSurface,
+                surfaceVariant = palette.surfaceVariant,
+                onSurfaceVariant = palette.onSurfaceSecondary,
+                surfaceTint = palette.accent,
+                inverseSurface = Color(0xFF161D29),
+                inverseOnSurface = Color(0xFFF2F4F8),
+                surfaceContainerLowest = Color(0xFFFFFFFF),
+                surfaceContainerLow = Color(0xFFFAF9F5),
+                surfaceContainer = palette.background,
+                surfaceContainerHigh = palette.surface,
+                surfaceContainerHighest = palette.surfaceVariant,
+                outline = palette.outline,
+                outlineVariant = Color(0xFFC7C5BC),
+                error = palette.error,
+                onError = Color(0xFFFFFFFF),
+                errorContainer = Color(0xFFFADBD8),
+                onErrorContainer = Color(0xFF7A1710),
+            )
         }
-        val onPrimaryContainerColor = if (wallpaperAdaptiveAccent) {
-            palette.onSurface
-        } else {
-            Color(0xFFD4F0FF)
-        }
-        darkColorScheme(
-            primary = palette.accent,
-            onPrimary = palette.onAccent,
-            primaryContainer = primaryContainerColor,
-            onPrimaryContainer = onPrimaryContainerColor,
-            inversePrimary = inverseAccent,
-            secondary = palette.onSurfaceSecondary,
-            onSecondary = palette.background,
-            secondaryContainer = Color(0xFF263244),
-            onSecondaryContainer = palette.onSurface,
-            tertiary = palette.accent,
-            onTertiary = palette.onAccent,
-            tertiaryContainer = primaryContainerColor,
-            onTertiaryContainer = onPrimaryContainerColor,
-            background = palette.background,
-            onBackground = palette.onBackground,
-            surface = palette.surface,
-            onSurface = palette.onSurface,
-            surfaceVariant = palette.surfaceVariant,
-            onSurfaceVariant = palette.onSurfaceSecondary,
-            surfaceTint = palette.accent,
-            inverseSurface = Color(0xFFF6F5F0),
-            inverseOnSurface = Color(0xFF11161F),
-            surfaceContainerLowest = Color(0xFF080B10),
-            surfaceContainerLow = Color(0xFF101620),
-            surfaceContainer = palette.surface,
-            surfaceContainerHigh = Color(0xFF1A2230),
-            surfaceContainerHighest = palette.surfaceVariant,
-            outline = palette.outline,
-            outlineVariant = Color(0xFF2E3A4D),
-            error = palette.error,
-            onError = Color(0xFF4A0904),
-            errorContainer = Color(0xFF5C1410),
-            onErrorContainer = Color(0xFFFFDAD6),
-        )
-    } else {
-        val primaryContainerColor = if (wallpaperAdaptiveAccent) {
-            lerp(palette.surface, palette.accent, 0.14f)
-        } else {
-            Color(0xFFD4EAF7)
-        }
-        val onPrimaryContainerColor = if (wallpaperAdaptiveAccent) {
-            palette.onSurface
-        } else {
-            Color(0xFF073A57)
-        }
-        lightColorScheme(
-            primary = palette.accent,
-            onPrimary = palette.onAccent,
-            primaryContainer = primaryContainerColor,
-            onPrimaryContainer = onPrimaryContainerColor,
-            inversePrimary = inverseAccent,
-            secondary = palette.onSurfaceSecondary,
-            onSecondary = Color(0xFFFFFFFF),
-            secondaryContainer = Color(0xFFE2E0D6),
-            onSecondaryContainer = palette.onSurface,
-            tertiary = palette.accent,
-            onTertiary = palette.onAccent,
-            tertiaryContainer = primaryContainerColor,
-            onTertiaryContainer = onPrimaryContainerColor,
-            background = palette.background,
-            onBackground = palette.onBackground,
-            surface = palette.surface,
-            onSurface = palette.onSurface,
-            surfaceVariant = palette.surfaceVariant,
-            onSurfaceVariant = palette.onSurfaceSecondary,
-            surfaceTint = palette.accent,
-            inverseSurface = Color(0xFF161D29),
-            inverseOnSurface = Color(0xFFF2F4F8),
-            surfaceContainerLowest = Color(0xFFFFFFFF),
-            surfaceContainerLow = Color(0xFFFAF9F5),
-            surfaceContainer = palette.background,
-            surfaceContainerHigh = palette.surface,
-            surfaceContainerHighest = palette.surfaceVariant,
-            outline = palette.outline,
-            outlineVariant = Color(0xFFC7C5BC),
-            error = palette.error,
-            onError = Color(0xFFFFFFFF),
-            errorContainer = Color(0xFFFADBD8),
-            onErrorContainer = Color(0xFF7A1710),
-        )
     }
 
     CompositionLocalProvider(

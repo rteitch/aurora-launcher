@@ -77,6 +77,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -155,8 +156,10 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -292,29 +295,38 @@ class WidgetPickerViewModel @Inject constructor(
     private val settingsRepository: LauncherSettingsRepository,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(WidgetPickerUiState())
-    val uiState: StateFlow<WidgetPickerUiState> = _uiState.asStateFlow()
+    private data class PickerLocalState(
+        val isLoading: Boolean = true,
+        val query: String = "",
+        val candidates: List<WidgetProviderCandidate> = emptyList(),
+    )
+
+    private val localState = MutableStateFlow(PickerLocalState())
+    val uiState: StateFlow<WidgetPickerUiState> = combine(
+        localState,
+        settingsRepository.settings,
+    ) { local, s ->
+        WidgetPickerUiState(
+            isLoading = local.isLoading,
+            query = local.query,
+            candidates = local.candidates,
+            showSmartGlanceCandidate = !s.showSmartHeaderOnPage1,
+            desktopLocked = s.desktopLocked,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = WidgetPickerUiState(),
+    )
+
     private var lastGridSpec: GridSpec = GridSpec(4, 6, 4)
     private var loadProvidersJob: Job? = null
-
-    init {
-        viewModelScope.launch {
-            settingsRepository.settings.collect { s ->
-                _uiState.update {
-                    it.copy(
-                        showSmartGlanceCandidate = !s.showSmartHeaderOnPage1,
-                        desktopLocked = s.desktopLocked,
-                    )
-                }
-            }
-        }
-    }
 
     fun restoreSmartHeader(
         gridSpec: GridSpec = lastGridSpec,
         onComplete: () -> Unit,
     ) {
-        if (_uiState.value.desktopLocked) {
+        if (uiState.value.desktopLocked) {
             onComplete()
             return
         }
@@ -329,11 +341,11 @@ class WidgetPickerViewModel @Inject constructor(
         lastGridSpec = gridSpec
         loadProvidersJob?.cancel()
         loadProvidersJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            localState.update { it.copy(isLoading = true) }
             val providers = runCatching {
                 hostManager.listInstalledProviders(gridSpec)
             }.getOrDefault(emptyList())
-            _uiState.update {
+            localState.update {
                 it.copy(
                     isLoading = false,
                     candidates = providers,
@@ -343,7 +355,7 @@ class WidgetPickerViewModel @Inject constructor(
     }
 
     fun updateQuery(query: String) {
-        _uiState.update { it.copy(query = query) }
+        localState.update { it.copy(query = query) }
     }
 
     fun commitPlacedWidget(
@@ -353,7 +365,7 @@ class WidgetPickerViewModel @Inject constructor(
         gridSpec: GridSpec,
         onComplete: (Boolean) -> Unit,
     ) {
-        if (_uiState.value.desktopLocked) {
+        if (uiState.value.desktopLocked) {
             hostManager.deleteWidgetId(appWidgetId)
             onComplete(false)
             return
@@ -385,15 +397,18 @@ fun WidgetPickerOverlay(
     preferredPageId: PageId?,
     onDismiss: () -> Unit,
     onShowMessage: (String) -> Unit,
-    viewModel: WidgetPickerViewModel = hiltViewModel(),
+    viewModel: WidgetPickerViewModel? = null,
 ) {
-    LaunchedEffect(visible) {
-        if (!visible) {
-            viewModel.updateQuery("")
+    if (!visible) return
+
+    val resolvedViewModel = viewModel ?: hiltViewModel()
+
+    DisposableEffect(resolvedViewModel) {
+        onDispose {
+            resolvedViewModel.updateQuery("")
+            resolvedViewModel.hostManager.clearPreviewCache()
         }
     }
-
-    if (!visible) return
 
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -414,7 +429,7 @@ fun WidgetPickerOverlay(
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
         localQuery = TextFieldValue("")
-        viewModel.updateQuery("")
+        resolvedViewModel.updateQuery("")
         onDismiss()
     }
     val latestDismissWithClear by rememberUpdatedState(dismissWithClear)
@@ -460,7 +475,7 @@ fun WidgetPickerOverlay(
 
     LaunchedEffect(Unit) {
         dragOffsetY.snapTo(0f)
-        viewModel.updateQuery(localQuery.text)
+        resolvedViewModel.updateQuery(localQuery.text)
         runCatching { focusRequester.requestFocus() }
     }
 
@@ -476,7 +491,7 @@ fun WidgetPickerOverlay(
         }
     }
 
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val state by resolvedViewModel.uiState.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
     val configuration = LocalConfiguration.current
     val pickerColumns = resolveWidgetPickerColumns(
@@ -499,7 +514,7 @@ fun WidgetPickerOverlay(
     var selectedCategory by rememberSaveable { mutableStateOf(WidgetCategoryFilter.ALL) }
 
     LaunchedEffect(gridSpec) {
-        viewModel.loadProviders(gridSpec)
+        resolvedViewModel.loadProviders(gridSpec)
     }
 
     var pendingCandidate by remember { mutableStateOf<WidgetProviderCandidate?>(null) }
@@ -513,12 +528,12 @@ fun WidgetPickerOverlay(
         pendingCandidate = null
         pendingWidgetId = -1
         if (result.resultCode == Activity.RESULT_OK && cand != null && wId > 0) {
-            viewModel.commitPlacedWidget(cand, wId, preferredPageId, gridSpec) { ok ->
+            resolvedViewModel.commitPlacedWidget(cand, wId, preferredPageId, gridSpec) { ok ->
                 onShowMessage(if (ok) addedNotice else fullNotice)
                 dismissWithClear()
             }
         } else if (wId > 0) {
-            viewModel.hostManager.deleteWidgetId(wId)
+            resolvedViewModel.hostManager.deleteWidgetId(wId)
         }
     }
 
@@ -528,10 +543,10 @@ fun WidgetPickerOverlay(
         val cand = pendingCandidate
         val wId = pendingWidgetId
         if (result.resultCode == Activity.RESULT_OK && cand != null && wId > 0) {
-            val configIntent = viewModel.hostManager.createConfigurationIntent(wId)
+            val configIntent = resolvedViewModel.hostManager.createConfigurationIntent(wId)
             if (configIntent != null) {
                 runCatching { configLauncher.launch(configIntent) }.onFailure {
-                    viewModel.hostManager.deleteWidgetId(wId)
+                    resolvedViewModel.hostManager.deleteWidgetId(wId)
                     pendingCandidate = null
                     pendingWidgetId = -1
                     onShowMessage(errorNotice)
@@ -539,13 +554,13 @@ fun WidgetPickerOverlay(
             } else {
                 pendingCandidate = null
                 pendingWidgetId = -1
-                viewModel.commitPlacedWidget(cand, wId, preferredPageId, gridSpec) { ok ->
+                resolvedViewModel.commitPlacedWidget(cand, wId, preferredPageId, gridSpec) { ok ->
                     onShowMessage(if (ok) addedNotice else fullNotice)
                     dismissWithClear()
                 }
             }
         } else {
-            if (wId > 0) viewModel.hostManager.deleteWidgetId(wId)
+            if (wId > 0) resolvedViewModel.hostManager.deleteWidgetId(wId)
             pendingCandidate = null
             pendingWidgetId = -1
         }
@@ -695,7 +710,7 @@ fun WidgetPickerOverlay(
                     val textChanged = next.text != localQuery.text
                     localQuery = next
                     if (textChanged) {
-                        viewModel.updateQuery(next.text)
+                        resolvedViewModel.updateQuery(next.text)
                     }
                 },
                 placeholder = stringResource(R.string.widgets_search_placeholder),
@@ -707,7 +722,7 @@ fun WidgetPickerOverlay(
                 },
                 onClear = {
                     localQuery = TextFieldValue("")
-                    viewModel.updateQuery("")
+                    resolvedViewModel.updateQuery("")
                 },
                 clearContentDescription = stringResource(R.string.action_clear),
                 modifier = Modifier.fillMaxWidth(),
@@ -831,7 +846,7 @@ fun WidgetPickerOverlay(
                                         if (state.desktopLocked) {
                                             onShowMessage(lockedNotice)
                                         } else {
-                                            viewModel.restoreSmartHeader(gridSpec) {
+                                            resolvedViewModel.restoreSmartHeader(gridSpec) {
                                                 onShowMessage(addedNotice)
                                                 dismissWithClear()
                                             }
@@ -854,28 +869,28 @@ fun WidgetPickerOverlay(
                             items(list, key = { it.provider.asCompactKey() }) { candidate ->
                                 WidgetCandidateCard(
                                     candidate = candidate,
-                                    hostManager = viewModel.hostManager,
+                                    hostManager = resolvedViewModel.hostManager,
                                     onAddWidget = {
                                         if (state.desktopLocked) {
                                             onShowMessage(lockedNotice)
                                             return@WidgetCandidateCard
                                         }
-                                        val allocated = viewModel.hostManager.allocateWidgetId()
+                                        val allocated = resolvedViewModel.hostManager.allocateWidgetId()
                                         if (allocated > 0) {
-                                            val boundNow = viewModel.hostManager.bindWidgetIfAllowed(allocated, candidate)
+                                            val boundNow = resolvedViewModel.hostManager.bindWidgetIfAllowed(allocated, candidate)
                                             if (boundNow) {
-                                                val cfg = viewModel.hostManager.createConfigurationIntent(allocated)
+                                                val cfg = resolvedViewModel.hostManager.createConfigurationIntent(allocated)
                                                 if (cfg != null) {
                                                     pendingCandidate = candidate
                                                     pendingWidgetId = allocated
                                                     runCatching { configLauncher.launch(cfg) }.onFailure {
-                                                        viewModel.hostManager.deleteWidgetId(allocated)
+                                                        resolvedViewModel.hostManager.deleteWidgetId(allocated)
                                                         pendingCandidate = null
                                                         pendingWidgetId = -1
                                                         onShowMessage(errorNotice)
                                                     }
                                                 } else {
-                                                    viewModel.commitPlacedWidget(
+                                                    resolvedViewModel.commitPlacedWidget(
                                                         candidate,
                                                         allocated,
                                                         preferredPageId,
@@ -888,9 +903,9 @@ fun WidgetPickerOverlay(
                                             } else {
                                                 pendingCandidate = candidate
                                                 pendingWidgetId = allocated
-                                                val bindIntent = viewModel.hostManager.createBindWidgetIntent(allocated, candidate)
+                                                val bindIntent = resolvedViewModel.hostManager.createBindWidgetIntent(allocated, candidate)
                                                 runCatching { bindLauncher.launch(bindIntent) }.onFailure {
-                                                    viewModel.hostManager.deleteWidgetId(allocated)
+                                                    resolvedViewModel.hostManager.deleteWidgetId(allocated)
                                                     pendingCandidate = null
                                                     pendingWidgetId = -1
                                                     onShowMessage(errorNotice)
@@ -1032,7 +1047,7 @@ private fun WidgetCandidateCard(
                     bitmap = appIconImage,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.High,
+                    filterQuality = FilterQuality.Medium,
                     modifier = Modifier
                         .size(22.dp)
                         .clip(RoundedCornerShape(5.dp)),
@@ -1064,7 +1079,7 @@ private fun WidgetCandidateCard(
                     bitmap = previewImage,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.High,
+                    filterQuality = FilterQuality.Medium,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -1077,7 +1092,7 @@ private fun WidgetCandidateCard(
                             bitmap = appIconImage,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
-                            filterQuality = FilterQuality.High,
+                            filterQuality = FilterQuality.Medium,
                             modifier = Modifier
                                 .size(32.dp)
                                 .clip(RoundedCornerShape(6.dp)),
@@ -1197,10 +1212,14 @@ fun WidgetHostSlot(
     var locallyConfigured by remember(widget.id, widget.appWidgetId.value, widget.status) {
         mutableStateOf(false)
     }
-    var hostViewUnavailable by remember(widget.id, widget.appWidgetId.value, widget.status, locallyConfigured) {
+    var providerInfoCheckEpoch by remember(widget.appWidgetId.value) { mutableIntStateOf(0) }
+    val cachedProviderInfo = remember(widget.appWidgetId.value, providerInfoCheckEpoch) {
+        hostManager.getProviderInfo(widget.appWidgetId.value)
+    }
+    var hostViewUnavailable by remember(widget.id, widget.appWidgetId.value, widget.status, locallyConfigured, cachedProviderInfo) {
         mutableStateOf(
             (widget.status == WidgetStatus.ACTIVE || locallyConfigured) &&
-                hostManager.getProviderInfo(widget.appWidgetId.value) == null,
+                cachedProviderInfo == null,
         )
     }
 
@@ -1209,7 +1228,7 @@ fun WidgetHostSlot(
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             locallyConfigured = true
-            hostViewUnavailable = hostManager.getProviderInfo(widget.appWidgetId.value) == null
+            providerInfoCheckEpoch += 1
             onWidgetConfigured?.invoke(widget.appWidgetId)
         }
     }
@@ -1385,8 +1404,12 @@ fun WidgetHostSlot(
 
             else -> {
                 key(widget.appWidgetId.value) {
+                    val lastAppliedSizeRef = remember(widget.appWidgetId.value) {
+                        arrayOfNulls<Triple<Int, Int, GridSpec>>(1)
+                    }
                     AndroidView(
                         factory = { ctx ->
+                            lastAppliedSizeRef[0] = null
                             val created = hostManager.createHostView(ctx, widget.appWidgetId.value, errorText)
                             if (created == null) {
                                 hostViewUnavailable = true
@@ -1398,17 +1421,22 @@ fun WidgetHostSlot(
                         update = { view ->
                             (view as? app.aurora.launcher.core.platform.SafeAppWidgetHostView)
                                 ?.setDragFrozen(isDragging || isEditMode)
-                            (view as? android.appwidget.AppWidgetHostView)?.let { hostView ->
-                                hostManager.updateWidgetSize(
-                                    view = hostView,
-                                    appWidgetId = widget.appWidgetId.value,
-                                    spanX = widget.spanX,
-                                    spanY = widget.spanY,
-                                    gridSpec = gridSpec,
-                                )
+                            val desiredSize = Triple(widget.spanX, widget.spanY, gridSpec)
+                            if (lastAppliedSizeRef[0] != desiredSize) {
+                                (view as? android.appwidget.AppWidgetHostView)?.let { hostView ->
+                                    lastAppliedSizeRef[0] = desiredSize
+                                    hostManager.updateWidgetSize(
+                                        view = hostView,
+                                        appWidgetId = widget.appWidgetId.value,
+                                        spanX = widget.spanX,
+                                        spanY = widget.spanY,
+                                        gridSpec = gridSpec,
+                                    )
+                                }
                             }
                         },
                         onRelease = { view ->
+                            lastAppliedSizeRef[0] = null
                             (view as? app.aurora.launcher.core.platform.SafeAppWidgetHostView)
                                 ?.setDragFrozen(false)
                         },

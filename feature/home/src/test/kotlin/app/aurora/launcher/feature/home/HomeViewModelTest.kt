@@ -1,5 +1,6 @@
 package app.aurora.launcher.feature.home
 
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppSwipeActionType
 import app.aurora.launcher.core.model.ComponentKey
@@ -50,6 +51,11 @@ import org.junit.Test
 class HomeViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private val testDispatchers = AuroraDispatchers(
+        io = testDispatcher,
+        default = testDispatcher,
+        main = testDispatcher,
+    )
 
     private val keyA = ComponentKey("app.test.a", "MainActivity", 0L)
     private val keyB = ComponentKey("app.test.b", "MainActivity", 0L)
@@ -111,6 +117,7 @@ class HomeViewModelTest {
             widgetHostManager = AppWidgetHostManager(),
             iconLoader = iconLoader,
             iconPackGateway = iconPackGateway,
+            dispatchers = testDispatchers,
         )
     }
 

@@ -15,12 +15,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,16 +31,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -52,11 +58,14 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import app.aurora.launcher.core.data.usecase.LaunchTarget
 import app.aurora.launcher.core.designsystem.AuroraLauncherTheme
+import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
+import app.aurora.launcher.core.designsystem.ProceduralWallpaperModalBackdrop
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.DoubleTapAction
@@ -66,10 +75,12 @@ import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.ShellOverlay
 import app.aurora.launcher.core.model.ViewportClassifier
 import app.aurora.launcher.core.model.WallpaperStyle
+import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.BiometricAuthGateway
+import app.aurora.launcher.core.platform.LocalIconCacheEpoch
 import app.aurora.launcher.core.platform.SystemWallpaperParallax
-import app.aurora.launcher.core.platform.rememberDepthTiltState
+import app.aurora.launcher.core.platform.rememberDepthTiltStateHolder
 import app.aurora.launcher.receiver.AuroraDeviceAdminReceiver
 import app.aurora.launcher.feature.applibrary.AppLibraryPage
 import app.aurora.launcher.feature.controlpanel.ControlPanelOverlay
@@ -83,30 +94,44 @@ import app.aurora.launcher.feature.spotlight.SpotlightOverlay
 import app.aurora.launcher.feature.widgets.WidgetHostSlot
 import app.aurora.launcher.feature.widgets.WidgetPickerOverlay
 import app.aurora.launcher.feature.widgets.WidgetStackSlot
+import dagger.Lazy
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 @AndroidEntryPoint
-class LauncherActivity : AppCompatActivity() {
+class LauncherActivity : FragmentActivity() {
 
     @Inject
-    lateinit var appWidgetHostManager: AppWidgetHostManager
+    lateinit var appWidgetHostManagerProvider: Lazy<AppWidgetHostManager>
 
     @Inject
-    lateinit var biometricAuthGateway: BiometricAuthGateway
+    lateinit var biometricAuthGatewayProvider: Lazy<BiometricAuthGateway>
 
     private val shellViewModel: LauncherShellViewModel by viewModels()
+    private val widgetHostLifecycleAttached = AtomicBoolean(false)
+
+    internal fun updateWidgetHostActive(hasWidgets: Boolean) {
+        if (!hasWidgets && !widgetHostLifecycleAttached.get()) return
+        val manager = appWidgetHostManagerProvider.get()
+        if (widgetHostLifecycleAttached.compareAndSet(false, true)) {
+            lifecycle.addObserver(manager)
+        }
+        manager.setHasActiveWidgets(hasWidgets)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        lifecycle.addObserver(appWidgetHostManager)
 
         setContent {
             LauncherShell(
                 activity = this,
                 viewModel = shellViewModel,
-                biometricAuthGateway = biometricAuthGateway,
+                biometricAuthGatewayProvider = biometricAuthGatewayProvider,
+                onWorkspaceHasWidgetsChanged = ::updateWidgetHostActive,
             )
         }
     }
@@ -130,18 +155,26 @@ class LauncherActivity : AppCompatActivity() {
 
 @Composable
 private fun LauncherShell(
-    activity: AppCompatActivity,
+    activity: FragmentActivity,
     viewModel: LauncherShellViewModel,
-    biometricAuthGateway: BiometricAuthGateway,
+    biometricAuthGatewayProvider: Lazy<BiometricAuthGateway>,
+    onWorkspaceHasWidgetsChanged: (Boolean) -> Unit,
 ) {
-    var resumeTick by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(Unit) {
         viewModel.onActivityResumed()
-        resumeTick += 1
         onPauseOrDispose {}
     }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    val hasWorkspaceWidgets = remember(state.workspace) {
+        state.workspace?.pages?.any { page ->
+            page.items.any { it is WorkspaceItem.Widget || it is WorkspaceItem.WidgetStack }
+        } == true
+    }
+    LaunchedEffect(hasWorkspaceWidgets) {
+        onWorkspaceHasWidgetsChanged(hasWorkspaceWidgets)
+    }
     val config = LocalConfiguration.current
     val resources = LocalResources.current
     val isTabletViewport = ViewportClassifier.isTabletViewport(
@@ -176,13 +209,13 @@ private fun LauncherShell(
     val roleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) {
-        viewModel.onActivityResumed()
+        viewModel.onActivityResumed(force = true)
     }
 
     val biometricRequest by viewModel.biometricPromptFlow.collectAsStateWithLifecycle()
     LaunchedEffect(biometricRequest) {
         val req = biometricRequest ?: return@LaunchedEffect
-        val authenticated = biometricAuthGateway.authenticate(
+        val authenticated = biometricAuthGatewayProvider.get().authenticate(
             activity = activity,
             title = req.title,
             subtitle = req.subtitle,
@@ -250,8 +283,9 @@ private fun LauncherShell(
     }
 
     val authenticateBiometric: suspend (String, String) -> Boolean = { title, subtitle ->
-        if (biometricAuthGateway.isAuthenticationAvailable()) {
-            biometricAuthGateway.authenticate(
+        val gateway = biometricAuthGatewayProvider.get()
+        if (gateway.isAuthenticationAvailable()) {
+            gateway.authenticate(
                 activity = activity,
                 title = title,
                 subtitle = subtitle,
@@ -272,11 +306,11 @@ private fun LauncherShell(
         val view = LocalView.current
         val density = LocalDensity.current
         var isOnAppLibraryPage by remember { mutableStateOf(false) }
-        var wallpaperParallaxFraction by remember { mutableFloatStateOf(0f) }
+        val wallpaperParallaxState = remember { mutableFloatStateOf(0f) }
 
         LaunchedEffect(state.settings.wallpaperParallaxEnabled) {
             if (!state.settings.wallpaperParallaxEnabled) {
-                wallpaperParallaxFraction = 0f
+                wallpaperParallaxState.floatValue = 0f
             }
         }
 
@@ -287,7 +321,7 @@ private fun LauncherShell(
             state.overlay is ShellOverlay.ControlPanel ||
             state.overlay is ShellOverlay.WidgetPicker
 
-        val depthTilt = rememberDepthTiltState(
+        val depthTiltState = rememberDepthTiltStateHolder(
             enabled = state.isReady &&
                 state.settings.onboardingCompleted &&
                 state.settings.depthEffectEnabled &&
@@ -295,6 +329,7 @@ private fun LauncherShell(
                 !state.settings.potatoModeEnabled &&
                 !reduceMotion &&
                 state.overlay == ShellOverlay.None &&
+                !isBlurOverlayOpen &&
                 !isOnAppLibraryPage,
         )
 
@@ -326,8 +361,12 @@ private fun LauncherShell(
         val showSystemWallpaper = state.isReady && state.settings.onboardingCompleted && isSystemWallpaper
 
         if (!view.isInEditMode) {
-            // Keyed effects avoid re-applying window flags/drawables on every tilt sensor frame.
-            LaunchedEffect(view, useDarkBarIcons, shouldHideStatusBar, resumeTick) {
+            // Track last-applied window/insets configuration so resume never triggers redundant DecorView invalidation or IPCs.
+            val lastAppliedBars = remember { arrayOfNulls<Pair<Boolean, Boolean>>(1) }
+            LaunchedEffect(view, useDarkBarIcons, shouldHideStatusBar) {
+                val target = useDarkBarIcons to shouldHideStatusBar
+                if (lastAppliedBars[0] == target) return@LaunchedEffect
+                lastAppliedBars[0] = target
                 val controller = WindowCompat.getInsetsController(activity.window, view)
                 controller.isAppearanceLightStatusBars = useDarkBarIcons
                 controller.isAppearanceLightNavigationBars = useDarkBarIcons
@@ -351,7 +390,12 @@ private fun LauncherShell(
                 }
             }
 
-            LaunchedEffect(showSystemWallpaper, palette.background, resumeTick) {
+            val lastAppliedWindowBg = remember { arrayOfNulls<Pair<Boolean, Int>>(1) }
+            val backgroundArgb = palette.background.toArgb()
+            LaunchedEffect(showSystemWallpaper, backgroundArgb) {
+                val target = showSystemWallpaper to backgroundArgb
+                if (lastAppliedWindowBg[0] == target) return@LaunchedEffect
+                lastAppliedWindowBg[0] = target
                 val win = activity.window
                 if (showSystemWallpaper) {
                     win.setFormat(PixelFormat.TRANSLUCENT)
@@ -359,7 +403,7 @@ private fun LauncherShell(
                     win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
                 } else {
                     win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-                    win.setBackgroundDrawable(ColorDrawable(palette.background.toArgb()))
+                    win.setBackgroundDrawable(ColorDrawable(backgroundArgb))
                 }
             }
 
@@ -370,19 +414,45 @@ private fun LauncherShell(
             }
             LaunchedEffect(
                 showSystemWallpaper,
-                visibleSystemWallpaperPages,
-                wallpaperParallaxFraction,
                 state.settings.wallpaperParallaxEnabled,
-                resumeTick,
+                visibleSystemWallpaperPages,
             ) {
                 if (showSystemWallpaper) {
-                    SystemWallpaperParallax.dispatchOffset(
-                        context = activity,
-                        windowToken = activity.window?.decorView?.windowToken,
-                        pageCount = visibleSystemWallpaperPages,
-                        parallaxFraction = wallpaperParallaxFraction,
-                        parallaxEnabled = state.settings.wallpaperParallaxEnabled,
-                    )
+                    withContext(Dispatchers.IO) {
+                        SystemWallpaperParallax.updateOffsetSteps(
+                            context = activity,
+                            pageCount = visibleSystemWallpaperPages,
+                        )
+                    }
+                }
+            }
+            val systemWallpaperWindowToken = view.windowToken ?: activity.window?.decorView?.windowToken
+            LaunchedEffect(
+                showSystemWallpaper,
+                state.settings.wallpaperParallaxEnabled,
+                visibleSystemWallpaperPages,
+                systemWallpaperWindowToken,
+            ) {
+                if (!showSystemWallpaper) return@LaunchedEffect
+                val parallaxEnabled = state.settings.wallpaperParallaxEnabled
+                var lastDispatched = Float.NaN
+                snapshotFlow { wallpaperParallaxState.floatValue }.collect { rawFraction ->
+                    val normalizedOffset = ((rawFraction + 1f) * 0.5f).coerceIn(0f, 1f)
+                    if (!lastDispatched.isFinite() || abs(normalizedOffset - lastDispatched) >= 0.002f) {
+                        val token = view.windowToken ?: activity.window?.decorView?.windowToken
+                        if (token != null) {
+                            lastDispatched = normalizedOffset
+                            withContext(Dispatchers.IO) {
+                                SystemWallpaperParallax.dispatchOffsetOnly(
+                                    context = activity,
+                                    windowToken = token,
+                                    pageCount = visibleSystemWallpaperPages,
+                                    parallaxFraction = normalizedOffset,
+                                    parallaxEnabled = parallaxEnabled,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -395,14 +465,15 @@ private fun LauncherShell(
             ) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val win = activity.window
+                    val cappedBlurDp = overlayBlurDp.coerceAtMost(10)
                     val blurRadiusPx = if (
                         showSystemWallpaper &&
                         isBlurOverlayOpen &&
                         state.glassTier != GlassTier.TIER_C_SOLID &&
-                        overlayBlurDp > 0 &&
+                        cappedBlurDp > 0 &&
                         runCatching { activity.windowManager.isCrossWindowBlurEnabled }.getOrDefault(false)
                     ) {
-                        (overlayBlurDp * density.density).roundToInt()
+                        (cappedBlurDp * density.density).roundToInt()
                     } else {
                         0
                     }
@@ -427,53 +498,71 @@ private fun LauncherShell(
             return@AuroraLauncherTheme
         }
 
-        val backdropBlurModifier = if (
-            !isSystemWallpaper &&
-            isBlurOverlayOpen &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            state.glassTier != GlassTier.TIER_C_SOLID &&
-            overlayBlurDp > 0
-        ) {
-            Modifier.blur(overlayBlurDp.dp)
-        } else {
-            Modifier
-        }
-
         val shouldRecessHome = state.settings.depthEffectEnabled &&
             !reduceMotion &&
             !state.settings.potatoModeEnabled &&
             isBlurOverlayOpen
-        val homeDepthScale by animateFloatAsState(
+        val homeDepthScaleState = animateFloatAsState(
             targetValue = if (shouldRecessHome) 0.955f else 1f,
             animationSpec = tween(durationMillis = 200),
             label = "homeDepthScale",
         )
-        val homeDepthScrimAlpha by animateFloatAsState(
+        val homeDepthScrimAlphaState = animateFloatAsState(
             targetValue = if (shouldRecessHome) 0.14f else 0f,
             animationSpec = tween(durationMillis = 200),
             label = "homeDepthScrimAlpha",
         )
+        val modalBackdropBlurAllowed = !isSystemWallpaper &&
+            !state.settings.potatoModeEnabled &&
+            state.glassTier != GlassTier.TIER_C_SOLID &&
+            overlayBlurDp > 0
+        val modalBackdropBlurAllowedState = rememberUpdatedState(modalBackdropBlurAllowed)
+        val isBlurOverlayOpenState = rememberUpdatedState(isBlurOverlayOpen)
+        val shouldRecessHomeState = rememberUpdatedState(shouldRecessHome)
+        val modalBackdropAlphaProvider = remember(homeDepthScrimAlphaState) {
+            {
+                if (!modalBackdropBlurAllowedState.value) {
+                    0f
+                } else if (shouldRecessHomeState.value || homeDepthScrimAlphaState.value > 0.001f) {
+                    (homeDepthScrimAlphaState.value / 0.14f).coerceIn(0f, 1f) * 0.90f
+                } else if (isBlurOverlayOpenState.value) {
+                    0.90f
+                } else {
+                    0f
+                }
+            }
+        }
 
+        val parallaxEnabledState = rememberUpdatedState(state.settings.wallpaperParallaxEnabled)
+        val parallaxFractionProvider = remember(wallpaperParallaxState) {
+            { if (parallaxEnabledState.value) wallpaperParallaxState.floatValue else 0f }
+        }
+        val tiltXProvider = remember(depthTiltState) {
+            { depthTiltState.value.tiltX }
+        }
+        val tiltYProvider = remember(depthTiltState) {
+            { depthTiltState.value.tiltY }
+        }
+
+        val iconCacheEpoch by viewModel.iconLoader.cacheEpoch.collectAsState()
+
+        CompositionLocalProvider(LocalIconCacheEpoch provides iconCacheEpoch.toLong()) {
         Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(backdropBlurModifier),
-            ) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 ProceduralWallpaperCanvas(
                     style = state.settings.wallpaperStyle,
                     customWallpaperPath = state.settings.customWallpaperPath,
                     potatoMode = state.settings.potatoModeEnabled,
                     dimAlpha = state.settings.wallpaperDimAlpha,
-                    parallaxFraction = if (state.settings.wallpaperParallaxEnabled) wallpaperParallaxFraction else 0f,
-                    tiltX = depthTilt.tiltX,
-                    tiltY = depthTilt.tiltY,
                     depthEffectEnabled = state.settings.depthEffectEnabled,
                     onCustomWallpaperMissing = {
                         viewModel.handleCustomWallpaperMissing(
                             resources.getString(R.string.settings_wallpaper_missing_fallback),
                         )
                     },
+                    parallaxFractionProvider = parallaxFractionProvider,
+                    tiltXProvider = tiltXProvider,
+                    tiltYProvider = tiltYProvider,
                 )
 
                 val currentGridSpec = state.workspace?.gridSpec ?: GridSpec(4, 6, 4)
@@ -483,18 +572,17 @@ private fun LauncherShell(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = homeDepthScale
-                            scaleY = homeDepthScale
+                            val s = homeDepthScaleState.value
+                            scaleX = s
+                            scaleY = s
                         },
                 ) {
                     HomeScreen(
                         isTabletViewport = isTabletViewport,
-                        isDefaultHome = state.isDefaultHome,
+                        isDefaultHome = if (state.isDefaultHomeResolved) state.isDefaultHome else true,
                         glassTier = state.glassTier,
                         badgeCounts = state.badgeCounts,
                         homeButtonSignal = state.homeButtonSignal,
-                        depthTiltX = depthTilt.tiltX,
-                        depthTiltY = depthTilt.tiltY,
                         onRequestSetDefaultHome = {
                             val intent = viewModel.buildRequestRoleIntent()
                             if (intent != null) {
@@ -518,7 +606,7 @@ private fun LauncherShell(
                         onDoubleTapAction = handleDoubleTapAction,
                         onAppLibraryPageChanged = { isOnAppLibraryPage = it },
                         onWallpaperParallaxChanged = { fraction ->
-                            wallpaperParallaxFraction = if (state.settings.wallpaperParallaxEnabled) fraction else 0f
+                            wallpaperParallaxState.floatValue = if (parallaxEnabledState.value) fraction else 0f
                         },
                         onOpenAppLibraryModal = viewModel::openAppLibraryModal,
                         iconOverrides = state.iconOverrides,
@@ -609,19 +697,39 @@ private fun LauncherShell(
                                 onLaunchAppWithBounds = launchWithBoundsHandler,
                             )
                         },
+                        depthTiltState = depthTiltState,
+                        wallpaperParallaxState = wallpaperParallaxState,
+                        isCustomWallpaperAvailable = state.isCustomWallpaperAvailable,
+                        systemWallpaperIsLight = state.systemWallpaperIsLight,
+                        suppressDockBackdropBlur = isBlurOverlayOpen,
                     )
                 }
             }
 
-            if (homeDepthScrimAlpha > 0.001f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = homeDepthScrimAlpha)),
-                )
-            }
+            ProceduralWallpaperModalBackdrop(
+                style = state.settings.wallpaperStyle,
+                dimAlpha = state.settings.wallpaperDimAlpha,
+                alphaProvider = modalBackdropAlphaProvider,
+                modifier = Modifier.fillMaxSize(),
+                customWallpaperPath = state.settings.customWallpaperPath,
+                potatoMode = state.settings.potatoModeEnabled,
+                parallaxFractionProvider = parallaxFractionProvider,
+                tiltXProvider = tiltXProvider,
+                tiltYProvider = tiltYProvider,
+            )
 
-            // Modal overlays
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val a = homeDepthScrimAlphaState.value
+                        if (a > 0.001f) {
+                            drawRect(Color.Black.copy(alpha = a))
+                        }
+                    },
+            )
+
+            // Modal overlays — strictly gated so hidden overlays instantiate zero ViewModels/collectors at cold start.
             val activeFolder = (state.overlay as? ShellOverlay.Folder)?.let {
                 viewModel.resolveFolderById(it.folderId)
             }
@@ -630,66 +738,90 @@ private fun LauncherShell(
                     viewModel.closeOverlay()
                 }
             }
-            FolderOverlayModal(
-                folder = activeFolder,
-                catalogByKey = state.catalogByKey,
-                badgeCounts = state.badgeCounts,
-                glassTier = state.glassTier,
-                iconSize = state.settings.iconSizeDp.coerceIn(52, 64).dp,
-                iconShape = state.settings.iconShape,
-                monochromeIcons = state.settings.monochromeIcons,
-                iconVisualStyle = state.settings.effectiveIconVisualStyle(),
-                iconPackPackage = state.settings.selectedIconPackPackage,
-                iconLoader = viewModel.iconLoader,
-                onDismiss = viewModel::closeOverlay,
-                onRenameFolder = viewModel::renameFolder,
-                onAppClick = launchHandler,
-                onRemoveChildFromFolder = viewModel::removeChildFromFolder,
-                onSortAlphabetically = { folderId ->
-                    viewModel.sortFolderAlphabetically(folderId)
-                    viewModel.showMessage(resources.getString(R.string.folder_sorted_notice))
-                },
-                onAddAppsToFolder = if (state.settings.desktopLocked) {
-                    null
+            var lastVisibleFolder by remember { mutableStateOf<WorkspaceItem.Folder?>(null) }
+            if (activeFolder != null) {
+                lastVisibleFolder = activeFolder
+            }
+            AnimatedVisibility(
+                visible = activeFolder != null,
+                enter = if (reduceMotion) {
+                    fadeIn(tween(80))
                 } else {
-                    { folderId, components ->
-                        viewModel.addAppsToFolder(folderId, components) { added ->
-                            if (added > 0) {
-                                viewModel.showMessage(
-                                    resources.getString(R.string.folder_added_apps_notice, added),
-                                )
+                    fadeIn(tween(150)) + scaleIn(AuroraMotion.folderSpring(), initialScale = 0.9f)
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(80))
+                } else {
+                    fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.92f)
+                },
+            ) {
+                DisposableEffect(Unit) {
+                    onDispose { lastVisibleFolder = null }
+                }
+                val folderToRender = activeFolder ?: lastVisibleFolder
+                if (folderToRender != null) {
+                    FolderOverlayModal(
+                        folder = folderToRender,
+                        catalogByKey = state.catalogByKey,
+                        badgeCounts = state.badgeCounts,
+                        glassTier = state.glassTier,
+                        iconSize = state.settings.iconSizeDp.coerceIn(52, 64).dp,
+                        iconShape = state.settings.iconShape,
+                        monochromeIcons = state.settings.monochromeIcons,
+                        iconVisualStyle = state.settings.effectiveIconVisualStyle(),
+                        iconPackPackage = state.settings.selectedIconPackPackage,
+                        iconLoader = viewModel.iconLoader,
+                        onDismiss = viewModel::closeOverlay,
+                        onRenameFolder = viewModel::renameFolder,
+                        onAppClick = launchHandler,
+                        onRemoveChildFromFolder = viewModel::removeChildFromFolder,
+                        onSortAlphabetically = { folderId ->
+                            viewModel.sortFolderAlphabetically(folderId)
+                            viewModel.showMessage(resources.getString(R.string.folder_sorted_notice))
+                        },
+                        onAddAppsToFolder = if (state.settings.desktopLocked) {
+                            null
+                        } else {
+                            { folderId, components ->
+                                viewModel.addAppsToFolder(folderId, components) { added ->
+                                    if (added > 0) {
+                                        viewModel.showMessage(
+                                            resources.getString(R.string.folder_added_apps_notice, added),
+                                        )
+                                    }
+                                }
                             }
-                        }
-                    }
-                },
-                iconOverrides = state.iconOverrides,
-                onOpenAppInfo = viewModel::openAppInfo,
-                onToggleAppHidden = viewModel::setAppHidden,
-                onToggleAppLocked = viewModel::setAppLocked,
-                onShareApp = { key, label ->
-                    viewModel.shareApp(
-                        key = key,
-                        label = label,
-                        formattedMessage = resources.getString(
-                            R.string.share_app_message,
-                            label,
-                            key.packageName,
-                        ),
+                        },
+                        iconOverrides = state.iconOverrides,
+                        onOpenAppInfo = viewModel::openAppInfo,
+                        onToggleAppHidden = viewModel::setAppHidden,
+                        onToggleAppLocked = viewModel::setAppLocked,
+                        onShareApp = { key, label ->
+                            viewModel.shareApp(
+                                key = key,
+                                label = label,
+                                formattedMessage = resources.getString(
+                                    R.string.share_app_message,
+                                    label,
+                                    key.packageName,
+                                ),
+                            )
+                        },
+                        onUninstallApp = viewModel::uninstallApp,
+                        onSetIconOverride = viewModel::setIconOverride,
+                        onClearIconOverride = viewModel::clearIconOverride,
+                        onQueryShortcuts = viewModel::queryShortcutsForApp,
+                        onLaunchShortcut = launchTargetHandler,
+                        onShowMessage = viewModel::showMessage,
+                        iconPackGateway = viewModel.iconPackGateway,
+                        onAuthenticateBiometric = authenticateBiometric,
+                        customAppLabels = state.settings.customAppLabels,
+                        onRenameApp = viewModel::setCustomAppLabel,
+                        onOpenIconSettings = viewModel::openIconSettings,
+                        onAppClickWithBounds = launchWithBoundsHandler,
                     )
-                },
-                onUninstallApp = viewModel::uninstallApp,
-                onSetIconOverride = viewModel::setIconOverride,
-                onClearIconOverride = viewModel::clearIconOverride,
-                onQueryShortcuts = viewModel::queryShortcutsForApp,
-                onLaunchShortcut = launchTargetHandler,
-                onShowMessage = viewModel::showMessage,
-                iconPackGateway = viewModel.iconPackGateway,
-                onAuthenticateBiometric = authenticateBiometric,
-                customAppLabels = state.settings.customAppLabels,
-                onRenameApp = viewModel::setCustomAppLabel,
-                onOpenIconSettings = viewModel::openIconSettings,
-                onAppClickWithBounds = launchWithBoundsHandler,
-            )
+                }
+            }
 
             val activeSpotlight = state.overlay as? ShellOverlay.Spotlight
             SpotlightOverlay(
@@ -703,6 +835,7 @@ private fun LauncherShell(
                 onShowMessage = viewModel::showMessage,
                 onOpenIconSettings = viewModel::openIconSettings,
                 onLaunchAppWithBounds = launchWithBoundsHandler,
+                anchorBottomHint = state.settings.showBottomSearchPill && !isLandscapeCompactHeight,
             )
 
             AnimatedVisibility(
@@ -729,30 +862,27 @@ private fun LauncherShell(
                 onShowMessage = viewModel::showMessage,
             )
 
-            WidgetPickerOverlay(
-                visible = state.overlay is ShellOverlay.WidgetPicker,
-                glassTier = state.glassTier,
-                gridSpec = state.workspace?.gridSpec ?: GridSpec(4, 6, 4),
-                preferredPageId = state.preferredWidgetPageId,
-                onDismiss = viewModel::closeOverlay,
-                onShowMessage = viewModel::showMessage,
-            )
-
-            val installedVersionName = remember(activity) {
-                runCatching {
-                    @Suppress("DEPRECATION")
-                    activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
-                }.getOrNull() ?: "2.3.0"
+            if (state.overlay is ShellOverlay.WidgetPicker) {
+                WidgetPickerOverlay(
+                    visible = true,
+                    glassTier = state.glassTier,
+                    gridSpec = state.workspace?.gridSpec ?: GridSpec(4, 6, 4),
+                    preferredPageId = state.preferredWidgetPageId,
+                    onDismiss = viewModel::closeOverlay,
+                    onShowMessage = viewModel::showMessage,
+                )
             }
 
-            SettingsOverlay(
-                visible = state.overlay is ShellOverlay.Settings,
-                isTabletViewport = isTabletViewport,
-                versionName = installedVersionName,
-                initialSection = state.settingsInitialSection,
-                onInitialSectionConsumed = viewModel::consumeSettingsInitialSection,
-                onClose = viewModel::closeOverlay,
-            )
+            if (state.overlay is ShellOverlay.Settings) {
+                SettingsOverlay(
+                    visible = true,
+                    isTabletViewport = isTabletViewport,
+                    versionName = BuildConfig.VERSION_NAME,
+                    initialSection = state.settingsInitialSection,
+                    onInitialSectionConsumed = viewModel::consumeSettingsInitialSection,
+                    onClose = viewModel::closeOverlay,
+                )
+            }
 
             val hasBottomSearchPill = !isLandscapeCompactHeight && (
                 state.settings.homeLayoutStyle != HomeLayoutStyle.CLASSIC_GRID ||
@@ -772,6 +902,7 @@ private fun LauncherShell(
                     .navigationBarsPadding()
                     .padding(bottom = snackbarBottomPadding),
             )
+        }
         }
     }
 }

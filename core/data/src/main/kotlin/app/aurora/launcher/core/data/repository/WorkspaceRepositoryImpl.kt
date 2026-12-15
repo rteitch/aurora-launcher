@@ -30,16 +30,26 @@ import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -58,10 +68,40 @@ class WorkspaceRepositoryImpl @Inject constructor(
     private val repoScope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val dragMutex = Mutex()
     private val cloudSyncMutex = Mutex()
+    private val cloudMirrorScheduleLock = Any()
+    private var pendingCloudMirrorJob: Job? = null
     @Volatile private var activeGridSpec: GridSpec = GridSpec(4, 6, 4)
     private var activeDragLease: ActiveDragLease? = null
     private var pendingReconciliation: PendingReconciliation? = null
     private val syntheticIdCounter = AtomicLong(System.currentTimeMillis())
+
+    private data class RawWorkspaceData(
+        val pages: List<WorkspacePageEntity>,
+        val items: List<WorkspaceItemEntity>,
+        val widgets: List<WidgetInstanceEntity>,
+        val shortcuts: List<ShortcutPinEntity>,
+    )
+
+    private val rawWorkspaceData: SharedFlow<RawWorkspaceData> = combine(
+        dao.observePages(),
+        dao.observeWorkspaceItems(),
+        dao.observeWidgetInstances(),
+        dao.observeShortcutPins(),
+    ) { pages, items, widgets, shortcuts ->
+        RawWorkspaceData(pages, items, widgets, shortcuts)
+    }
+        .distinctUntilChanged()
+        .flowOn(dispatchers.io)
+        .shareIn(
+            scope = repoScope,
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 60_000L),
+            replay = 1,
+        )
+
+    private val sharedSnapshotsBySpec = ConcurrentHashMap<GridSpec, SharedFlow<WorkspaceSnapshot>>()
+    private val latestSnapshotsBySpec = ConcurrentHashMap<GridSpec, WorkspaceSnapshot>()
+
+    override fun cachedSnapshotOrNull(gridSpec: GridSpec): WorkspaceSnapshot? = latestSnapshotsBySpec[gridSpec]
 
     private data class ActiveDragLease(
         val id: Long,
@@ -75,25 +115,46 @@ class WorkspaceRepositoryImpl @Inject constructor(
         val nowEpochMs: Long,
     )
 
-    override val snapshots: Flow<List<SnapshotSummary>> = dao.observeSnapshots().map { list ->
-        list.map { SnapshotSummary(id = it.id, reason = it.reason, createdAtEpochMs = it.createdAt) }
+    override val snapshots: Flow<List<SnapshotSummary>> = dao.observeSnapshots()
+        .map { list ->
+            list.map { SnapshotSummary(id = it.id, reason = it.reason, createdAtEpochMs = it.createdAt) }
+        }
+        .distinctUntilChanged()
+        .flowOn(dispatchers.default)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun observeWorkspace(gridSpecFlow: Flow<GridSpec>): Flow<WorkspaceSnapshot> {
+        return gridSpecFlow
+            .distinctUntilChanged()
+            .flatMapLatest { spec ->
+                activeGridSpec = spec
+                sharedSnapshotsBySpec.computeIfAbsent(spec) { targetSpec ->
+                    rawWorkspaceData
+                        .map { raw ->
+                            assembleSnapshot(raw.pages, raw.items, raw.widgets, raw.shortcuts, targetSpec)
+                        }
+                        .distinctUntilChanged()
+                        .onEach { snapshot -> latestSnapshotsBySpec[targetSpec] = snapshot }
+                        .flowOn(dispatchers.default)
+                        .shareIn(
+                            scope = repoScope,
+                            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 60_000L),
+                            replay = 1,
+                        )
+                }
+            }
+            .distinctUntilChanged()
     }
 
-    override fun observeWorkspace(gridSpecFlow: Flow<GridSpec>): Flow<WorkspaceSnapshot> {
-        return combine(
-            dao.observePages(),
-            dao.observeWorkspaceItems(),
-            dao.observeWidgetInstances(),
-            dao.observeShortcutPins(),
-            gridSpecFlow,
-        ) { pages, items, widgets, shortcuts, spec ->
-            activeGridSpec = spec
-            assembleSnapshot(pages, items, widgets, shortcuts, spec)
-        }.onEach { snapshot ->
-            if (snapshot.pages.any { it.items.isNotEmpty() } || snapshot.dockItems.isNotEmpty()) {
-                repoScope.launch {
+    private fun scheduleCloudLayoutMirror(snapshot: WorkspaceSnapshot? = null) {
+        synchronized(cloudMirrorScheduleLock) {
+            pendingCloudMirrorJob?.cancel()
+            pendingCloudMirrorJob = repoScope.launch {
+                delay(CLOUD_MIRROR_DEBOUNCE_MS)
+                val target = snapshot ?: loadCurrentSnapshot(activeGridSpec)
+                if (target.pages.any { it.items.isNotEmpty() } || target.dockItems.isNotEmpty()) {
                     cloudSyncMutex.withLock {
-                        syncCloudLayoutMirror(snapshot)
+                        syncCloudLayoutMirror(target)
                     }
                 }
             }
@@ -117,6 +178,10 @@ class WorkspaceRepositoryImpl @Inject constructor(
     }
 
     internal fun clearCloudLayoutMirror() {
+        synchronized(cloudMirrorScheduleLock) {
+            pendingCloudMirrorJob?.cancel()
+            pendingCloudMirrorJob = null
+        }
         runCatching { cloudBackupFile.delete() }
     }
 
@@ -125,15 +190,24 @@ class WorkspaceRepositoryImpl @Inject constructor(
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean,
     ) {
-        if (dao.getPages().isEmpty() && cloudBackupFile.exists()) {
-            val restored = runCatching { restoreFromJsonBlobWithSpec(cloudBackupFile.readText(Charsets.UTF_8)) != null }
+        val cloudJson = withContext(dispatchers.io) {
+            if (dao.getPages().isEmpty() && cloudBackupFile.exists()) {
+                runCatching { cloudBackupFile.readText(Charsets.UTF_8) }.getOrNull()
+            } else {
+                null
+            }
+        }
+        if (cloudJson != null) {
+            val restored = runCatching { restoreFromJsonBlobWithSpec(cloudJson) != null }
                 .getOrDefault(false)
             if (restored) return
         }
+        var seeded = false
         database.withTransaction {
             if (dao.getPages().isNotEmpty() && dao.getWorkspaceItems().isNotEmpty()) {
                 return@withTransaction
             }
+            seeded = true
             val now = System.currentTimeMillis()
             val visible = installedApps.filter { !it.isHidden }
 
@@ -217,6 +291,9 @@ class WorkspaceRepositoryImpl @Inject constructor(
                     ),
                 )
             }
+        }
+        if (seeded) {
+            scheduleCloudLayoutMirror()
         }
     }
 
@@ -438,10 +515,13 @@ class WorkspaceRepositoryImpl @Inject constructor(
     override suspend fun renameFolder(folderId: ItemId, newTitle: String) {
         val sanitized = newTitle.trim().take(32).ifEmpty { "Folder" }
         val existing = dao.getWorkspaceItems().firstOrNull { it.id == folderId.value && it.type == "FOLDER" } ?: return
+        if (existing.title == sanitized) return
         dao.updateWorkspaceItem(existing.copy(title = sanitized, updatedAt = System.currentTimeMillis()))
+        scheduleCloudLayoutMirror()
     }
 
     override suspend fun sortFolderAlphabetically(folderId: ItemId) {
+        var changed = false
         database.withTransaction {
             val allItems = dao.getWorkspaceItems()
             val folderChildren = selectFolderChildrenForSort(allItems, folderId.value)
@@ -457,15 +537,19 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
             sorted.forEachIndexed { index, child ->
                 if (child.rank != index) {
+                    changed = true
                     dao.updateWorkspaceItem(child.copy(rank = index, updatedAt = System.currentTimeMillis()))
                 }
             }
+        }
+        if (changed) {
+            scheduleCloudLayoutMirror()
         }
     }
 
     override suspend fun addAppsToFolder(folderId: ItemId, components: List<ComponentKey>): Int {
         if (components.isEmpty()) return 0
-        return database.withTransaction {
+        val addedCount = database.withTransaction {
             val allItems = dao.getWorkspaceItems()
             val folderExists = allItems.any { it.id == folderId.value && it.type == "FOLDER" }
             if (!folderExists) return@withTransaction 0
@@ -486,6 +570,10 @@ class WorkspaceRepositoryImpl @Inject constructor(
             }
             newEntities.size
         }
+        if (addedCount > 0) {
+            scheduleCloudLayoutMirror()
+        }
+        return addedCount
     }
 
     override suspend fun placeWidget(
@@ -578,7 +666,9 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
     override suspend fun markWidgetConfigured(appWidgetId: AppWidgetId) {
         val instance = dao.getWidgetInstances().firstOrNull { it.appWidgetId == appWidgetId.value } ?: return
+        if (!instance.needsConfig && instance.status == WidgetStatus.ACTIVE.name) return
         dao.upsertWidgetInstance(instance.copy(needsConfig = false, status = WidgetStatus.ACTIVE.name))
+        scheduleCloudLayoutMirror()
     }
 
     override suspend fun resizeWidget(
@@ -621,7 +711,10 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
     override suspend fun setWidgetStackActiveIndex(stackId: ItemId, activeIndex: Int) {
         val existing = dao.getWorkspaceItems().firstOrNull { it.id == stackId.value && it.type == "WIDGET_STACK" } ?: return
-        dao.updateWorkspaceItem(existing.copy(rank = activeIndex.coerceAtLeast(0), updatedAt = System.currentTimeMillis()))
+        val clamped = activeIndex.coerceAtLeast(0)
+        if (existing.rank == clamped) return
+        dao.updateWorkspaceItem(existing.copy(rank = clamped, updatedAt = System.currentTimeMillis()))
+        scheduleCloudLayoutMirror()
     }
 
     override suspend fun reorderWidgetStack(stackId: ItemId, fromIndex: Int, toIndex: Int): Boolean {
@@ -930,67 +1023,96 @@ class WorkspaceRepositoryImpl @Inject constructor(
         return executeReconciliationNow(presentKeys, uninstalledPackages, nowEpochMs)
     }
 
+    private fun computeReconciliation(
+        current: WorkspaceSnapshot,
+        presentKeys: Set<ComponentKey>,
+        uninstalledPackages: Set<String>,
+        nowEpochMs: Long,
+    ): Pair<WorkspaceSnapshot, List<AppWidgetId>> {
+        val presentPackages = presentKeys.mapTo(HashSet(presentKeys.size * 2)) { it.packageName }
+        val orphanedWidgetIds = mutableListOf<AppWidgetId>()
+
+        fun reconcileApp(app: WorkspaceItem.App): WorkspaceItem.App? {
+            if (app.component.packageName in uninstalledPackages) return null
+            if (app.component in presentKeys) {
+                return if (app.orphanSinceEpochMs != null) app.copy(orphanSinceEpochMs = null) else app
+            }
+            val since = app.orphanSinceEpochMs ?: nowEpochMs
+            return if (nowEpochMs - since > GridOccupancyEngine.ORPHAN_RETENTION_MS) {
+                null
+            } else {
+                app.copy(orphanSinceEpochMs = since)
+            }
+        }
+
+        fun reconcileItem(item: WorkspaceItem): WorkspaceItem? = when (item) {
+            is WorkspaceItem.App -> reconcileApp(item)
+            is WorkspaceItem.PinnedShortcut -> {
+                if (item.packageName in uninstalledPackages) null else item
+            }
+            is WorkspaceItem.Folder -> {
+                item.copy(children = item.children.mapNotNull { reconcileApp(it) })
+            }
+            is WorkspaceItem.Widget -> {
+                if (item.provider.packageName in uninstalledPackages) {
+                    orphanedWidgetIds.add(item.appWidgetId)
+                    item.copy(status = WidgetStatus.PROVIDER_MISSING)
+                } else if (item.provider.packageName in presentPackages && item.status == WidgetStatus.PROVIDER_MISSING) {
+                    item.copy(status = WidgetStatus.ACTIVE)
+                } else {
+                    item
+                }
+            }
+            is WorkspaceItem.WidgetStack -> {
+                item.copy(
+                    widgets = item.widgets.map { w ->
+                        if (w.provider.packageName in uninstalledPackages) {
+                            orphanedWidgetIds.add(w.appWidgetId)
+                            w.copy(status = WidgetStatus.PROVIDER_MISSING)
+                        } else {
+                            w
+                        }
+                    },
+                )
+            }
+        }
+
+        val reconciled = WorkspaceSnapshot(
+            pages = current.pages.map { p -> p.copy(items = p.items.mapNotNull { reconcileItem(it) }) },
+            dockItems = current.dockItems.mapNotNull { reconcileItem(it) },
+            gridSpec = current.gridSpec,
+        )
+        val normalized = GridOccupancyEngine.normalizeSnapshot(reconciled, pruneEmptyPages = false)
+        return normalized to orphanedWidgetIds
+    }
+
     private suspend fun executeReconciliationNow(
         presentKeys: Set<ComponentKey>,
         uninstalledPackages: Set<String>,
         nowEpochMs: Long,
     ): List<AppWidgetId> {
+        // Compute diff with read-only queries first so normal cold starts with zero changes never acquire a SQLite write lock.
+        val readSnapshot = loadCurrentSnapshot(activeGridSpec)
+        val (readNormalized, readOrphaned) = computeReconciliation(
+            current = readSnapshot,
+            presentKeys = presentKeys,
+            uninstalledPackages = uninstalledPackages,
+            nowEpochMs = nowEpochMs,
+        )
+        if (readNormalized == readSnapshot) {
+            return readOrphaned
+        }
         return database.withTransaction {
             val current = loadCurrentSnapshot(activeGridSpec)
-            val presentPackages = presentKeys.map { it.packageName }.toSet()
-            val orphanedWidgetIds = mutableListOf<AppWidgetId>()
-
-            fun reconcileApp(app: WorkspaceItem.App): WorkspaceItem.App? {
-                if (app.component.packageName in uninstalledPackages) return null
-                if (app.component in presentKeys) {
-                    return if (app.orphanSinceEpochMs != null) app.copy(orphanSinceEpochMs = null) else app
-                }
-                val since = app.orphanSinceEpochMs ?: nowEpochMs
-                return if (nowEpochMs - since > GridOccupancyEngine.ORPHAN_RETENTION_MS) {
-                    null
-                } else {
-                    app.copy(orphanSinceEpochMs = since)
-                }
-            }
-
-            fun reconcileItem(item: WorkspaceItem): WorkspaceItem? = when (item) {
-                is WorkspaceItem.App -> reconcileApp(item)
-                is WorkspaceItem.PinnedShortcut -> {
-                    if (item.packageName in uninstalledPackages) null else item
-                }
-                is WorkspaceItem.Folder -> {
-                    item.copy(children = item.children.mapNotNull { reconcileApp(it) })
-                }
-                is WorkspaceItem.Widget -> {
-                    if (item.provider.packageName in uninstalledPackages) {
-                        orphanedWidgetIds.add(item.appWidgetId)
-                        item.copy(status = WidgetStatus.PROVIDER_MISSING)
-                    } else if (item.provider.packageName in presentPackages && item.status == WidgetStatus.PROVIDER_MISSING) {
-                        item.copy(status = WidgetStatus.ACTIVE)
-                    } else {
-                        item
-                    }
-                }
-                is WorkspaceItem.WidgetStack -> {
-                    item.copy(
-                        widgets = item.widgets.map { w ->
-                            if (w.provider.packageName in uninstalledPackages) {
-                                orphanedWidgetIds.add(w.appWidgetId)
-                                w.copy(status = WidgetStatus.PROVIDER_MISSING)
-                            } else {
-                                w
-                            }
-                        },
-                    )
-                }
-            }
-
-            val reconciled = WorkspaceSnapshot(
-                pages = current.pages.map { p -> p.copy(items = p.items.mapNotNull { reconcileItem(it) }) },
-                dockItems = current.dockItems.mapNotNull { reconcileItem(it) },
-                gridSpec = current.gridSpec,
+            val (normalized, orphanedWidgetIds) = computeReconciliation(
+                current = current,
+                presentKeys = presentKeys,
+                uninstalledPackages = uninstalledPackages,
+                nowEpochMs = nowEpochMs,
             )
-            persistSnapshotInternal(GridOccupancyEngine.normalizeSnapshot(reconciled, pruneEmptyPages = false))
+            if (normalized != current) {
+                persistSnapshotInternal(normalized)
+            }
             orphanedWidgetIds
         }
     }
@@ -1098,6 +1220,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         } else {
             dao.deleteShortcutsExcept(tracker.shortcutIds)
         }
+        scheduleCloudLayoutMirror(snapshot)
     }
 
     private suspend fun insertDomainItem(
@@ -1485,6 +1608,8 @@ class WorkspaceRepositoryImpl @Inject constructor(
     private fun nextItemId(): ItemId = ItemId(syntheticIdCounter.incrementAndGet())
 
     companion object {
+        private const val CLOUD_MIRROR_DEBOUNCE_MS = 2_000L
+
         internal fun computeReorderedSnapshot(
             current: WorkspaceSnapshot,
             pageId: PageId,

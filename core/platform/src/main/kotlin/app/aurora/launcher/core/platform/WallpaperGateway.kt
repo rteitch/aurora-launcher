@@ -167,7 +167,7 @@ open class WallpaperGateway(
                         tempFile.absolutePath,
                         BitmapFactory.Options().apply {
                             inSampleSize = sampleSize
-                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                            inPreferredConfig = Bitmap.Config.RGB_565
                         },
                     ) ?: throw IllegalArgumentException("Failed to decode wallpaper image")
 

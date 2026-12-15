@@ -88,5 +88,6 @@ object PlatformModule {
     @Singleton
     fun provideControlPanelGateway(
         @ApplicationContext context: Context,
-    ): ControlPanelGateway = ControlPanelGateway(context)
+        dispatchers: AuroraDispatchers,
+    ): ControlPanelGateway = ControlPanelGateway(context, dispatchers)
 }

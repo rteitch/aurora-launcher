@@ -68,6 +68,9 @@ object HomeLayoutMetricsCalculator {
     const val BOTTOM_SEARCH_PILL_HEIGHT_DP = 48f
     const val BOTTOM_SEARCH_PILL_RESERVE_DP = 58f
     const val BOTTOM_SEARCH_PILL_MAX_WIDTH_DP = 520f
+    const val PAGE_INDICATOR_VISUAL_HEIGHT_DP = 18f
+    const val PAGE_INDICATOR_TOUCH_HEIGHT_DP = 30f
+    const val PAGE_INDICATOR_AND_GAPS_RESERVE_DP = 48f
     const val EDIT_BOTTOM_BAR_HEIGHT_DP = 56f
     const val EDIT_BOTTOM_BAR_RESERVE_DP = 66f
     const val LANDSCAPE_CELL_MAX_WIDTH_DP = 116
@@ -163,7 +166,7 @@ object HomeLayoutMetricsCalculator {
                 iconSizeDp = iconSize,
                 containerPaddingHorizontalDp = containerPadH,
                 containerPaddingVerticalDp = containerPadV,
-                workspaceReserveBottomDp = 28f,
+                workspaceReserveBottomDp = 34f,
                 workspaceReserveEndDp = dockWidth + 16f,
             )
         }
@@ -190,13 +193,13 @@ object HomeLayoutMetricsCalculator {
             maxHorizontalIcon,
         ).coerceIn(36f, 68f)
         val dockHeight = iconSize + TILE_VERTICAL_PAD_DP + containerPadV * 2f
-        val indicatorAndGaps = 38f
+        val indicatorAndGaps = PAGE_INDICATOR_AND_GAPS_RESERVE_DP
         return HomeDockMetrics(
             placement = DockPlacement.BOTTOM,
             iconSizeDp = iconSize,
             containerPaddingHorizontalDp = containerPadH,
             containerPaddingVerticalDp = containerPadV,
-            workspaceReserveBottomDp = (dockHeight + indicatorAndGaps).coerceAtLeast(118f),
+            workspaceReserveBottomDp = (dockHeight + indicatorAndGaps).coerceAtLeast(126f),
             workspaceReserveEndDp = 0f,
         )
     }

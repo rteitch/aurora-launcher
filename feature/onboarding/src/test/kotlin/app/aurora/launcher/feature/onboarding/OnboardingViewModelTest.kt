@@ -1,5 +1,6 @@
 package app.aurora.launcher.feature.onboarding
 
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.designsystem.PreviewGridCounts
 import app.aurora.launcher.core.designsystem.resolvePreviewGridCounts
 import app.aurora.launcher.core.designsystem.shouldShowPreviewBottomSearchPill
@@ -33,6 +34,11 @@ import org.junit.Test
 class OnboardingViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private val testDispatchers = AuroraDispatchers(
+        main = testDispatcher,
+        io = testDispatcher,
+        default = testDispatcher,
+    )
 
     private class TestRoleGateway(var defaultLauncher: Boolean = false) : RoleGateway() {
         override fun isDefaultHomeLauncher(): Boolean = defaultLauncher
@@ -52,7 +58,7 @@ class OnboardingViewModelTest {
     fun `theme and grid selection update settings repository`() = runTest(testDispatcher) {
         val settingsRepo = FakeSettingsRepository()
         val roleGateway = TestRoleGateway(defaultLauncher = false)
-        val viewModel = OnboardingViewModel(settingsRepo, roleGateway)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway, testDispatchers)
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
@@ -72,7 +78,7 @@ class OnboardingViewModelTest {
     fun `completeOnboarding marks settings completed and calls onDone callback`() = runTest(testDispatcher) {
         val settingsRepo = FakeSettingsRepository()
         val roleGateway = TestRoleGateway(defaultLauncher = true)
-        val viewModel = OnboardingViewModel(settingsRepo, roleGateway)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway, testDispatchers)
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
@@ -99,7 +105,7 @@ class OnboardingViewModelTest {
     fun `refreshDefaultRoleState updates state when launcher role changes`() = runTest(testDispatcher) {
         val settingsRepo = FakeSettingsRepository()
         val roleGateway = TestRoleGateway(defaultLauncher = false)
-        val viewModel = OnboardingViewModel(settingsRepo, roleGateway)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway, testDispatchers)
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
@@ -119,7 +125,7 @@ class OnboardingViewModelTest {
     fun `selectTheme pairs LIGHT with IVORY_MIST and DARK or SYSTEM with BOREALIS_TWILIGHT unless customized`() = runTest(testDispatcher) {
         val settingsRepo = FakeSettingsRepository()
         val roleGateway = TestRoleGateway(defaultLauncher = false)
-        val viewModel = OnboardingViewModel(settingsRepo, roleGateway)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway, testDispatchers)
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
@@ -158,7 +164,7 @@ class OnboardingViewModelTest {
     fun `selectHomeLayoutStyle and selectWallpaperStyle persist selections and preserve explicit wallpaper choice`() = runTest(testDispatcher) {
         val settingsRepo = FakeSettingsRepository()
         val roleGateway = TestRoleGateway(defaultLauncher = false)
-        val viewModel = OnboardingViewModel(settingsRepo, roleGateway)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway, testDispatchers)
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
@@ -194,7 +200,7 @@ class OnboardingViewModelTest {
     fun `completeOnboarding guards against duplicate callback dispatches`() = runTest(testDispatcher) {
         val settingsRepo = FakeSettingsRepository()
         val roleGateway = TestRoleGateway(defaultLauncher = false)
-        val viewModel = OnboardingViewModel(settingsRepo, roleGateway)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway, testDispatchers)
 
         var callbackCount = 0
         viewModel.completeOnboarding { callbackCount++ }
@@ -243,7 +249,7 @@ class OnboardingViewModelTest {
     fun `onboarding live preview updates reactively across layout, grid, and label mappings`() = runTest(testDispatcher) {
         val settingsRepo = FakeSettingsRepository()
         val roleGateway = TestRoleGateway(defaultLauncher = false)
-        val viewModel = OnboardingViewModel(settingsRepo, roleGateway)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway, testDispatchers)
 
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()

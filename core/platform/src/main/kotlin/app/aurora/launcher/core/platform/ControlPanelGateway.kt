@@ -12,15 +12,18 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.KeyEvent
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.common.safeSystemCall
-import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import javax.inject.Inject
-import javax.inject.Singleton
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ControlPanelSnapshot(
     val isTorchAvailable: Boolean = false,
@@ -33,51 +36,87 @@ data class ControlPanelSnapshot(
 
 open class ControlPanelGateway(
     private val context: Context? = null,
+    private val dispatchers: AuroraDispatchers? = null,
 ) {
-    private val cameraManager = context?.getSystemService(CameraManager::class.java)
-    private val audioManager = context?.getSystemService(AudioManager::class.java)
+    private val cameraManager: CameraManager? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        context?.getSystemService(CameraManager::class.java)
+    }
+    private val audioManager: AudioManager? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        context?.getSystemService(AudioManager::class.java)
+    }
 
-    private val torchCameraId: String? = safeSystemCall {
-        cameraManager?.cameraIdList?.firstOrNull { id ->
-            val chars = cameraManager.getCameraCharacteristics(id)
-            val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            val facing = chars.get(CameraCharacteristics.LENS_FACING)
-            hasFlash && (facing == CameraCharacteristics.LENS_FACING_BACK || facing == null)
-        } ?: cameraManager?.cameraIdList?.firstOrNull { id ->
-            cameraManager.getCameraCharacteristics(id)
-                .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-        }
-    }.getOrNull()
+    private val gatewayScope: CoroutineScope by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        CoroutineScope(SupervisorJob() + (dispatchers?.io ?: Dispatchers.IO))
+    }
 
-    private val _state = MutableStateFlow(readInitialSnapshot())
+    private val hardwareInitLock = Any()
+    private val hardwareInitialized = AtomicBoolean(false)
+    private val torchCallbackRegistered = AtomicBoolean(false)
+
+    @Volatile
+    private var resolvedTorchCameraId: String? = null
+
+    private val _state = MutableStateFlow(ControlPanelSnapshot())
     open val state: StateFlow<ControlPanelSnapshot> = _state.asStateFlow()
 
-    init {
-        if (cameraManager != null && torchCameraId != null) {
-            safeSystemCall {
-                cameraManager.registerTorchCallback(
-                    object : CameraManager.TorchCallback() {
-                        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
-                            if (cameraId == torchCameraId) {
-                                _state.update { it.copy(isTorchOn = enabled) }
+    private fun ensureHardwareInitializedBlocking() {
+        if (context == null || hardwareInitialized.get()) return
+        synchronized(hardwareInitLock) {
+            if (hardwareInitialized.get()) return
+            val camMgr = cameraManager
+            val camId = safeSystemCall {
+                camMgr?.cameraIdList?.firstOrNull { id ->
+                    val chars = camMgr.getCameraCharacteristics(id)
+                    val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                    val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                    hasFlash && (facing == CameraCharacteristics.LENS_FACING_BACK || facing == null)
+                } ?: camMgr?.cameraIdList?.firstOrNull { id ->
+                    camMgr.getCameraCharacteristics(id)
+                        .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                }
+            }.getOrNull()
+            resolvedTorchCameraId = camId
+            hardwareInitialized.set(true)
+
+            if (camMgr != null && camId != null && torchCallbackRegistered.compareAndSet(false, true)) {
+                safeSystemCall {
+                    camMgr.registerTorchCallback(
+                        object : CameraManager.TorchCallback() {
+                            override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                                if (cameraId == camId) {
+                                    _state.update { it.copy(isTorchOn = enabled) }
+                                }
                             }
-                        }
-                    },
-                    Handler(Looper.getMainLooper()),
-                )
+                        },
+                        Handler(Looper.getMainLooper()),
+                    )
+                }
             }
         }
     }
 
     open fun refreshSnapshot() {
-        _state.update { current ->
+        if (context == null) {
+            _state.update { current ->
+                val fresh = readInitialSnapshot()
+                fresh.copy(isTorchOn = current.isTorchOn)
+            }
+            return
+        }
+        gatewayScope.launch {
+            ensureHardwareInitializedBlocking()
             val fresh = readInitialSnapshot()
-            fresh.copy(isTorchOn = current.isTorchOn)
+            _state.update { current ->
+                fresh.copy(isTorchOn = current.isTorchOn)
+            }
         }
     }
 
+    open fun refreshState() = refreshSnapshot()
+
     open fun toggleTorch(): SystemResult<Boolean> {
-        val camId = torchCameraId ?: return SystemResult.Failure("Flashlight unavailable")
+        ensureHardwareInitializedBlocking()
+        val camId = resolvedTorchCameraId ?: return SystemResult.Failure("Flashlight unavailable")
         val next = !_state.value.isTorchOn
         return safeSystemCall {
             cameraManager?.setTorchMode(camId, next)
@@ -195,7 +234,7 @@ open class ControlPanelGateway(
         val canWrite = safeSystemCall { context?.let { Settings.System.canWrite(it) } ?: false }.getOrNull() ?: false
 
         return ControlPanelSnapshot(
-            isTorchAvailable = torchCameraId != null,
+            isTorchAvailable = resolvedTorchCameraId != null,
             isTorchOn = false,
             mediaVolume = curVol,
             maxMediaVolume = maxVol,

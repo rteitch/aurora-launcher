@@ -13,7 +13,10 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.UserManager
+import android.util.DisplayMetrics
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
@@ -31,6 +34,7 @@ import app.aurora.launcher.core.model.WidgetProviderCandidate
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.ceil
@@ -98,36 +102,109 @@ open class AppWidgetHostManager(
         const val HOST_ID = 1024
     }
 
-    private val appWidgetManager: AppWidgetManager? = if (context != null) AppWidgetManager.getInstance(context) else null
-    private val userManager: UserManager? = context?.getSystemService(UserManager::class.java)
-    private val appWidgetHost = if (context != null) {
-        object : AppWidgetHost(context, HOST_ID) {
-            override fun onCreateView(
-                context: Context,
-                appWidgetId: Int,
-                appWidget: AppWidgetProviderInfo?,
-            ): AppWidgetHostView {
-                return SafeAppWidgetHostView(context, errorLabel = defaultErrorLabel)
+    private val appWidgetManager: AppWidgetManager? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (context != null) AppWidgetManager.getInstance(context) else null
+    }
+    private val userManager: UserManager? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        context?.getSystemService(UserManager::class.java)
+    }
+    private val appWidgetHost: AppWidgetHost? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (context != null) {
+            object : AppWidgetHost(context, HOST_ID) {
+                override fun onCreateView(
+                    context: Context,
+                    appWidgetId: Int,
+                    appWidget: AppWidgetProviderInfo?,
+                ): AppWidgetHostView {
+                    return SafeAppWidgetHostView(context, errorLabel = defaultErrorLabel)
+                }
             }
+        } else {
+            null
         }
-    } else null
+    }
+    private val mainHandler: Handler? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (context != null) Handler(Looper.getMainLooper()) else null
+    }
 
     @Volatile
     private var defaultErrorLabel: String = "Widget unavailable"
+
+    @Volatile
+    private var hasActiveWidgets: Boolean = false
+
+    @Volatile
+    private var isStarted: Boolean = false
+
+    @Volatile
+    private var isListening: Boolean = false
+
+    private var pendingStartRunnable: Runnable? = null
 
     fun setDefaultErrorLabel(label: String) {
         defaultErrorLabel = label
     }
 
-    override fun onStart(owner: LifecycleOwner) {
-        safeSystemCall { appWidgetHost?.startListening() }
+    fun setHasActiveWidgets(hasWidgets: Boolean) {
+        if (hasActiveWidgets == hasWidgets) return
+        hasActiveWidgets = hasWidgets
+        if (hasWidgets && isStarted) {
+            scheduleStartListening()
+        } else if (!hasWidgets) {
+            stopListeningNow()
+        }
     }
 
-    override fun onStop(owner: LifecycleOwner) {
+    private fun scheduleStartListening() {
+        if (context == null || !isStarted || !hasActiveWidgets || isListening) return
+        if (pendingStartRunnable != null) return
+        val handler = mainHandler ?: return
+        val runnable = Runnable {
+            pendingStartRunnable = null
+            if (isStarted && hasActiveWidgets && !isListening) {
+                safeSystemCall {
+                    appWidgetHost?.startListening()
+                    isListening = true
+                }
+            }
+        }
+        pendingStartRunnable = runnable
+        handler.post(runnable)
+    }
+
+    private fun ensureListeningImmediatelyIfStarted() {
+        hasActiveWidgets = true
+        if (context == null || !isStarted || isListening) return
+        pendingStartRunnable?.let { mainHandler?.removeCallbacks(it) }
+        pendingStartRunnable = null
+        safeSystemCall {
+            appWidgetHost?.startListening()
+            isListening = true
+        }
+    }
+
+    private fun stopListeningNow() {
+        pendingStartRunnable?.let { mainHandler?.removeCallbacks(it) }
+        pendingStartRunnable = null
+        if (!isListening) return
+        isListening = false
         safeSystemCall { appWidgetHost?.stopListening() }
     }
 
+    override fun onStart(owner: LifecycleOwner) {
+        isStarted = true
+        if (hasActiveWidgets) {
+            scheduleStartListening()
+        }
+    }
+
+    override fun onStop(owner: LifecycleOwner) {
+        isStarted = false
+        stopListeningNow()
+    }
+
     fun allocateWidgetId(): Int {
+        ensureListeningImmediatelyIfStarted()
         return safeSystemCall { appWidgetHost?.allocateAppWidgetId() ?: -1 }.getOrNull() ?: -1
     }
 
@@ -180,6 +257,7 @@ open class AppWidgetHostManager(
         appWidgetId: Int,
         errorText: String,
     ): SafeAppWidgetHostView? {
+        ensureListeningImmediatelyIfStarted()
         defaultErrorLabel = errorText
         val info = getProviderInfo(appWidgetId) ?: return null
         return safeSystemCall {
@@ -299,39 +377,58 @@ open class AppWidgetHostManager(
         )
     }.getOrNull()
 
+    private val providerInfoCache = ConcurrentHashMap<ComponentKey, AppWidgetProviderInfo>()
+
     open suspend fun listInstalledProviders(gridSpec: GridSpec): List<WidgetProviderCandidate> =
         withContext(dispatchers?.io ?: Dispatchers.IO) {
             val providers = safeSystemCall { appWidgetManager?.installedProviders.orEmpty() }
                 .getOrNull()
                 .orEmpty()
 
-            providers.mapNotNull { info -> toWidgetCandidate(info, gridSpec) }
-                .sortedWith(compareBy({ it.appLabel.lowercase() }, { it.widgetLabel.lowercase() }))
+            providerInfoCache.clear()
+            providers.mapNotNull { info ->
+                toWidgetCandidate(info, gridSpec)?.also { candidate ->
+                    providerInfoCache[candidate.provider] = info
+                }
+            }.sortedWith(compareBy({ it.appLabel.lowercase() }, { it.widgetLabel.lowercase() }))
         }
 
-    private val previewCache = LruCache<String, Bitmap>(32)
+    private val previewCache = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return value.allocationByteCount.coerceAtLeast(1)
+        }
+    }
+
+    open fun clearPreviewCache() {
+        safeSystemCall { previewCache.evictAll() }
+    }
 
     fun loadWidgetPreview(candidate: WidgetProviderCandidate): Bitmap? {
         val cacheKey = "preview_" + candidate.provider.asCompactKey()
         previewCache.get(cacheKey)?.let { return it }
 
         val ctx = context ?: return null
-        val providers = safeSystemCall { appWidgetManager?.installedProviders.orEmpty() }
-            .getOrNull()
-            .orEmpty()
-        val info = providers.firstOrNull {
-            it.provider?.packageName == candidate.provider.packageName &&
-                it.provider?.className == candidate.provider.activityClass
+        val info = providerInfoCache[candidate.provider] ?: run {
+            val providers = safeSystemCall { appWidgetManager?.installedProviders.orEmpty() }
+                .getOrNull()
+                .orEmpty()
+            providers.firstOrNull {
+                it.provider?.packageName == candidate.provider.packageName &&
+                    it.provider?.className == candidate.provider.activityClass
+            }?.also { resolved ->
+                providerInfoCache[candidate.provider] = resolved
+            }
         } ?: return null
 
         val drawable = safeSystemCall {
-            info.loadPreviewImage(ctx, 0) ?: info.loadIcon(ctx, 0)
+            info.loadPreviewImage(ctx, DisplayMetrics.DENSITY_MEDIUM)
+                ?: info.loadIcon(ctx, DisplayMetrics.DENSITY_MEDIUM)
         }.getOrNull() ?: return null
 
         return safeSystemCall {
             val w = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth else 280
             val h = if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight else 140
-            val scale = minOf(1f, 480f / maxOf(w, h))
+            val scale = minOf(1f, 360f / maxOf(w, h))
             val targetW = (w * scale).toInt().coerceAtLeast(1)
             val targetH = (h * scale).toInt().coerceAtLeast(1)
             val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
