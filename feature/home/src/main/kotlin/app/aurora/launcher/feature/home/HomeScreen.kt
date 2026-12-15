@@ -20,10 +20,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
@@ -96,6 +101,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.ScrollState
@@ -153,6 +159,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -172,6 +179,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -234,6 +242,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.aurora.launcher.core.designsystem.AppIconTile
 import app.aurora.launcher.core.designsystem.AuroraDarkPalette
 import app.aurora.launcher.core.designsystem.AuroraLightPalette
+import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraRemoveBadge
 import app.aurora.launcher.core.designsystem.AuroraSearchPill
@@ -295,6 +304,29 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private class PlainRef<T>(var value: T)
+
+@Stable
+private class HomeQuickSheetState {
+    var showQuickCustomizeSheet by mutableStateOf(false)
+    var showQuickWallpaperSheet by mutableStateOf(false)
+}
+
+@Stable
+private class AppLibraryPrewarmState {
+    var hasMounted by mutableStateOf(false)
+}
+
+@Composable
+private fun AppLibraryPageMountSlot(
+    prewarmState: AppLibraryPrewarmState,
+    appLibrarySlot: @Composable () -> Unit,
+) {
+    if (prewarmState.hasMounted) {
+        appLibrarySlot()
+    } else {
+        Box(modifier = Modifier.fillMaxSize())
+    }
+}
 
 private fun LayoutCoordinates?.safeBoundsInWindow(): Rect? =
     this?.takeIf { it.isAttached }?.boundsInWindow()
@@ -502,6 +534,7 @@ fun HomeScreen(
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
+    val reduceMotion = AuroraTheme.reduceMotion
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
@@ -538,8 +571,7 @@ fun HomeScreen(
         isEditMode = isEditMode,
         showPageManagement = showPageManagement,
     )
-    var showQuickCustomizeSheet by remember { mutableStateOf(false) }
-    var showQuickWallpaperSheet by remember { mutableStateOf(false) }
+    val quickSheetState = remember { HomeQuickSheetState() }
     var pendingScrollPageId by remember { mutableStateOf<PageId?>(null) }
 
     val allWorkspacePages = state.workspace.pages
@@ -580,22 +612,25 @@ fun HomeScreen(
                 )
         }
     }
-    var hasMountedAppLibraryPage by remember { mutableStateOf(false) }
-    if (showAppLibrary && !hasMountedAppLibraryPage) {
-        LaunchedEffect(pagerState, workspacePages.size) {
-            val appLibIdx = workspacePages.size
+    val appLibraryPrewarmState = remember { AppLibraryPrewarmState() }
+    LaunchedEffect(showAppLibrary, pagerState, workspacePages.size) {
+        if (!showAppLibrary) {
+            appLibraryPrewarmState.hasMounted = false
+            return@LaunchedEffect
+        }
+        if (appLibraryPrewarmState.hasMounted) return@LaunchedEffect
+        val appLibIdx = workspacePages.size
+        val swipeTrigger = launch {
             snapshotFlow {
                 pagerState.currentPage == appLibIdx ||
                     pagerState.targetPage == appLibIdx ||
                     abs((pagerState.currentPage + pagerState.currentPageOffsetFraction) - appLibIdx) < 0.85f
             }.first { it }
-            hasMountedAppLibraryPage = true
+            appLibraryPrewarmState.hasMounted = true
         }
-    }
-    LaunchedEffect(showAppLibrary) {
-        if (!showAppLibrary) {
-            hasMountedAppLibraryPage = false
-        }
+        delay(900L)
+        appLibraryPrewarmState.hasMounted = true
+        swipeTrigger.cancel()
     }
     var pagerBeyondViewportCount by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
@@ -624,7 +659,7 @@ fun HomeScreen(
         val idx = workspacePages.indexOfFirst { it.id == targetId }
         if (idx >= 0) {
             pendingScrollPageId = null
-            pagerState.animateScrollToPage(idx)
+            pagerState.animateScrollToPage(idx, animationSpec = AuroraMotion.pagerFlingSnapSpec())
         }
     }
 
@@ -646,7 +681,7 @@ fun HomeScreen(
                 scope.launch {
                     pagerState.animateScrollToPage(
                         defaultHomePageIndex,
-                        animationSpec = tween(320, easing = FastOutSlowInEasing),
+                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
                     )
                 }
             },
@@ -672,8 +707,8 @@ fun HomeScreen(
         if (homeButtonSignal > 0) {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
-            showQuickCustomizeSheet = false
-            showQuickWallpaperSheet = false
+            quickSheetState.showQuickCustomizeSheet = false
+            quickSheetState.showQuickWallpaperSheet = false
             showPageManagement = false
             savedPageIndex = defaultHomePageIndex
             if (isEditMode) {
@@ -681,7 +716,7 @@ fun HomeScreen(
             } else if (pagerState.currentPage != defaultHomePageIndex) {
                 pagerState.animateScrollToPage(
                     defaultHomePageIndex,
-                    animationSpec = tween(320, easing = FastOutSlowInEasing),
+                    animationSpec = AuroraMotion.pagerFlingSnapSpec(),
                 )
             }
         }
@@ -889,24 +924,34 @@ fun HomeScreen(
         state.quickActionsTarget,
         settledOnAppLibrary,
         showPageManagement,
-        showQuickCustomizeSheet,
-        showQuickWallpaperSheet,
     ) {
         if (
             !isEditMode &&
             state.quickActionsTarget == null &&
             !settledOnAppLibrary &&
             !showPageManagement &&
-            !showQuickCustomizeSheet &&
-            !showQuickWallpaperSheet
+            !quickSheetState.showQuickCustomizeSheet &&
+            !quickSheetState.showQuickWallpaperSheet
         ) {
             runCatching { homeFocusRequester.requestFocus() }
         }
     }
 
+    LaunchedEffect(quickSheetState) {
+        var wasAnyQuickSheetOpen = false
+        snapshotFlow {
+            quickSheetState.showQuickCustomizeSheet || quickSheetState.showQuickWallpaperSheet
+        }.collect { isAnyOpen ->
+            if (wasAnyQuickSheetOpen && !isAnyOpen) {
+                runCatching { homeFocusRequester.requestFocus() }
+            }
+            wasAnyQuickSheetOpen = isAnyOpen
+        }
+    }
+
     LaunchedEffect(state.settings.desktopLocked) {
         if (state.settings.desktopLocked) {
-            showQuickCustomizeSheet = false
+            quickSheetState.showQuickCustomizeSheet = false
             if (isEditMode) {
                 showPageManagement = false
                 viewModel.exitEditMode()
@@ -941,12 +986,12 @@ fun HomeScreen(
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     if (event.key == Key.Escape) {
-                        if (showQuickWallpaperSheet) {
-                            showQuickWallpaperSheet = false
+                        if (quickSheetState.showQuickWallpaperSheet) {
+                            quickSheetState.showQuickWallpaperSheet = false
                             return@onPreviewKeyEvent true
                         }
-                        if (showQuickCustomizeSheet) {
-                            showQuickCustomizeSheet = false
+                        if (quickSheetState.showQuickCustomizeSheet) {
+                            quickSheetState.showQuickCustomizeSheet = false
                             return@onPreviewKeyEvent true
                         }
                         if (showPageManagement) {
@@ -962,7 +1007,12 @@ fun HomeScreen(
                             return@onPreviewKeyEvent true
                         }
                         if (pagerState.currentPage != defaultHomePageIndex) {
-                            scope.launch { pagerState.animateScrollToPage(defaultHomePageIndex) }
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    defaultHomePageIndex,
+                                    animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                )
+                            }
                             return@onPreviewKeyEvent true
                         }
                     }
@@ -971,8 +1021,8 @@ fun HomeScreen(
                         !currentlyOnAppLibrary &&
                         !isEditMode &&
                         !showPageManagement &&
-                        !showQuickCustomizeSheet &&
-                        !showQuickWallpaperSheet &&
+                        !quickSheetState.showQuickCustomizeSheet &&
+                        !quickSheetState.showQuickWallpaperSheet &&
                         state.quickActionsTarget == null &&
                         state.mode !is HomeUiMode.QuickActions
                     ) {
@@ -1054,7 +1104,12 @@ fun HomeScreen(
                                 when (state.settings.swipeUpAction) {
                                     SwipeUpAction.APP_LIBRARY -> {
                                         if (showAppLibrary) {
-                                            scope.launch { pagerState.animateScrollToPage(workspacePages.size) }
+                                            scope.launch {
+                                                pagerState.animateScrollToPage(
+                                                    workspacePages.size,
+                                                    animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                                )
+                                            }
                                         } else {
                                             onOpenAppLibraryModal()
                                         }
@@ -1172,7 +1227,12 @@ fun HomeScreen(
         }
         val openAppLibraryAction: () -> Unit = {
             if (showAppLibrary) {
-                scope.launch { pagerState.animateScrollToPage(workspacePages.size) }
+                scope.launch {
+                    pagerState.animateScrollToPage(
+                        workspacePages.size,
+                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                    )
+                }
             } else {
                 onOpenAppLibraryModal()
             }
@@ -1188,8 +1248,6 @@ fun HomeScreen(
         val latestOnShowMessage = rememberUpdatedState(onShowMessage)
         val hasOpenHomeOverlay = settledOnAppLibrary ||
             showPageManagement ||
-            showQuickCustomizeSheet ||
-            showQuickWallpaperSheet ||
             state.quickActionsTarget != null ||
             state.mode is HomeUiMode.QuickActions ||
             moveDialogTarget != null ||
@@ -1205,7 +1263,10 @@ fun HomeScreen(
                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val currentlyOnAppLibrary =
                     latestShowAppLibrary.value && pagerState.currentPage == latestWorkspacePageCount.value
-                if (latestIsEditMode.value || latestHasOpenHomeOverlay.value || currentlyOnAppLibrary) {
+                val anyOverlayOpen = latestHasOpenHomeOverlay.value ||
+                    quickSheetState.showQuickCustomizeSheet ||
+                    quickSheetState.showQuickWallpaperSheet
+                if (latestIsEditMode.value || anyOverlayOpen || currentlyOnAppLibrary) {
                     return@awaitEachGesture
                 }
                 var cumulativeZoom = 1f
@@ -1227,7 +1288,9 @@ fun HomeScreen(
                             HomeLayoutMetricsCalculator.shouldTriggerPinchToEditPages(
                                 cumulativeZoom = cumulativeZoom,
                                 isEditMode = latestIsEditMode.value,
-                                hasOpenOverlay = latestHasOpenHomeOverlay.value,
+                                hasOpenOverlay = latestHasOpenHomeOverlay.value ||
+                                    quickSheetState.showQuickCustomizeSheet ||
+                                    quickSheetState.showQuickWallpaperSheet,
                             )
                         ) {
                             triggered = true
@@ -1351,7 +1414,10 @@ fun HomeScreen(
                                         edgeScrollJobRef.value = scope.launch {
                                             delay(400L)
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
+                                            pagerState.animateScrollToPage(
+                                                (pagerState.currentPage - 1).coerceAtLeast(0),
+                                                animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                            )
                                         }
                                     }
                                 } else if (draggedWindowPos.x >= curWindowW - edgeThresholdPx) {
@@ -1361,7 +1427,10 @@ fun HomeScreen(
                                                 delay(400L)
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 val maxTarget = latestWorkspacePages.value.lastIndex.coerceAtLeast(0)
-                                                pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(maxTarget))
+                                                pagerState.animateScrollToPage(
+                                                    (pagerState.currentPage + 1).coerceAtMost(maxTarget),
+                                                    animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                                )
                                             }
                                         }
                                     } else if (pagerState.currentPage == wsPages.lastIndex) {
@@ -1439,9 +1508,19 @@ fun HomeScreen(
                             val threshold = 36.dp.toPx()
                             val totalPages = latestTotalPagerPages.value
                             if (totalDx < -threshold && pagerState.currentPage < totalPages - 1) {
-                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                                scope.launch {
+                                    pagerState.animateScrollToPage(
+                                        pagerState.currentPage + 1,
+                                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                    )
+                                }
                             } else if (totalDx > threshold && pagerState.currentPage > 0) {
-                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
+                                scope.launch {
+                                    pagerState.animateScrollToPage(
+                                        pagerState.currentPage - 1,
+                                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                    )
+                                }
                             }
                         } else if (dragStarted && dragged != null) {
                             edgeScrollJobRef.value?.cancel()
@@ -1552,18 +1631,22 @@ fun HomeScreen(
                 .then(pinchToEditPagesModifier)
                 .then(editModeRootDragModifier),
         ) {
+        val pagerFlingBehavior = PagerDefaults.flingBehavior(
+            state = pagerState,
+            snapAnimationSpec = AuroraMotion.pagerFlingSnapSpec(),
+        )
         HorizontalPager(
             state = pagerState,
+            flingBehavior = pagerFlingBehavior,
             beyondViewportPageCount = pagerBeyondViewportCount,
             userScrollEnabled = !isEditMode && !isDragging,
             modifier = Modifier.fillMaxSize(),
         ) { pageIndex ->
             if (showAppLibrary && pageIndex == workspacePages.size) {
-                if (hasMountedAppLibraryPage) {
-                    appLibrarySlot()
-                } else {
-                    Box(modifier = Modifier.fillMaxSize())
-                }
+                AppLibraryPageMountSlot(
+                    prewarmState = appLibraryPrewarmState,
+                    appLibrarySlot = appLibrarySlot,
+                )
             } else {
                 val page = workspacePages.getOrNull(pageIndex)
                 val effectivePageStyle = HomeLayoutMetricsCalculator.resolveEffectivePageLayoutStyle(
@@ -1614,7 +1697,12 @@ fun HomeScreen(
                                         DoubleTapAction.SETTINGS -> onOpenSettings()
                                         DoubleTapAction.APP_LIBRARY -> {
                                             if (showAppLibrary) {
-                                                scope.launch { pagerState.animateScrollToPage(workspacePages.size) }
+                                                scope.launch {
+                                                    pagerState.animateScrollToPage(
+                                                        workspacePages.size,
+                                                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                                    )
+                                                }
                                             } else {
                                                 onOpenAppLibraryModal()
                                             }
@@ -1628,7 +1716,7 @@ fun HomeScreen(
                                     if (state.settings.desktopLocked) {
                                         onShowMessage(lockedNotice)
                                     } else {
-                                        showQuickCustomizeSheet = true
+                                        quickSheetState.showQuickCustomizeSheet = true
                                     }
                                 }
                             },
@@ -2417,7 +2505,12 @@ fun HomeScreen(
                             when (state.settings.swipeUpAction) {
                                 SwipeUpAction.APP_LIBRARY -> {
                                     if (showAppLibrary) {
-                                        scope.launch { pagerState.animateScrollToPage(workspacePages.size) }
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(
+                                                workspacePages.size,
+                                                animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                            )
+                                        }
                                     } else {
                                         onOpenAppLibraryModal()
                                     }
@@ -2430,7 +2523,6 @@ fun HomeScreen(
                 )
             }
 
-            val reduceMotion = AuroraTheme.reduceMotion
             val dockTiltParallaxActive = state.settings.depthEffectEnabled &&
                 state.settings.depthTiltParallaxEnabled &&
                 !reduceMotion &&
@@ -2463,8 +2555,6 @@ fun HomeScreen(
 
             val dockBlurRadiusDp = if (
                 !suppressDockBackdropBlur &&
-                !showQuickWallpaperSheet &&
-                !showQuickCustomizeSheet &&
                 !state.settings.potatoModeEnabled &&
                 state.settings.wallpaperStyle != WallpaperStyle.SYSTEM_WALLPAPER &&
                 glassTier != GlassTier.TIER_C_SOLID &&
@@ -2766,7 +2856,7 @@ fun HomeScreen(
                     ) {
                         EditModeBottomBar(
                             onAddWidget = { onOpenWidgetPicker(workspacePages.getOrNull(pagerState.currentPage)?.id) },
-                            onOpenWallpaperGallery = { showQuickWallpaperSheet = true },
+                            onOpenWallpaperGallery = { quickSheetState.showQuickWallpaperSheet = true },
                             onOpenPageManager = { showPageManagement = true },
                             onTidyUp = viewModel::packWorkspace,
                             modifier = Modifier.onGloballyPositioned { coords ->
@@ -2792,7 +2882,14 @@ fun HomeScreen(
                             hasAppLibrary = showAppLibrary,
                             currentPageProvider = { pagerState.currentPage },
                             isEditMode = isEditMode,
-                            onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+                            onSelectPage = { idx ->
+                                scope.launch {
+                                    pagerState.animateScrollToPage(
+                                        idx,
+                                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                    )
+                                }
+                            },
                             onOpenPageManager = { showPageManagement = true },
                             isLightHomeChrome = isLightHomeChrome,
                         )
@@ -2881,7 +2978,14 @@ fun HomeScreen(
                             hasAppLibrary = showAppLibrary,
                             currentPageProvider = { pagerState.currentPage },
                             isEditMode = isEditMode,
-                            onSelectPage = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+                            onSelectPage = { idx ->
+                                scope.launch {
+                                    pagerState.animateScrollToPage(
+                                        idx,
+                                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                    )
+                                }
+                            },
                             onOpenPageManager = { showPageManagement = true },
                             isLightHomeChrome = isLightHomeChrome,
                         )
@@ -2904,7 +3008,7 @@ fun HomeScreen(
                     if (showEditChrome) {
                         EditModeBottomBar(
                             onAddWidget = { onOpenWidgetPicker(workspacePages.getOrNull(pagerState.currentPage)?.id) },
-                            onOpenWallpaperGallery = { showQuickWallpaperSheet = true },
+                            onOpenWallpaperGallery = { quickSheetState.showQuickWallpaperSheet = true },
                             onOpenPageManager = { showPageManagement = true },
                             onTidyUp = viewModel::packWorkspace,
                             modifier = Modifier.onGloballyPositioned { coords ->
@@ -2985,6 +3089,15 @@ fun HomeScreen(
                     overrideSpec = effectiveIconOverrides[it],
                 )
             }
+            var ghostLifted by remember(activeDrag.draggedItemId) { mutableStateOf(false) }
+            LaunchedEffect(activeDrag.draggedItemId) {
+                ghostLifted = true
+            }
+            val ghostLiftScale = animateFloatAsState(
+                targetValue = if (reduceMotion) 1.08f else if (ghostLifted) 1.12f else 1.0f,
+                animationSpec = AuroraMotion.snappySpring(),
+                label = "dragGhostLiftScale",
+            )
             Box(
                 modifier = Modifier
                     .offset {
@@ -2995,9 +3108,10 @@ fun HomeScreen(
                         )
                     }
                     .graphicsLayer {
-                        scaleX = 1.1f
-                        scaleY = 1.1f
-                        alpha = 0.9f
+                        val s = ghostLiftScale.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = 0.92f
                     },
             ) {
                 when (draggedItem) {
@@ -3262,7 +3376,7 @@ fun HomeScreen(
                                             bitmap = qaAppIconBitmap,
                                             contentDescription = null,
                                             contentScale = ContentScale.Crop,
-                                            filterQuality = FilterQuality.Medium,
+                                            filterQuality = FilterQuality.High,
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
@@ -3809,10 +3923,19 @@ fun HomeScreen(
         ?: state.workspace.pages.firstOrNull()?.id
     AnimatedVisibility(
         visible = showPageManagement,
-        enter = fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.86f, animationSpec = tween(240, easing = FastOutSlowInEasing)),
-        exit = fadeOut(animationSpec = tween(180)) + scaleOut(targetScale = 0.86f, animationSpec = tween(200, easing = FastOutSlowInEasing)),
+        enter = if (reduceMotion) {
+            EnterTransition.None
+        } else {
+            scaleIn(initialScale = 0.90f, animationSpec = AuroraMotion.sheetSpring())
+        },
+        exit = if (reduceMotion) {
+            ExitTransition.None
+        } else {
+            scaleOut(targetScale = 0.92f, animationSpec = AuroraMotion.exitTween(140))
+        },
     ) {
         PageManagementOverlay(
+            isVisible = showPageManagement,
             pages = state.workspace.pages,
             hiddenPageIds = state.settings.hiddenPageIds,
             currentPageId = workspacePages.getOrNull(pagerState.currentPage)?.id,
@@ -3825,7 +3948,7 @@ fun HomeScreen(
                     scope.launch {
                         pagerState.animateScrollToPage(
                             targetIndex,
-                            animationSpec = tween(260, easing = FastOutSlowInEasing),
+                            animationSpec = AuroraMotion.pagerFlingSnapSpec(),
                         )
                     }
                 } else {
@@ -3855,61 +3978,22 @@ fun HomeScreen(
         )
     }
 
-    AnimatedVisibility(
-        visible = showQuickCustomizeSheet,
-        enter = fadeIn(animationSpec = tween(180)) + slideInVertically(
-            initialOffsetY = { it / 3 },
-            animationSpec = tween(220, easing = FastOutSlowInEasing),
-        ),
-        exit = fadeOut(animationSpec = tween(150)) + slideOutVertically(
-            targetOffsetY = { it / 3 },
-            animationSpec = tween(180, easing = FastOutSlowInEasing),
-        ),
-    ) {
-        HomeQuickCustomizeSheet(
-            onOpenWallpapers = {
-                showQuickCustomizeSheet = false
-                showQuickWallpaperSheet = true
-            },
-            onAddWidgets = {
-                showQuickCustomizeSheet = false
-                onOpenWidgetPicker(workspacePages.getOrNull(pagerState.currentPage)?.id)
-            },
-            onEnterEditMode = {
-                showQuickCustomizeSheet = false
-                tryEnterEditMode()
-            },
-            onOpenSettings = {
-                showQuickCustomizeSheet = false
-                onOpenSettings()
-            },
-            onDismiss = { showQuickCustomizeSheet = false },
-        )
-    }
-
-    AnimatedVisibility(
-        visible = showQuickWallpaperSheet,
-        enter = fadeIn(animationSpec = tween(180)) + slideInVertically(
-            initialOffsetY = { it / 2 },
-            animationSpec = tween(240, easing = FastOutSlowInEasing),
-        ),
-        exit = fadeOut(animationSpec = tween(150)) + slideOutVertically(
-            targetOffsetY = { it / 2 },
-            animationSpec = tween(180, easing = FastOutSlowInEasing),
-        ),
-    ) {
-        HomeQuickWallpaperSheet(
-            settings = state.settings,
-            onApplyStylePreset = { preset, appliedNotice ->
-                viewModel.applyStylePreset(preset)
-                onShowMessage(appliedNotice)
-            },
-            onSelectWallpaperStyle = viewModel::setWallpaperStyle,
-            onSelectHomeLayoutStyle = viewModel::setHomeLayoutStyle,
-            onSelectIconVisualStyle = viewModel::setIconVisualStyle,
-            onDismiss = { showQuickWallpaperSheet = false },
-        )
-    }
+    HomeQuickSheetsHost(
+        sheetState = quickSheetState,
+        settingsProvider = { state.settings },
+        onAddWidgets = {
+            onOpenWidgetPicker(workspacePages.getOrNull(pagerState.currentPage)?.id)
+        },
+        onEnterEditMode = tryEnterEditMode,
+        onOpenSettings = onOpenSettings,
+        onApplyStylePreset = { preset, appliedNotice ->
+            viewModel.applyStylePreset(preset)
+            onShowMessage(appliedNotice)
+        },
+        onSelectWallpaperStyle = viewModel::setWallpaperStyle,
+        onSelectHomeLayoutStyle = viewModel::setHomeLayoutStyle,
+        onSelectIconVisualStyle = viewModel::setIconVisualStyle,
+    )
 }
 
 @Composable
@@ -4260,16 +4344,41 @@ private fun PageIndicatorRow(
                         )
                         .padding(horizontal = 3.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = if (selected) 14.dp else 6.dp, height = 6.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) activeDotColor else inactiveDotColor),
+                    PageIndicatorDot(
+                        selected = selected,
+                        activeColor = activeDotColor,
+                        inactiveColor = inactiveDotColor,
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun PageIndicatorDot(
+    selected: Boolean,
+    activeColor: Color,
+    inactiveColor: Color,
+) {
+    val reduceMotion = AuroraTheme.reduceMotion
+    val dotWidth by animateDpAsState(
+        targetValue = if (selected) 14.dp else 6.dp,
+        animationSpec = if (reduceMotion) snap() else AuroraMotion.snappySpring(),
+        label = "pageIndicatorDotWidth",
+    )
+    val dotColor = if (selected) activeColor else inactiveColor
+    Spacer(
+        modifier = Modifier
+            .size(width = dotWidth, height = 6.dp)
+            .drawBehind {
+                val radius = size.height * 0.5f
+                drawRoundRect(
+                    color = dotColor,
+                    cornerRadius = CornerRadius(radius, radius),
+                )
+            },
+    )
 }
 
 private fun Modifier.quickActionsBottomFade(scrollState: ScrollState): Modifier = this
@@ -5409,6 +5518,7 @@ private fun SmartGlanceHeader(
 
 @Composable
 private fun PageManagementOverlay(
+    isVisible: Boolean = true,
     pages: List<WorkspacePage>,
     hiddenPageIds: Set<Long>,
     currentPageId: PageId?,
@@ -5422,7 +5532,7 @@ private fun PageManagementOverlay(
     onDeletePage: (PageId) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    BackHandler(onBack = onDismiss)
+    BackHandler(enabled = isVisible, onBack = onDismiss)
     val palette = AuroraTheme.palette
     val focusRequester = remember { FocusRequester() }
     var pagePendingDelete by remember { mutableStateOf<WorkspacePage?>(null) }
@@ -7326,17 +7436,87 @@ private fun resolveSmartFolderTitle(
 }
 
 @Composable
-private fun HomeQuickCustomizeSheet(
+private fun HomeQuickSheetsHost(
+    sheetState: HomeQuickSheetState,
+    settingsProvider: () -> LauncherSettings,
+    onAddWidgets: () -> Unit,
+    onEnterEditMode: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onApplyStylePreset: (LauncherStylePreset, String) -> Unit,
+    onSelectWallpaperStyle: (WallpaperStyle) -> Unit,
+    onSelectHomeLayoutStyle: (HomeLayoutStyle) -> Unit,
+    onSelectIconVisualStyle: (IconVisualStyle) -> Unit,
+) {
+    AnimatedVisibility(
+        visible = sheetState.showQuickCustomizeSheet,
+        enter = EnterTransition.None,
+        exit = ExitTransition.None,
+    ) {
+        HomeQuickCustomizeSheet(
+            isVisible = sheetState.showQuickCustomizeSheet,
+            onOpenWallpapers = {
+                sheetState.showQuickCustomizeSheet = false
+                sheetState.showQuickWallpaperSheet = true
+            },
+            onAddWidgets = {
+                sheetState.showQuickCustomizeSheet = false
+                onAddWidgets()
+            },
+            onEnterEditMode = {
+                sheetState.showQuickCustomizeSheet = false
+                onEnterEditMode()
+            },
+            onOpenSettings = {
+                sheetState.showQuickCustomizeSheet = false
+                onOpenSettings()
+            },
+            onDismiss = { sheetState.showQuickCustomizeSheet = false },
+        )
+    }
+
+    AnimatedVisibility(
+        visible = sheetState.showQuickWallpaperSheet,
+        enter = EnterTransition.None,
+        exit = ExitTransition.None,
+    ) {
+        HomeQuickWallpaperSheet(
+            isVisible = sheetState.showQuickWallpaperSheet,
+            settings = settingsProvider(),
+            onApplyStylePreset = onApplyStylePreset,
+            onSelectWallpaperStyle = onSelectWallpaperStyle,
+            onSelectHomeLayoutStyle = onSelectHomeLayoutStyle,
+            onSelectIconVisualStyle = onSelectIconVisualStyle,
+            onDismiss = { sheetState.showQuickWallpaperSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun AnimatedVisibilityScope.HomeQuickCustomizeSheet(
+    isVisible: Boolean,
     onOpenWallpapers: () -> Unit,
     onAddWidgets: () -> Unit,
     onEnterEditMode: () -> Unit,
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    BackHandler(onBack = onDismiss)
+    BackHandler(enabled = isVisible, onBack = onDismiss)
     val palette = AuroraTheme.palette
+    val reduceMotion = AuroraTheme.reduceMotion
     val focusRequester = remember { FocusRequester() }
     val sheetShape = remember { RoundedCornerShape(AuroraRadii.folder) }
+    val scrimAlphaState = transition.animateFloat(
+        transitionSpec = {
+            when {
+                reduceMotion -> tween(80)
+                targetState == EnterExitState.Visible -> AuroraMotion.sheetSpring()
+                else -> AuroraMotion.exitTween(140)
+            }
+        },
+        label = "quickCustomizeScrimAlpha",
+    ) { state ->
+        if (state == EnterExitState.Visible) 0.28f else 0f
+    }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -7346,7 +7526,12 @@ private fun HomeQuickCustomizeSheet(
         contentAlignment = Alignment.BottomCenter,
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.28f))
+            .drawBehind {
+                val a = scrimAlphaState.value.coerceIn(0f, 1f)
+                if (a > 0.001f) {
+                    drawRect(Color.Black.copy(alpha = a))
+                }
+            }
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { ev ->
@@ -7362,6 +7547,7 @@ private fun HomeQuickCustomizeSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(
+                    enabled = isVisible,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss,
@@ -7371,6 +7557,18 @@ private fun HomeQuickCustomizeSheet(
         Column(
             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
             modifier = Modifier
+                .animateEnterExit(
+                    enter = if (reduceMotion) {
+                        EnterTransition.None
+                    } else {
+                        slideInVertically(animationSpec = AuroraMotion.sheetSpring()) { it }
+                    },
+                    exit = if (reduceMotion) {
+                        ExitTransition.None
+                    } else {
+                        slideOutVertically(animationSpec = AuroraMotion.exitTween(140)) { it }
+                    },
+                )
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
                 .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
                 .widthIn(max = 520.dp)
@@ -7509,7 +7707,8 @@ private fun HomeQuickCustomizeActionRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeQuickWallpaperSheet(
+private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
+    isVisible: Boolean,
     settings: LauncherSettings,
     onApplyStylePreset: (LauncherStylePreset, String) -> Unit,
     onSelectWallpaperStyle: (WallpaperStyle) -> Unit,
@@ -7517,8 +7716,9 @@ private fun HomeQuickWallpaperSheet(
     onSelectIconVisualStyle: (IconVisualStyle) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    BackHandler(onBack = onDismiss)
+    BackHandler(enabled = isVisible, onBack = onDismiss)
     val palette = AuroraTheme.palette
+    val reduceMotion = AuroraTheme.reduceMotion
     val focusRequester = remember { FocusRequester() }
     val galleryState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -7527,6 +7727,18 @@ private fun HomeQuickWallpaperSheet(
     val galleryItems = remember { WallpaperStyle.curatedPresets + WallpaperStyle.SYSTEM_WALLPAPER }
     val activeIconStyle = settings.effectiveIconVisualStyle()
     val activeStylePreset = settings.matchingStylePreset()
+    val scrimAlphaState = transition.animateFloat(
+        transitionSpec = {
+            when {
+                reduceMotion -> tween(80)
+                targetState == EnterExitState.Visible -> AuroraMotion.sheetSpring()
+                else -> AuroraMotion.exitTween(140)
+            }
+        },
+        label = "quickWallpaperScrimAlpha",
+    ) { state ->
+        if (state == EnterExitState.Visible) 0.08f else 0f
+    }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -7540,7 +7752,12 @@ private fun HomeQuickWallpaperSheet(
         contentAlignment = Alignment.BottomCenter,
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.08f))
+            .drawBehind {
+                val a = scrimAlphaState.value.coerceIn(0f, 1f)
+                if (a > 0.001f) {
+                    drawRect(Color.Black.copy(alpha = a))
+                }
+            }
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { ev ->
@@ -7556,6 +7773,7 @@ private fun HomeQuickWallpaperSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(
+                    enabled = isVisible,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss,
@@ -7565,6 +7783,18 @@ private fun HomeQuickWallpaperSheet(
         Column(
             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
             modifier = Modifier
+                .animateEnterExit(
+                    enter = if (reduceMotion) {
+                        EnterTransition.None
+                    } else {
+                        slideInVertically(animationSpec = AuroraMotion.sheetSpring()) { it }
+                    },
+                    exit = if (reduceMotion) {
+                        ExitTransition.None
+                    } else {
+                        slideOutVertically(animationSpec = AuroraMotion.exitTween(140)) { it }
+                    },
+                )
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
                 .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
                 .widthIn(max = 560.dp)

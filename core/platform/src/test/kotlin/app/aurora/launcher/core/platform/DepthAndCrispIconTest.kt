@@ -5,6 +5,7 @@ import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.LauncherSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -47,17 +48,27 @@ class DepthAndCrispIconTest {
     }
 
     @Test
-    fun `IconCacheAndLoader v2 cache keys invalidate legacy disk cache entries`() {
+    fun `IconCacheAndLoader v3 lossless cache keys invalidate legacy lossy disk cache entries`() {
         val key = ComponentKey("com.example.browser", "MainActivity", 0L)
-        assertTrue(IconCacheAndLoader.buildCacheKey(key, null, null).startsWith("v2||"))
-        assertTrue(IconCacheAndLoader.buildCacheKey(key, "com.example.pack", null).startsWith("v2|com.example.pack|"))
+        assertTrue(IconCacheAndLoader.buildCacheKey(key, null, null).startsWith("v3||"))
+        assertTrue(IconCacheAndLoader.buildCacheKey(key, "com.example.pack", null).startsWith("v3|com.example.pack|"))
         assertTrue(
             IconCacheAndLoader.buildShortcutCacheKey("com.example.chat", "dm_1", 0L, null)
-                .startsWith("v2|sc||"),
+                .startsWith("v3|sc||"),
         )
         assertTrue(
             IconCacheAndLoader.buildShortcutCacheKey("com.example.chat", "dm_1", 0L, "com.example.pack")
-                .startsWith("v2|sc|com.example.pack|"),
+                .startsWith("v3|sc|com.example.pack|"),
+        )
+        assertEquals(192, IconCacheAndLoader.DEFAULT_ICON_SIZE_PX)
+        assertEquals(96, IconCacheAndLoader.MINI_ICON_SIZE_PX)
+        assertEquals(
+            DisplayMetrics.DENSITY_XXXHIGH,
+            IconCacheAndLoader.resolveIconRequestDensityDpi(160, IconCacheAndLoader.DEFAULT_ICON_SIZE_PX),
+        )
+        assertEquals(
+            DisplayMetrics.DENSITY_XXHIGH,
+            IconCacheAndLoader.resolveIconRequestDensityDpi(160, IconCacheAndLoader.MINI_ICON_SIZE_PX),
         )
     }
 
@@ -182,5 +193,66 @@ class DepthAndCrispIconTest {
         }
         assertEquals(DepthTiltState.Zero, state)
         assertFalse(isTilting)
+    }
+
+    @Test
+    fun `DepthTiltSampleProcessor settles over first 3 samples and emits zero frames on micro-nudges`() {
+        val processor = DepthTiltSampleProcessor()
+
+        // Tick 1 startup HAL spike + ticks 2..3 resting upright portrait settle cleanly with 0 emissions.
+        val startupSpike = extractGimbalFreeTiltAngles(2.5f, 9.48f, 0.813f)
+        val rest = extractGimbalFreeTiltAngles(0f, 9.776f, 0.813f)
+        assertNull(processor.onTiltSample(startupSpike.first, startupSpike.second))
+        assertNull(processor.onTiltSample(rest.first, rest.second))
+        assertNull(processor.onTiltSample(rest.first, rest.second))
+
+        // Alternating single-axis and diagonal 0.10-0.25 m/s^2 micro-nudges emit strictly 0 frames.
+        val nudges = listOf(
+            Triple(0.10f, 9.776f, 0.813f),
+            Triple(-0.15f, 9.776f, 0.813f),
+            Triple(0.25f, 9.776f, 0.813f),
+            Triple(-0.25f, 9.776f, 0.813f),
+            Triple(0.25f, 9.776f, 0.813f + 0.25f),
+            Triple(-0.25f, 9.776f, 0.813f - 0.25f),
+            Triple(0.25f, 9.776f, 0.813f - 0.25f),
+            Triple(-0.25f, 9.776f, 0.813f + 0.25f),
+            Triple(0f, 9.776f, 0.813f),
+        )
+        repeat(5) {
+            for ((gx, gy, gz) in nudges) {
+                val (roll, pitch) = extractGimbalFreeTiltAngles(gx, gy, gz, processor.currentBaselinePitch)
+                assertNull(processor.onTiltSample(roll, pitch))
+            }
+        }
+    }
+
+    @Test
+    fun `DepthTiltSampleProcessor tracks intentional tilt after settling and returns cleanly to Zero`() {
+        val processor = DepthTiltSampleProcessor()
+        val (restRoll, restPitch) = extractGimbalFreeTiltAngles(0f, 9.776f, 0.813f)
+
+        repeat(BASELINE_SETTLE_SAMPLES) {
+            assertNull(processor.onTiltSample(restRoll, restPitch))
+        }
+
+        val (tiltRoll, tiltPitch) = extractGimbalFreeTiltAngles(1.20f, 9.70f, 0.813f, processor.currentBaselinePitch)
+        val emittedTilts = mutableListOf<DepthTiltState>()
+        repeat(15) {
+            processor.onTiltSample(tiltRoll, tiltPitch)?.let { emittedTilts.add(it) }
+        }
+        assertTrue(emittedTilts.isNotEmpty())
+        assertTrue(emittedTilts.last().tiltX > 0.05f)
+
+        var lastAfterRest: DepthTiltState? = null
+        repeat(40) {
+            processor.onTiltSample(restRoll, restPitch)?.let { lastAfterRest = it }
+        }
+        assertEquals(DepthTiltState.Zero, lastAfterRest)
+
+        // Post-return micro-nudges stay completely silent again.
+        val (diagRoll, diagPitch) = extractGimbalFreeTiltAngles(0.25f, 9.776f, 0.813f + 0.25f, processor.currentBaselinePitch)
+        repeat(10) {
+            assertNull(processor.onTiltSample(diagRoll, diagPitch))
+        }
     }
 }

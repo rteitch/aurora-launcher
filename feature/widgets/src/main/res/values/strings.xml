@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- iOS-Style Built-In Widgets Gallery -->
+    <string name="ios_widgets_gallery_title">iOS-Style Widgets</string>
+    <string name="ios_widgets_gallery_subtitle">Instant built-in widgets with zero setup</string>
+    <string name="ios_widget_size_cd">Size %1$d by %2$d</string>
+    <string name="ios_widget_add_cd">Add %1$s (%2$d by %3$d)</string>
+
+    <!-- Clock Widget -->
+    <string name="ios_widget_clock_title">Clock</string>
+    <string name="ios_widget_clock_subtitle">Analog watch face with live time &amp; date</string>
+    <string name="ios_widget_clock_cd">Clock widget, %1$s, %2$s. Tap to open Clock.</string>
+
+    <!-- Calendar Widget -->
+    <string name="ios_widget_calendar_title">Calendar</string>
+    <string name="ios_widget_calendar_subtitle">Today\'s date &amp; live monthly grid</string>
+    <string name="ios_widget_calendar_week">Week %1$d</string>
+    <string name="ios_widget_calendar_cd">Calendar widget, %1$s. Tap to open Calendar.</string>
+
+    <!-- Batteries & Device Widget -->
+    <string name="ios_widget_batteries_title">Batteries &amp; Device</string>
+    <string name="ios_widget_batteries_subtitle">Live circular rings for battery, RAM &amp; storage</string>
+    <string name="ios_widget_battery_label">Battery</string>
+    <string name="ios_widget_ram_label">RAM Free</string>
+    <string name="ios_widget_storage_label">Storage</string>
+    <string name="ios_widget_battery_charging">Charging</string>
+    <string name="ios_widget_battery_on_battery">On Battery</string>
+    <string name="ios_widget_battery_full">Charged</string>
+    <string name="ios_widget_batteries_cd">Batteries widget, battery %1$d percent, %2$s. Tap to open Battery settings.</string>
+
+    <!-- App Suggestions Widget -->
+    <string name="ios_widget_suggestions_title">App Suggestions</string>
+    <string name="ios_widget_suggestions_subtitle">Smart grid of your top apps</string>
+    <string name="ios_widget_suggestions_empty_title">App Suggestions</string>
+    <string name="ios_widget_suggestions_empty_body">Launch apps to build your top suggestions.</string>
+    <string name="ios_widget_suggestions_cd">App Suggestions widget</string>
+
+    <!-- Quick Notes Widget -->
+    <string name="ios_widget_notes_title">Quick Notes</string>
+    <string name="ios_widget_notes_subtitle">Interactive sticky checklist on Home</string>
+    <string name="ios_widget_notes_empty_hint">Tap + to add a quick note</string>
+    <string name="ios_widget_notes_add_cd">Add quick note</string>
+    <string name="ios_widget_notes_dialog_title">Quick Notes</string>
+    <string name="ios_widget_notes_input_placeholder">Write a quick note...</string>
+    <string name="ios_widget_notes_add_action">Add</string>
+    <string name="ios_widget_notes_delete_cd">Delete note</string>
+    <string name="ios_widget_notes_toggle_cd">Toggle note %1$s</string>
+    <string name="ios_widget_notes_more_count">+%1$d more</string>
+    <string name="ios_widget_notes_dialog_empty">No notes yet. Type above to save your first note.</string>
+    <string name="ios_widget_notes_count_summary">%1$d of %2$d done</string>
+</resources>

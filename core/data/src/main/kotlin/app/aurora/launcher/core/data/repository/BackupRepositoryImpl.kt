@@ -10,6 +10,7 @@ import app.aurora.launcher.core.data.backup.BackupPayloadCodec
 import app.aurora.launcher.core.data.db.AuroraDao
 import app.aurora.launcher.core.data.db.AuroraDatabase
 import app.aurora.launcher.core.model.AppWidgetId
+import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
@@ -86,49 +87,16 @@ class BackupRepositoryImpl @Inject constructor(
         }.toSet()
         val now = System.currentTimeMillis()
 
-        // Sanitize imported items: mark uninstalled apps as 7-day orphan placeholders and mark
-        // widgets with foreign appWidgetIds as PROVIDER_MISSING so they show an actionable re-add card
-        // instead of rendering a blank FrameLayout.
-        fun sanitizeImportedItems(
-            items: List<WorkspaceItem>,
-        ): List<WorkspaceItem> = items.map { item ->
-            when (item) {
-                is WorkspaceItem.App -> {
-                    if (item.component in installedKeys) {
-                        item.copy(orphanSinceEpochMs = null)
-                    } else {
-                        item.copy(orphanSinceEpochMs = now)
-                    }
-                }
-                is WorkspaceItem.Folder -> {
-                    item.copy(
-                        children = item.children.map { child ->
-                            if (child.component in installedKeys) {
-                                child.copy(orphanSinceEpochMs = null)
-                            } else {
-                                child.copy(orphanSinceEpochMs = now)
-                            }
-                        },
-                    )
-                }
-                is WorkspaceItem.Widget -> {
-                    item.copy(status = WidgetStatus.PROVIDER_MISSING)
-                }
-                is WorkspaceItem.WidgetStack -> {
-                    item.copy(
-                        widgets = item.widgets.map { w -> w.copy(status = WidgetStatus.PROVIDER_MISSING) },
-                    )
-                }
-                is WorkspaceItem.PinnedShortcut -> item
-            }
-        }
-
         val restoredSnapshot = GridOccupancyEngine.normalizeSnapshot(
             snapshot = WorkspaceSnapshot(
                 pages = validated.pages.map {
-                    WorkspacePage(PageId(it.id), it.position, sanitizeImportedItems(it.items))
+                    WorkspacePage(
+                        id = PageId(it.id),
+                        position = it.position,
+                        items = sanitizeImportedItems(it.items, installedKeys, now),
+                    )
                 },
-                dockItems = sanitizeImportedItems(validated.dockItems),
+                dockItems = sanitizeImportedItems(validated.dockItems, installedKeys, now),
                 gridSpec = targetSpec,
             ),
             pruneEmptyPages = false,
@@ -160,7 +128,9 @@ class BackupRepositoryImpl @Inject constructor(
     }
 
     override suspend fun wipeAllLocalData(): List<AppWidgetId> {
-        val allocatedWidgets = dao.getWidgetInstances().map { AppWidgetId(it.appWidgetId) }
+        val allocatedWidgets = dao.getWidgetInstances()
+            .filterNot { it.appWidgetId < 0 || it.providerPackage == AuroraBuiltInWidget.PROVIDER_PACKAGE }
+            .map { AppWidgetId(it.appWidgetId) }
         database.withTransaction {
             dao.deleteAllWidgets()
             dao.deleteAllShortcuts()
@@ -188,6 +158,54 @@ class BackupRepositoryImpl @Inject constructor(
 
     companion object {
         private const val MAX_WALLPAPER_DIM_ALPHA = 0.55f
+
+        internal fun sanitizeImportedItems(
+            items: List<WorkspaceItem>,
+            installedKeys: Set<ComponentKey>,
+            nowEpochMs: Long,
+        ): List<WorkspaceItem> = items.map { item ->
+            when (item) {
+                is WorkspaceItem.App -> {
+                    if (item.component in installedKeys) {
+                        item.copy(orphanSinceEpochMs = null)
+                    } else {
+                        item.copy(orphanSinceEpochMs = nowEpochMs)
+                    }
+                }
+                is WorkspaceItem.Folder -> {
+                    item.copy(
+                        children = item.children.map { child ->
+                            if (child.component in installedKeys) {
+                                child.copy(orphanSinceEpochMs = null)
+                            } else {
+                                child.copy(orphanSinceEpochMs = nowEpochMs)
+                            }
+                        },
+                    )
+                }
+                is WorkspaceItem.Widget -> {
+                    val status = if (AuroraBuiltInWidget.isBuiltIn(item.provider)) {
+                        WidgetStatus.ACTIVE
+                    } else {
+                        WidgetStatus.PROVIDER_MISSING
+                    }
+                    item.copy(status = status)
+                }
+                is WorkspaceItem.WidgetStack -> {
+                    item.copy(
+                        widgets = item.widgets.map { w ->
+                            val status = if (AuroraBuiltInWidget.isBuiltIn(w.provider)) {
+                                WidgetStatus.ACTIVE
+                            } else {
+                                WidgetStatus.PROVIDER_MISSING
+                            }
+                            w.copy(status = status)
+                        },
+                    )
+                }
+                is WorkspaceItem.PinnedShortcut -> item
+            }
+        }
 
         internal fun sanitizeExportedSettings(currentSettings: LauncherSettings): LauncherSettings {
             val sanitizedStyle = if (currentSettings.wallpaperStyle == WallpaperStyle.CUSTOM_IMAGE) {

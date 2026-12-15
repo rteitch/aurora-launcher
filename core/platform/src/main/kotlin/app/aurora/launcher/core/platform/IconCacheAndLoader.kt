@@ -61,8 +61,8 @@ open class IconCacheAndLoader(
         am?.isLowRamDevice == true
     }
 
-    // Byte-weighted LruCache: 8 MB on Android Go / low-RAM devices, 12 MB on standard devices (holds ~150 crisp 144px icons).
-    private val maxCacheBytes: Int = if (isLowRamDevice) 8 * 1024 * 1024 else 12 * 1024 * 1024
+    // Byte-weighted LruCache: 10 MB on Android Go / low-RAM devices, 16 MB on standard devices (holds ~110 crisp 192px icons).
+    private val maxCacheBytes: Int = if (isLowRamDevice) 10 * 1024 * 1024 else 16 * 1024 * 1024
 
     private val memoryCache = object : LruCache<String, ImageBitmap>(maxCacheBytes) {
         override fun sizeOf(key: String, value: ImageBitmap): Int {
@@ -105,8 +105,8 @@ open class IconCacheAndLoader(
     }
 
     companion object {
-        const val DEFAULT_ICON_SIZE_PX = 144
-        const val MINI_ICON_SIZE_PX = 64
+        const val DEFAULT_ICON_SIZE_PX = 192
+        const val MINI_ICON_SIZE_PX = 96
         internal const val CUSTOM_ICONS_DIR = "custom_icons"
         private const val CUSTOM_ICON_TARGET_PX = 256
         private const val DISK_PRUNE_INTERVAL = 50
@@ -167,9 +167,9 @@ open class IconCacheAndLoader(
                 else -> ""
             }
             val base = if (overrideToken.isEmpty()) {
-                "v2|${iconPackPackage.orEmpty()}|${key.asCompactKey()}"
+                "v3|${iconPackPackage.orEmpty()}|${key.asCompactKey()}"
             } else {
-                "v2|${iconPackPackage.orEmpty()}|$overrideToken|${key.asCompactKey()}"
+                "v3|${iconPackPackage.orEmpty()}|$overrideToken|${key.asCompactKey()}"
             }
             return if (sizePx == DEFAULT_ICON_SIZE_PX) base else "$base|s$sizePx"
         }
@@ -181,15 +181,15 @@ open class IconCacheAndLoader(
             iconPackPackage: String?,
             sizePx: Int = DEFAULT_ICON_SIZE_PX,
         ): String {
-            val base = "v2|sc|${iconPackPackage.orEmpty()}|$packageName/$shortcutId@$userSerial"
+            val base = "v3|sc|${iconPackPackage.orEmpty()}|$packageName/$shortcutId@$userSerial"
             return if (sizePx == DEFAULT_ICON_SIZE_PX) base else "$base|s$sizePx"
         }
     }
 
     private fun normalizeIconSizePx(sizePx: Int): Int = when {
         sizePx <= MINI_ICON_SIZE_PX -> MINI_ICON_SIZE_PX
-        isLowRamDevice -> sizePx.coerceIn(MINI_ICON_SIZE_PX, DEFAULT_ICON_SIZE_PX)
-        else -> sizePx.coerceIn(MINI_ICON_SIZE_PX, 160)
+        isLowRamDevice -> sizePx.coerceIn(MINI_ICON_SIZE_PX, 160)
+        else -> sizePx.coerceIn(MINI_ICON_SIZE_PX, 224)
     }
 
     private fun getMemoryCache(cKey: String): ImageBitmap? {
@@ -795,12 +795,12 @@ open class IconCacheAndLoader(
     private fun loadFromDisk(cKey: String): ImageBitmap? {
         val dir = diskCacheDir ?: return null
         val hash = hashCacheKey(cKey)
-        val webpFile = getDiskFile(dir, hash, "webp")
-        val targetFile = if (webpFile.exists() && webpFile.length() > 0L) {
-            webpFile
+        val pngFile = getDiskFile(dir, hash, "png")
+        val targetFile = if (pngFile.exists() && pngFile.length() > 0L) {
+            pngFile
         } else {
-            val pngFile = getDiskFile(dir, hash, "png")
-            if (pngFile.exists() && pngFile.length() > 0L) pngFile else null
+            val webpFile = getDiskFile(dir, hash, "webp")
+            if (webpFile.exists() && webpFile.length() > 0L) webpFile else null
         } ?: return null
 
         return safeSystemCall {
@@ -810,11 +810,10 @@ open class IconCacheAndLoader(
         }.getOrNull()
     }
 
-    @Suppress("DEPRECATION")
     private fun saveToDisk(cKey: String, bitmap: Bitmap) {
         val dir = diskCacheDir ?: return
         val hash = hashCacheKey(cKey)
-        val file = getDiskFile(dir, hash, "webp")
+        val file = getDiskFile(dir, hash, "png")
         safeSystemCall {
             val parent = file.parentFile ?: return@safeSystemCall
             if (!parent.exists()) {
@@ -823,20 +822,16 @@ open class IconCacheAndLoader(
             val temp = File(parent, "${file.name}.${System.nanoTime()}.tmp")
             try {
                 temp.outputStream().use { out ->
-                    val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        Bitmap.CompressFormat.WEBP_LOSSY
-                    } else {
-                        Bitmap.CompressFormat.WEBP
-                    }
-                    bitmap.compress(format, 85, out)
+                    // Lossless PNG off-Main preserves crisp vector/text icon edges without YUV chroma subsampling artifacts.
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
                     out.flush()
                 }
                 if (temp.exists()) {
                     if (file.exists()) file.delete()
                     temp.renameTo(file)
-                    val stalePng = getDiskFile(dir, hash, "png")
-                    if (stalePng.exists()) {
-                        stalePng.delete()
+                    val staleWebp = getDiskFile(dir, hash, "webp")
+                    if (staleWebp.exists()) {
+                        staleWebp.delete()
                     }
                 }
                 if (diskWriteCounter.incrementAndGet() % DISK_PRUNE_INTERVAL == 0) {

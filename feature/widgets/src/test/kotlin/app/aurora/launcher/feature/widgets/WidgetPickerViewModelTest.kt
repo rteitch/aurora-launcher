@@ -1,6 +1,9 @@
 package app.aurora.launcher.feature.widgets
 
+import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.model.AppWidgetId
+import app.aurora.launcher.core.model.AuroraBuiltInWidget
+import app.aurora.launcher.core.model.BuiltInWidgetKind
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.ItemId
@@ -28,9 +31,11 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.time.YearMonth
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WidgetPickerViewModelTest {
@@ -49,6 +54,13 @@ class WidgetPickerViewModelTest {
         maxSpanX = 4,
         maxSpanY = 4,
         hasConfigurationActivity = false,
+    )
+
+    private data class PlacedWidgetCall(
+        val candidate: WidgetProviderCandidate,
+        val appWidgetId: AppWidgetId,
+        val preferredPageId: PageId?,
+        val needsConfig: Boolean,
     )
 
     private class TestAppWidgetHostManager(
@@ -378,5 +390,285 @@ class WidgetPickerViewModelTest {
         assertFalse(shouldDismissWidgetPickerSwipeDown(dragOffsetPx = 71.9f, thresholdPx = 72f))
         assertTrue(shouldDismissWidgetPickerSwipeDown(dragOffsetPx = 72f, thresholdPx = 72f))
         assertTrue(shouldDismissWidgetPickerSwipeDown(dragOffsetPx = 144f, thresholdPx = 72f))
+    }
+
+    @Test
+    fun `built-in widgets filter accurately by search query and category in ViewModel`() = runTest(testDispatcher) {
+        val viewModel = WidgetPickerViewModel(
+            hostManager = TestAppWidgetHostManager(),
+            workspaceRepository = FakeWorkspaceRepository(),
+            settingsRepository = FakeSettingsRepository(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertEquals(BuiltInWidgetKind.entries, viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("clock")
+        advanceUntilIdle()
+        assertEquals(listOf(BuiltInWidgetKind.IOS_CLOCK), viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("RAM")
+        advanceUntilIdle()
+        assertEquals(listOf(BuiltInWidgetKind.IOS_BATTERIES), viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("notes")
+        advanceUntilIdle()
+        assertEquals(listOf(BuiltInWidgetKind.IOS_NOTES), viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("siri")
+        advanceUntilIdle()
+        assertEquals(listOf(BuiltInWidgetKind.IOS_APP_SUGGESTIONS), viewModel.uiState.value.builtInWidgets)
+
+        viewModel.updateQuery("no_matching_widget_xyz")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.builtInWidgets.isEmpty())
+
+        assertEquals(
+            listOf(BuiltInWidgetKind.IOS_CLOCK, BuiltInWidgetKind.IOS_CALENDAR),
+            filterBuiltInWidgetKinds("", WidgetCategoryFilter.CLOCK),
+        )
+        assertEquals(
+            listOf(
+                BuiltInWidgetKind.IOS_BATTERIES,
+                BuiltInWidgetKind.IOS_APP_SUGGESTIONS,
+                BuiltInWidgetKind.IOS_NOTES,
+            ),
+            filterBuiltInWidgetKinds("", WidgetCategoryFilter.SYSTEM),
+        )
+        assertTrue(filterBuiltInWidgetKinds("", WidgetCategoryFilter.OTHER).isEmpty())
+    }
+
+    @Test
+    fun `placeBuiltInWidget allocates unique negative ids and skips system AppWidgetHost IPC`() = runTest(testDispatcher) {
+        val page1 = PageId(1L)
+        val gridSpec = GridSpec(4, 6, 4)
+        val existingSingle = WorkspaceItem.Widget(
+            id = ItemId(1L),
+            pageId = page1,
+            cellX = 0,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            appWidgetId = AppWidgetId(-1000),
+            provider = AuroraBuiltInWidget.providerFor(BuiltInWidgetKind.IOS_CLOCK),
+            label = "Clock",
+        )
+        val existingStacked = WorkspaceItem.WidgetStack(
+            id = ItemId(2L),
+            pageId = page1,
+            cellX = 2,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            activeIndex = 0,
+            widgets = listOf(
+                WorkspaceItem.Widget(
+                    id = ItemId(3L),
+                    pageId = page1,
+                    cellX = 2,
+                    cellY = 1,
+                    spanX = 2,
+                    spanY = 2,
+                    appWidgetId = AppWidgetId(-1001),
+                    provider = AuroraBuiltInWidget.providerFor(BuiltInWidgetKind.IOS_NOTES),
+                    label = "Quick Notes",
+                ),
+            ),
+        )
+
+        val placedCalls = mutableListOf<PlacedWidgetCall>()
+        val delegateWorkspace = FakeWorkspaceRepository(
+            initialSnapshot = WorkspaceSnapshot(
+                pages = listOf(WorkspacePage(page1, 0, listOf(existingSingle, existingStacked))),
+                dockItems = emptyList(),
+                gridSpec = gridSpec,
+            ),
+        )
+        val recordingWorkspace = object : WorkspaceRepository by delegateWorkspace {
+            override suspend fun placeWidget(
+                candidate: WidgetProviderCandidate,
+                appWidgetId: AppWidgetId,
+                preferredPageId: PageId?,
+                gridSpec: GridSpec,
+                needsConfig: Boolean,
+                reservePage0TopRow: Boolean,
+            ): ItemId? {
+                placedCalls.add(PlacedWidgetCall(candidate, appWidgetId, preferredPageId, needsConfig))
+                return ItemId(900L + placedCalls.size)
+            }
+        }
+
+        var deleteCalled = false
+        val spyHostManager = object : AppWidgetHostManager() {
+            override fun deleteWidgetId(appWidgetId: Int) {
+                deleteCalled = true
+            }
+        }
+
+        val viewModel = WidgetPickerViewModel(
+            hostManager = spyHostManager,
+            workspaceRepository = recordingWorkspace,
+            settingsRepository = FakeSettingsRepository(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var firstPlaced: Boolean? = null
+        viewModel.placeBuiltInWidget(
+            kind = BuiltInWidgetKind.IOS_CALENDAR,
+            spanX = 4,
+            spanY = 4,
+            preferredPageId = page1,
+            gridSpec = gridSpec,
+        ) { ok -> firstPlaced = ok }
+        advanceUntilIdle()
+
+        assertTrue(firstPlaced == true)
+        assertFalse(deleteCalled)
+        assertEquals(1, placedCalls.size)
+        val first = placedCalls[0]
+        assertEquals(AppWidgetId(-1002), first.appWidgetId)
+        assertTrue(AuroraBuiltInWidget.isBuiltInId(first.appWidgetId))
+        assertTrue(AuroraBuiltInWidget.isBuiltIn(first.candidate.provider))
+        assertFalse(first.needsConfig)
+        assertEquals(4, first.candidate.defaultSpanX)
+        assertEquals(4, first.candidate.defaultSpanY)
+        assertEquals(page1, first.preferredPageId)
+
+        var secondPlaced: Boolean? = null
+        viewModel.placeBuiltInWidget(
+            kind = BuiltInWidgetKind.IOS_BATTERIES,
+            spanX = 4,
+            spanY = 2,
+            preferredPageId = page1,
+            gridSpec = gridSpec,
+        ) { ok -> secondPlaced = ok }
+        advanceUntilIdle()
+
+        assertTrue(secondPlaced == true)
+        assertEquals(2, placedCalls.size)
+        assertEquals(AppWidgetId(-1003), placedCalls[1].appWidgetId)
+        assertNotEquals(placedCalls[0].appWidgetId, placedCalls[1].appWidgetId)
+    }
+
+    @Test
+    fun `placeBuiltInWidget blocks placement when desktopLocked and handles full grid without host deletion`() = runTest(testDispatcher) {
+        var deleteCalled = false
+        val spyHostManager = object : AppWidgetHostManager() {
+            override fun deleteWidgetId(appWidgetId: Int) {
+                deleteCalled = true
+            }
+        }
+        var placeInvocations = 0
+        val delegateFullWorkspace = FakeWorkspaceRepository()
+        val fullWorkspace = object : WorkspaceRepository by delegateFullWorkspace {
+            override suspend fun placeWidget(
+                candidate: WidgetProviderCandidate,
+                appWidgetId: AppWidgetId,
+                preferredPageId: PageId?,
+                gridSpec: GridSpec,
+                needsConfig: Boolean,
+                reservePage0TopRow: Boolean,
+            ): ItemId? {
+                placeInvocations += 1
+                return null
+            }
+        }
+
+        val lockedViewModel = WidgetPickerViewModel(
+            hostManager = spyHostManager,
+            workspaceRepository = fullWorkspace,
+            settingsRepository = FakeSettingsRepository(LauncherSettings(desktopLocked = true)),
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            lockedViewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var lockedResult: Boolean? = null
+        lockedViewModel.placeBuiltInWidget(
+            kind = BuiltInWidgetKind.IOS_CLOCK,
+            preferredPageId = null,
+            gridSpec = GridSpec(4, 6, 4),
+        ) { ok -> lockedResult = ok }
+        advanceUntilIdle()
+
+        assertEquals(false, lockedResult)
+        assertEquals(0, placeInvocations)
+        assertFalse(deleteCalled)
+
+        val unlockedFullViewModel = WidgetPickerViewModel(
+            hostManager = spyHostManager,
+            workspaceRepository = fullWorkspace,
+            settingsRepository = FakeSettingsRepository(LauncherSettings(desktopLocked = false)),
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            unlockedFullViewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var fullResult: Boolean? = null
+        unlockedFullViewModel.placeBuiltInWidget(
+            kind = BuiltInWidgetKind.IOS_NOTES,
+            preferredPageId = null,
+            gridSpec = GridSpec(4, 6, 4),
+        ) { ok -> fullResult = ok }
+        advanceUntilIdle()
+
+        assertEquals(false, fullResult)
+        assertEquals(1, placeInvocations)
+        assertFalse(deleteCalled)
+    }
+
+    @Test
+    fun `resolveBuiltInSizePresets and clampBuiltInSpan respect widget and grid limits`() {
+        val standardGrid = GridSpec(4, 6, 4)
+        BuiltInWidgetKind.entries.forEach { kind ->
+            val presets = resolveBuiltInSizePresets(kind, standardGrid)
+            assertEquals(kind.sizePresets, presets)
+            presets.forEach { (w, h) ->
+                assertTrue(w in kind.minSpanX..kind.maxSpanX)
+                assertTrue(h in kind.minSpanY..kind.maxSpanY)
+                assertTrue(w <= standardGrid.columns && h <= standardGrid.rows)
+            }
+        }
+
+        val compactGrid = GridSpec(3, 3, 4)
+        assertEquals(listOf(2 to 2), resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_CALENDAR, compactGrid))
+        assertEquals(listOf(3 to 2), resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_APP_SUGGESTIONS, compactGrid))
+        assertEquals(4 to 2, clampBuiltInSpan(BuiltInWidgetKind.IOS_CLOCK, spanX = 6, spanY = 4, gridSpec = GridSpec(5, 6, 4)))
+    }
+
+    @Test
+    fun `built-in widget pure helpers compute clock angles calendar grid and telemetry accurately`() {
+        assertEquals(0f to 0f, computeClockHandAngles(0, 0))
+        assertEquals(90f to 0f, computeClockHandAngles(3, 0))
+        assertEquals(285f to 180f, computeClockHandAngles(9, 30))
+        assertEquals(187.5f to 90f, computeClockHandAngles(18, 15))
+
+        // December 2026 starts on Tuesday (index 2 in Sunday-first grid) and has 31 days.
+        val decCells = buildMonthCalendarCells(YearMonth.of(2026, 12))
+        assertEquals(35, decCells.size)
+        assertEquals(null, decCells[0])
+        assertEquals(null, decCells[1])
+        assertEquals(1, decCells[2])
+        assertEquals(31, decCells[32])
+        assertEquals(null, decCells[33])
+
+        assertNotEquals(batteryRingColor(75, isDark = true), batteryRingColor(35, isDark = true))
+        assertNotEquals(batteryRingColor(35, isDark = true), batteryRingColor(12, isDark = true))
+        assertEquals(batteryRingColor(50, isDark = false), batteryRingColor(100, isDark = false))
+
+        assertEquals("0 MB", formatBytesCompact(0L))
+        assertEquals("512 MB", formatBytesCompact(512L * 1024L * 1024L))
+        assertEquals("4.2 GB", formatBytesCompact((4.2 * 1024.0 * 1024.0 * 1024.0).toLong()))
+        assertEquals("68 GB", formatBytesCompact(68L * 1024L * 1024L * 1024L))
     }
 }

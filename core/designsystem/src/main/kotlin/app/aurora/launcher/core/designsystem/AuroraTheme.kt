@@ -1,8 +1,12 @@
 package app.aurora.launcher.core.designsystem
 
 import android.provider.Settings
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -303,6 +307,36 @@ object AuroraMotion {
     fun <T> folderSpring(): SpringSpec<T> = spring(
         dampingRatio = 0.82f,
         stiffness = 340f,
+    )
+
+    fun <T> sheetSpring(): SpringSpec<T> = spring(
+        dampingRatio = 0.88f,
+        stiffness = 420f,
+    )
+
+    fun recessSpring(): SpringSpec<Float> = spring(
+        dampingRatio = 0.92f,
+        stiffness = 380f,
+    )
+
+    fun <T> snappySpring(): SpringSpec<T> = spring(
+        dampingRatio = 0.85f,
+        stiffness = 520f,
+    )
+
+    fun pagerFlingSnapSpec(): SpringSpec<Float> = spring(
+        dampingRatio = 0.90f,
+        stiffness = 340f,
+    )
+
+    fun <T> exitTween(durationMillis: Int = 140): TweenSpec<T> = tween(
+        durationMillis = durationMillis,
+        easing = FastOutLinearInEasing,
+    )
+
+    fun recessExitTween(): TweenSpec<Float> = tween(
+        durationMillis = 150,
+        easing = FastOutSlowInEasing,
     )
 }
 

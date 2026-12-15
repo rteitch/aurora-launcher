@@ -16,6 +16,7 @@ import app.aurora.launcher.core.designsystem.clearProceduralWallpaperCaches
 import app.aurora.launcher.core.designsystem.evictWallpaperBitmapCache
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppShortcutItem
+import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.GlassTier
 import app.aurora.launcher.core.model.GridOccupancyEngine
@@ -24,6 +25,8 @@ import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.ProfileBadge
+import app.aurora.launcher.core.model.QuickNoteItem
 import app.aurora.launcher.core.model.ShellOverlay
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
@@ -62,6 +65,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import javax.inject.Inject
 
 data class BiometricPromptRequest(
@@ -88,6 +92,7 @@ data class ShellUiState(
     val isCustomWallpaperAvailable: Boolean = false,
     val iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
     val settingsInitialSection: SettingsSection? = null,
+    val suggestedApps: List<AppEntry> = emptyList(),
 ) {
     fun folderUnreadCount(folder: WorkspaceItem.Folder): Int {
         if (!settings.notificationBadgesEnabled) return 0
@@ -134,6 +139,8 @@ class LauncherShellViewModel @Inject constructor(
     companion object {
         private const val RESUME_PROBE_DEBOUNCE_MS = 500L
         private const val STARTUP_CATALOG_SYNC_DELAY_MS = 450L
+        private const val MAX_SUGGESTED_APPS = 12
+        private const val MAX_QUICK_NOTES = 50
     }
 
     private data class PlatformProbeSnapshot(
@@ -185,6 +192,42 @@ class LauncherShellViewModel @Inject constructor(
         .distinctUntilChanged()
         .flowOn(dispatchers.default)
 
+    private val suggestedAppsFlow = combine(
+        appCatalogRepository.contextualRecommendedApps,
+        appCatalogRepository.frequentlyUsedApps,
+        appCatalogRepository.allApps,
+    ) { recommended, frequent, all ->
+        buildList(MAX_SUGGESTED_APPS) {
+            val seen = HashSet<ComponentKey>(MAX_SUGGESTED_APPS)
+            fun appendEligible(source: Iterable<AppEntry>) {
+                for (app in source) {
+                    if (size >= MAX_SUGGESTED_APPS) return
+                    if (!app.isHidden && app.profileBadge != ProfileBadge.PRIVATE && seen.add(app.key)) {
+                        add(app)
+                    }
+                }
+            }
+            appendEligible(recommended)
+            if (size < MAX_SUGGESTED_APPS) {
+                appendEligible(frequent)
+            }
+            if (size < MAX_SUGGESTED_APPS) {
+                val fallback = all
+                    .asSequence()
+                    .filter { !it.isHidden && it.profileBadge != ProfileBadge.PRIVATE && it.key !in seen }
+                    .sortedWith(
+                        compareByDescending<AppEntry> { it.launchCount }
+                            .thenByDescending { it.lastLaunchEpochMs ?: 0L }
+                            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.sortKey.ifBlank { it.label } }
+                            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label },
+                    )
+                    .take(MAX_SUGGESTED_APPS - size)
+                    .toList()
+                appendEligible(fallback)
+            }
+        }
+    }.distinctUntilChanged().flowOn(dispatchers.default)
+
     private data class CoreSlice(
         val settings: LauncherSettings,
         val workspace: WorkspaceSnapshot,
@@ -193,6 +236,7 @@ class LauncherShellViewModel @Inject constructor(
         val isDefault: Boolean,
         val isDefaultResolved: Boolean,
         val isCustomWallpaperAvailable: Boolean,
+        val suggestedApps: List<AppEntry>,
     )
 
     private val coreSliceFlow = combine(
@@ -202,6 +246,7 @@ class LauncherShellViewModel @Inject constructor(
         envSignalsFlow,
         defaultHomeStateFlow,
         customWallpaperAvailableFlow,
+        suggestedAppsFlow,
     ) { args: Array<Any?> ->
         @Suppress("UNCHECKED_CAST")
         val defaultPair = args[4] as Pair<Boolean, Boolean>
@@ -214,6 +259,7 @@ class LauncherShellViewModel @Inject constructor(
             isDefault = defaultPair.first,
             isDefaultResolved = defaultPair.second,
             isCustomWallpaperAvailable = args[5] as Boolean,
+            suggestedApps = args[6] as List<AppEntry>,
         )
     }
 
@@ -276,6 +322,7 @@ class LauncherShellViewModel @Inject constructor(
             isCustomWallpaperAvailable = core.isCustomWallpaperAvailable,
             iconOverrides = overrides,
             settingsInitialSection = ui.settingsInitialSection,
+            suggestedApps = core.suggestedApps,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -479,7 +526,9 @@ class LauncherShellViewModel @Inject constructor(
             presentKeys = catalog.apps.mapTo(HashSet()) { it.key },
             uninstalledPackages = uninstalledPackages,
         )
-        removedWidgetIds.forEach { widgetHostManager.deleteWidgetId(it.value) }
+        removedWidgetIds
+            .filterNot(AuroraBuiltInWidget::isBuiltInId)
+            .forEach { widgetHostManager.deleteWidgetId(it.value) }
         if (newlyInstalled.isNotEmpty() && settings.autoAddNewAppsToHome && !settings.desktopLocked) {
             newlyInstalled.forEach { key ->
                 workspaceRepository.addAppToHome(
@@ -777,7 +826,59 @@ class LauncherShellViewModel @Inject constructor(
         if (uiState.value.settings.desktopLocked) return
         viewModelScope.launch {
             val ids = workspaceRepository.removeItemFromHome(itemId)
-            ids.forEach { widgetHostManager.deleteWidgetId(it.value) }
+            ids
+                .filterNot(AuroraBuiltInWidget::isBuiltInId)
+                .forEach { widgetHostManager.deleteWidgetId(it.value) }
+        }
+    }
+
+    fun addQuickNote(text: String) {
+        val trimmed = text.trim().take(160)
+        if (trimmed.isEmpty()) return
+        val newNote = QuickNoteItem(
+            id = UUID.randomUUID().toString(),
+            text = trimmed,
+            completed = false,
+            updatedAtEpochMs = System.currentTimeMillis(),
+        )
+        viewModelScope.launch {
+            settingsRepository.updateSettings { cur ->
+                val updated = (listOf(newNote) + cur.quickNotes).take(MAX_QUICK_NOTES)
+                cur.copy(quickNotes = updated)
+            }
+        }
+    }
+
+    fun toggleQuickNote(noteId: String) {
+        if (noteId.isBlank()) return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            settingsRepository.updateSettings { cur ->
+                var changed = false
+                val updated = cur.quickNotes.map { note ->
+                    if (note.id == noteId) {
+                        changed = true
+                        note.copy(completed = !note.completed, updatedAtEpochMs = now)
+                    } else {
+                        note
+                    }
+                }
+                if (changed) cur.copy(quickNotes = updated) else cur
+            }
+        }
+    }
+
+    fun deleteQuickNote(noteId: String) {
+        if (noteId.isBlank()) return
+        viewModelScope.launch {
+            settingsRepository.updateSettings { cur ->
+                val updated = cur.quickNotes.filterNot { it.id == noteId }
+                if (updated.size != cur.quickNotes.size) {
+                    cur.copy(quickNotes = updated)
+                } else {
+                    cur
+                }
+            }
         }
     }
 

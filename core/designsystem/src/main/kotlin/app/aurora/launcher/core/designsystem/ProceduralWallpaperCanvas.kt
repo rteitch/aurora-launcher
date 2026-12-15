@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -51,6 +52,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -1506,8 +1508,7 @@ fun ProceduralWallpaperModalBackdrop(
     val active = cached ?: rendered
     val fallbackColor = remember(style) { potatoWallpaperSpecFor(style).baseColors.last() }
 
-    Box(
-        contentAlignment = Alignment.Center,
+    Spacer(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { measured ->
@@ -1515,94 +1516,62 @@ fun ProceduralWallpaperModalBackdrop(
                     viewportSize = measured
                 }
             }
-            .drawWithContent {
-                if (alphaProvider() > 0.001f) {
-                    drawContent()
-                }
-            }
-            .graphicsLayer {
-                alpha = alphaProvider().coerceIn(0f, 1f)
-            }
-            .clipToBounds(),
-    ) {
-        if (rootW > 0 && rootH > 0) {
-            val resolvedEntry = active ?: prefix?.let { ProceduralWallpaperBitmapCaches.findDockBlurByPrefix(it) }
-            if (resolvedEntry != null) {
-                val dstW = with(densityObj) { resolvedEntry.dstWidthPx.toDp() }
-                val dstH = with(densityObj) { resolvedEntry.dstHeightPx.toDp() }
-                Spacer(
-                    modifier = Modifier
-                        .requiredSize(width = dstW, height = dstH)
-                        .graphicsLayer {
-                            val pf = resolveMotionScalar(motionAllowed, parallaxFractionProvider?.invoke() ?: 0f)
-                            val tx = resolveMotionScalar(motionAllowed, tiltXProvider?.invoke() ?: 0f)
-                            val ty = resolveMotionScalar(motionAllowed, tiltYProvider?.invoke() ?: 0f)
-                            if (pf == 0f && tx == 0f && ty == 0f) {
-                                scaleX = 1f
-                                scaleY = 1f
-                                translationX = 0f
-                                translationY = 0f
-                            } else {
-                                val depth = computeDepthPlaneOffsets(
-                                    parallaxFraction = pf,
-                                    tiltX = tx,
-                                    tiltY = ty,
-                                    widthPx = rootW.toFloat(),
-                                    heightPx = rootH.toFloat(),
-                                    density = densityValue,
-                                    depthEffectEnabled = true,
-                                )
-                                if (resolvedEntry.isCustomImage) {
-                                    val minScaleX = 1f + (abs(depth.customImageTranslationX) * 2f / rootW) + 0.004f
-                                    val minScaleY = 1f + (abs(depth.customImageTranslationY) * 2f / rootH) + 0.004f
-                                    val scale = maxOf(minScaleX, minScaleY).coerceAtMost(CUSTOM_IMAGE_PARALLAX_SCALE)
-                                    scaleX = scale
-                                    scaleY = scale
-                                    translationX = depth.customImageTranslationX
-                                    translationY = depth.customImageTranslationY
-                                } else {
-                                    scaleX = 1f
-                                    scaleY = 1f
-                                    translationX = depth.midX.coerceIn(-resolvedEntry.padXViewportPx, resolvedEntry.padXViewportPx)
-                                    translationY = depth.midY.coerceIn(-resolvedEntry.padYViewportPx, resolvedEntry.padYViewportPx)
-                                }
-                            }
+            .drawBehind {
+                val a = alphaProvider().coerceIn(0f, 1f)
+                if (a <= 0.001f) return@drawBehind
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) return@drawBehind
+                val resolvedEntry = active ?: prefix?.let { ProceduralWallpaperBitmapCaches.findDockBlurByPrefix(it) }
+                if (resolvedEntry != null) {
+                    val pf = resolveMotionScalar(motionAllowed, parallaxFractionProvider?.invoke() ?: 0f)
+                    val tx = resolveMotionScalar(motionAllowed, tiltXProvider?.invoke() ?: 0f)
+                    val ty = resolveMotionScalar(motionAllowed, tiltYProvider?.invoke() ?: 0f)
+                    var scale = 1f
+                    var shiftX = 0f
+                    var shiftY = 0f
+                    if (pf != 0f || tx != 0f || ty != 0f) {
+                        val depth = computeDepthPlaneOffsets(
+                            parallaxFraction = pf,
+                            tiltX = tx,
+                            tiltY = ty,
+                            widthPx = w,
+                            heightPx = h,
+                            density = densityValue,
+                            depthEffectEnabled = true,
+                        )
+                        if (resolvedEntry.isCustomImage) {
+                            val minScaleX = 1f + (abs(depth.customImageTranslationX) * 2f / w) + 0.004f
+                            val minScaleY = 1f + (abs(depth.customImageTranslationY) * 2f / h) + 0.004f
+                            scale = maxOf(minScaleX, minScaleY).coerceAtMost(CUSTOM_IMAGE_PARALLAX_SCALE)
+                            shiftX = depth.customImageTranslationX
+                            shiftY = depth.customImageTranslationY
+                        } else {
+                            shiftX = depth.midX.coerceIn(-resolvedEntry.padXViewportPx, resolvedEntry.padXViewportPx)
+                            shiftY = depth.midY.coerceIn(-resolvedEntry.padYViewportPx, resolvedEntry.padYViewportPx)
                         }
-                        .drawBehind {
-                            drawImage(
-                                image = resolvedEntry.bitmap,
-                                dstSize = IntSize(resolvedEntry.dstWidthPx.coerceAtLeast(1), resolvedEntry.dstHeightPx.coerceAtLeast(1)),
-                                filterQuality = FilterQuality.Low,
-                            )
-                        },
-                )
-            } else {
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawBehind {
-                            val liveCached = prefix?.let { ProceduralWallpaperBitmapCaches.findDockBlurByPrefix(it) }
-                            if (liveCached != null) {
-                                drawImage(
-                                    image = liveCached.bitmap,
-                                    dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
-                                    filterQuality = FilterQuality.Low,
-                                )
-                            } else {
-                                drawRect(color = fallbackColor)
-                            }
-                        },
-                )
-            }
-        }
-        if (clampedDim > 0f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = clampedDim)),
-            )
-        }
-    }
+                    }
+                    val dstW = (resolvedEntry.dstWidthPx * scale).roundToInt().coerceAtLeast(1)
+                    val dstH = (resolvedEntry.dstHeightPx * scale).roundToInt().coerceAtLeast(1)
+                    val dstLeft = ((w - dstW) * 0.5f + shiftX).roundToInt()
+                    val dstTop = ((h - dstH) * 0.5f + shiftY).roundToInt()
+                    clipRect {
+                        drawImage(
+                            image = resolvedEntry.bitmap,
+                            dstOffset = IntOffset(dstLeft, dstTop),
+                            dstSize = IntSize(dstW, dstH),
+                            alpha = a,
+                            filterQuality = FilterQuality.Low,
+                        )
+                    }
+                } else {
+                    drawRect(color = fallbackColor.copy(alpha = a))
+                }
+                if (clampedDim > 0f) {
+                    drawRect(color = Color.Black.copy(alpha = clampedDim * a))
+                }
+            },
+    )
 }
 
 private fun drawCuratedWallpaperPreset(

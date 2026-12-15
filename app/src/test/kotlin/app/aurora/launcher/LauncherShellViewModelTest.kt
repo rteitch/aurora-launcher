@@ -7,6 +7,8 @@ import app.aurora.launcher.core.data.usecase.LaunchAppUseCase
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.AppWidgetId
+import app.aurora.launcher.core.model.AuroraBuiltInWidget
+import app.aurora.launcher.core.model.BuiltInWidgetKind
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.FolderCoverStyle
@@ -20,6 +22,7 @@ import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.ShellOverlay
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
@@ -1074,5 +1077,202 @@ class LauncherShellViewModelTest {
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.isReady)
         assertTrue(viewModel.uiState.value.isDefaultHomeResolved)
+    }
+
+    @Test
+    fun `addQuickNote toggleQuickNote and deleteQuickNote persist checklist updates cleanly`() = runTest {
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // Blank notes are ignored.
+        viewModel.addQuickNote("   ")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.settings.quickNotes.isEmpty())
+
+        viewModel.addQuickNote("  Buy oat milk  ")
+        advanceUntilIdle()
+        viewModel.addQuickNote("Review v2.9.0 springs")
+        advanceUntilIdle()
+
+        val notesAfterAdd = viewModel.uiState.value.settings.quickNotes
+        assertEquals(2, notesAfterAdd.size)
+        assertEquals("Review v2.9.0 springs", notesAfterAdd[0].text)
+        assertFalse(notesAfterAdd[0].completed)
+        assertEquals("Buy oat milk", notesAfterAdd[1].text)
+        assertFalse(notesAfterAdd[1].completed)
+
+        val targetId = notesAfterAdd[0].id
+        viewModel.toggleQuickNote(targetId)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.settings.quickNotes.first { it.id == targetId }.completed)
+
+        viewModel.toggleQuickNote(targetId)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.settings.quickNotes.first { it.id == targetId }.completed)
+
+        // Deleting an unknown ID is a no-op.
+        viewModel.deleteQuickNote("non-existent-id")
+        advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.settings.quickNotes.size)
+
+        viewModel.deleteQuickNote(targetId)
+        advanceUntilIdle()
+        val remaining = viewModel.uiState.value.settings.quickNotes
+        assertEquals(1, remaining.size)
+        assertEquals("Buy oat milk", remaining.single().text)
+    }
+
+    @Test
+    fun `uiState suggestedApps prioritizes launched apps falls back to catalog and filters hidden or private apps`() = runTest {
+        val visibleApps = (1..14).map { idx ->
+            AppEntry(
+                key = ComponentKey("app.aurora.app$idx", "MainActivity", 0L),
+                label = "App ${idx.toString().padStart(2, '0')}",
+                sortKey = "app ${idx.toString().padStart(2, '0')}",
+                libraryGroup = LibraryGroup.UTILITIES,
+            )
+        }
+        val hiddenApp = AppEntry(
+            key = ComponentKey("app.aurora.hidden", "MainActivity", 0L),
+            label = "Hidden",
+            sortKey = "hidden",
+            libraryGroup = LibraryGroup.UTILITIES,
+            isHidden = true,
+            launchCount = 50,
+        )
+        val privateApp = AppEntry(
+            key = ComponentKey("app.aurora.private", "MainActivity", 20L),
+            label = "Private Vault",
+            sortKey = "private vault",
+            libraryGroup = LibraryGroup.UTILITIES,
+            profileBadge = ProfileBadge.PRIVATE,
+            launchCount = 40,
+        )
+
+        val localCatalog = FakeAppCatalogRepository()
+        val gateway = object : LauncherAppsGateway() {
+            override suspend fun queryInstalledCatalog(): InstalledCatalogSnapshot {
+                return InstalledCatalogSnapshot(
+                    apps = visibleApps + hiddenApp + privateApp,
+                    isPrivateSpaceLocked = false,
+                )
+            }
+        }
+        val vm = LauncherShellViewModel(
+            settingsRepository = settingsRepository,
+            appCatalogRepository = localCatalog,
+            workspaceRepository = workspaceRepository,
+            launcherAppsGateway = gateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, settingsRepository, gateway) },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // Falls back to visible catalog apps even before any launch history exists, capped at 12.
+        val fallbackSuggested = vm.uiState.value.suggestedApps
+        assertEquals(12, fallbackSuggested.size)
+        assertTrue(fallbackSuggested.none { it.key == hiddenApp.key || it.key == privateApp.key })
+
+        // Recording launches promotes that app to the front via contextualRecommendedApps / frequentlyUsedApps.
+        val promoted = visibleApps.last()
+        localCatalog.recordAppLaunch(promoted.key)
+        localCatalog.recordAppLaunch(promoted.key)
+        advanceUntilIdle()
+
+        val afterLaunch = vm.uiState.value.suggestedApps
+        assertEquals(12, afterLaunch.size)
+        assertEquals(promoted.key, afterLaunch.first().key)
+        assertTrue(afterLaunch.none { it.key == hiddenApp.key || it.key == privateApp.key })
+    }
+
+    @Test
+    fun `workspaceHasSystemAppWidgets ignores built-in iOS widgets and detects Android system widgets`() {
+        val pageId = PageId(1L)
+        val builtInClock = WorkspaceItem.Widget(
+            id = ItemId(1L),
+            pageId = pageId,
+            cellX = 0,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            appWidgetId = AppWidgetId(-1000),
+            provider = AuroraBuiltInWidget.providerFor(BuiltInWidgetKind.IOS_CLOCK),
+            label = "Clock",
+        )
+        val builtInNotes = WorkspaceItem.Widget(
+            id = ItemId(2L),
+            pageId = pageId,
+            cellX = 2,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            appWidgetId = AppWidgetId(-1001),
+            provider = AuroraBuiltInWidget.providerFor(BuiltInWidgetKind.IOS_NOTES),
+            label = "Quick Notes",
+        )
+        val systemWeather = WorkspaceItem.Widget(
+            id = ItemId(3L),
+            pageId = pageId,
+            cellX = 0,
+            cellY = 3,
+            spanX = 4,
+            spanY = 2,
+            appWidgetId = AppWidgetId(42),
+            provider = ComponentKey("com.example.weather", "WeatherWidget", 0L),
+            label = "Weather",
+        )
+        val builtInOnlyStack = WorkspaceItem.WidgetStack(
+            id = ItemId(10L),
+            pageId = pageId,
+            cellX = 0,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            activeIndex = 0,
+            widgets = listOf(builtInClock, builtInNotes),
+        )
+        val mixedStack = builtInOnlyStack.copy(widgets = listOf(builtInClock, systemWeather))
+
+        assertFalse(workspaceHasSystemAppWidgets(null))
+        assertFalse(
+            workspaceHasSystemAppWidgets(
+                WorkspaceSnapshot(
+                    pages = listOf(WorkspacePage(pageId, 0, listOf(builtInClock, builtInOnlyStack))),
+                    dockItems = emptyList(),
+                    gridSpec = GridSpec(4, 6, 4),
+                ),
+            ),
+        )
+        assertTrue(
+            workspaceHasSystemAppWidgets(
+                WorkspaceSnapshot(
+                    pages = listOf(WorkspacePage(pageId, 0, listOf(builtInClock, systemWeather))),
+                    dockItems = emptyList(),
+                    gridSpec = GridSpec(4, 6, 4),
+                ),
+            ),
+        )
+        assertTrue(
+            workspaceHasSystemAppWidgets(
+                WorkspaceSnapshot(
+                    pages = listOf(WorkspacePage(pageId, 0, listOf(mixedStack))),
+                    dockItems = emptyList(),
+                    gridSpec = GridSpec(4, 6, 4),
+                ),
+            ),
+        )
     }
 }

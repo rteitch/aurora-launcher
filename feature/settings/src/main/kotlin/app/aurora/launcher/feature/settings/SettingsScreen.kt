@@ -11,6 +11,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -132,6 +139,7 @@ import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.data.repository.SnapshotSummary
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.designsystem.AuroraIsometricLogo
+import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSearchPill
 import app.aurora.launcher.core.designsystem.AuroraSpacing
@@ -795,75 +803,116 @@ fun SettingsOverlay(
     onInitialSectionConsumed: () -> Unit = {},
     viewModel: SettingsViewModel? = null,
 ) {
-    if (!visible) return
-
-    val resolvedViewModel = viewModel ?: hiltViewModel()
-    val navController = rememberNavController()
-    val state by resolvedViewModel.uiState.collectAsStateWithLifecycle()
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                resolvedViewModel.refreshExternalState()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    NavHost(
-        navController = navController,
-        startDestination = SettingsHomeRoute,
-        modifier = Modifier.fillMaxSize(),
+    val reduceMotion = AuroraTheme.reduceMotion
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (reduceMotion) {
+            EnterTransition.None
+        } else {
+            slideInVertically(animationSpec = AuroraMotion.sheetSpring()) { it }
+        },
+        exit = if (reduceMotion) {
+            ExitTransition.None
+        } else {
+            slideOutVertically(animationSpec = AuroraMotion.exitTween(150)) { it }
+        },
     ) {
-        composable<SettingsHomeRoute> {
-            BackHandler(onBack = onClose)
-            SettingsMainContent(
-                state = state,
-                isTabletViewport = isTabletViewport,
-                versionName = versionName,
-                viewModel = resolvedViewModel,
-                initialSection = initialSection,
-                onInitialSectionConsumed = onInitialSectionConsumed,
-                onClose = onClose,
-                onOpenHiddenApps = { navController.navigate(HiddenAppsRoute) },
-                onOpenLockedApps = { navController.navigate(LockedAppsRoute) },
-                onOpenPrivacyPolicy = { navController.navigate(PrivacyPolicyRoute) },
-                onOpenLicenses = { navController.navigate(OpenSourceLicensesRoute) },
-            )
+        val resolvedViewModel = viewModel ?: hiltViewModel()
+        val navController = rememberNavController()
+        val state by resolvedViewModel.uiState.collectAsStateWithLifecycle()
+        val lifecycleOwner = LocalLifecycleOwner.current
+
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    resolvedViewModel.refreshExternalState()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
-        composable<HiddenAppsRoute> {
-            HiddenAppsSubScreen(
-                hiddenApps = state.hiddenApps,
-                settings = state.settings,
-                iconLoader = resolvedViewModel.iconLoader,
-                onUnhide = resolvedViewModel::unhideApp,
-                onBack = { navController.popBackStack() },
-            )
-        }
-        composable<LockedAppsRoute> {
-            LockedAppsSubScreen(
-                lockedApps = state.lockedApps,
-                settings = state.settings,
-                iconLoader = resolvedViewModel.iconLoader,
-                onUnlock = resolvedViewModel::unlockApp,
-                onBack = { navController.popBackStack() },
-            )
-        }
-        composable<PrivacyPolicyRoute> {
-            StaticInfoSubScreen(
-                title = stringResource(R.string.settings_privacy_policy_cta),
-                body = stringResource(R.string.settings_privacy_policy_body),
-                onBack = { navController.popBackStack() },
-            )
-        }
-        composable<OpenSourceLicensesRoute> {
-            StaticInfoSubScreen(
-                title = stringResource(R.string.settings_licenses_cta),
-                body = stringResource(R.string.settings_licenses_body),
-                onBack = { navController.popBackStack() },
-            )
+
+        NavHost(
+            navController = navController,
+            startDestination = SettingsHomeRoute,
+            enterTransition = {
+                if (reduceMotion) {
+                    EnterTransition.None
+                } else {
+                    slideInHorizontally(animationSpec = AuroraMotion.sheetSpring()) { it }
+                }
+            },
+            exitTransition = {
+                if (reduceMotion) {
+                    ExitTransition.None
+                } else {
+                    slideOutHorizontally(animationSpec = AuroraMotion.sheetSpring()) { -it / 4 }
+                }
+            },
+            popEnterTransition = {
+                if (reduceMotion) {
+                    EnterTransition.None
+                } else {
+                    slideInHorizontally(animationSpec = AuroraMotion.sheetSpring()) { -it / 4 }
+                }
+            },
+            popExitTransition = {
+                if (reduceMotion) {
+                    ExitTransition.None
+                } else {
+                    slideOutHorizontally(animationSpec = AuroraMotion.sheetSpring()) { it }
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            composable<SettingsHomeRoute> {
+                BackHandler(enabled = visible, onBack = onClose)
+                SettingsMainContent(
+                    state = state,
+                    isTabletViewport = isTabletViewport,
+                    versionName = versionName,
+                    viewModel = resolvedViewModel,
+                    initialSection = initialSection,
+                    onInitialSectionConsumed = onInitialSectionConsumed,
+                    onClose = onClose,
+                    onOpenHiddenApps = { navController.navigate(HiddenAppsRoute) },
+                    onOpenLockedApps = { navController.navigate(LockedAppsRoute) },
+                    onOpenPrivacyPolicy = { navController.navigate(PrivacyPolicyRoute) },
+                    onOpenLicenses = { navController.navigate(OpenSourceLicensesRoute) },
+                )
+            }
+            composable<HiddenAppsRoute> {
+                HiddenAppsSubScreen(
+                    hiddenApps = state.hiddenApps,
+                    settings = state.settings,
+                    iconLoader = resolvedViewModel.iconLoader,
+                    onUnhide = resolvedViewModel::unhideApp,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable<LockedAppsRoute> {
+                LockedAppsSubScreen(
+                    lockedApps = state.lockedApps,
+                    settings = state.settings,
+                    iconLoader = resolvedViewModel.iconLoader,
+                    onUnlock = resolvedViewModel::unlockApp,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable<PrivacyPolicyRoute> {
+                StaticInfoSubScreen(
+                    title = stringResource(R.string.settings_privacy_policy_cta),
+                    body = stringResource(R.string.settings_privacy_policy_body),
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable<OpenSourceLicensesRoute> {
+                StaticInfoSubScreen(
+                    title = stringResource(R.string.settings_licenses_cta),
+                    body = stringResource(R.string.settings_licenses_body),
+                    onBack = { navController.popBackStack() },
+                )
+            }
         }
     }
 }
@@ -2845,7 +2894,7 @@ private fun HiddenAppsSubScreen(
                                         bitmap = iconBitmap,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        filterQuality = FilterQuality.Medium,
+                                        filterQuality = FilterQuality.High,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 } else {
@@ -2999,7 +3048,7 @@ private fun LockedAppsSubScreen(
                                         bitmap = iconBitmap,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        filterQuality = FilterQuality.Medium,
+                                        filterQuality = FilterQuality.High,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 } else {

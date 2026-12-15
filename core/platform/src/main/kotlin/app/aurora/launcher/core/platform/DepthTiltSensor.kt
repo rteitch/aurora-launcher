@@ -34,9 +34,10 @@ import kotlin.math.sign
 private val MAX_TILT_RADIANS = Math.toRadians(22.0).toFloat()
 private const val BASELINE_DRIFT_RATE = 0.008f
 private const val SNAP_TO_ZERO_EPSILON = 0.001f
-internal const val ENTER_DEADZONE = 0.10f // ~2.20 deg: suppresses 0.1-0.25 m/s^2 hand-hold tremor
+internal const val ENTER_DEADZONE = 0.12f // ~2.64 deg: suppresses 0.1-0.25 m/s^2 tremor & diagonal jitter
 internal const val EXIT_DEADZONE = 0.055f // ~1.21 deg: hysteresis exit for smooth intentional tilt
 internal const val LISTENER_SNAP_TO_ZERO_EPSILON = 0.012f
+internal const val BASELINE_SETTLE_SAMPLES = 3
 private const val STATE_EMIT_EPSILON = 0.025f
 private const val SENSOR_SAMPLING_PERIOD_US = 33_333
 private const val SENSOR_MAX_REPORT_LATENCY_US = 33_333
@@ -153,6 +154,89 @@ private fun wrapAngleDelta(deltaRad: Float): Float {
     return delta
 }
 
+internal class DepthTiltSampleProcessor {
+    private var settleSamplesSeen = 0
+    private var baselineAvgCount = 0
+    private var baselineRoll = 0f
+    private var baselinePitch = 0f
+    private var isTilting = false
+    private var latest = DepthTiltState.Zero
+    private var lastEmitted = DepthTiltState.Zero
+
+    val currentBaselinePitch: Float
+        get() = if (settleSamplesSeen > 0) baselinePitch else 0f
+
+    fun reset() {
+        settleSamplesSeen = 0
+        baselineAvgCount = 0
+        baselineRoll = 0f
+        baselinePitch = 0f
+        isTilting = false
+        latest = DepthTiltState.Zero
+        lastEmitted = DepthTiltState.Zero
+    }
+
+    fun onTiltSample(rollRad: Float, pitchRad: Float): DepthTiltState? {
+        if (!rollRad.isFinite() || !pitchRad.isFinite()) return null
+
+        if (settleSamplesSeen < BASELINE_SETTLE_SAMPLES) {
+            if (settleSamplesSeen == 0) {
+                baselineRoll = rollRad
+                baselinePitch = pitchRad
+                baselineAvgCount = 1
+            } else {
+                val dRoll = wrapAngleDelta(rollRad - baselineRoll)
+                val dPitch = wrapAngleDelta(pitchRad - baselinePitch)
+                val jumpMag = hypot(
+                    (dRoll / MAX_TILT_RADIANS).toDouble(),
+                    (dPitch / MAX_TILT_RADIANS).toDouble(),
+                ).toFloat()
+                if (jumpMag >= ENTER_DEADZONE) {
+                    baselineRoll = rollRad
+                    baselinePitch = pitchRad
+                    baselineAvgCount = 1
+                } else {
+                    baselineAvgCount += 1
+                    baselineRoll = wrapAngleDelta(baselineRoll + dRoll / baselineAvgCount)
+                    baselinePitch = wrapAngleDelta(baselinePitch + dPitch / baselineAvgCount)
+                }
+            }
+            settleSamplesSeen += 1
+            return null
+        }
+
+        val deltaRoll = wrapAngleDelta(rollRad - baselineRoll)
+        val deltaPitch = wrapAngleDelta(pitchRad - baselinePitch)
+        // Gently drift neutral posture baseline so resting at any viewing angle stays centered.
+        baselineRoll = wrapAngleDelta(baselineRoll + deltaRoll * BASELINE_DRIFT_RATE)
+        baselinePitch = wrapAngleDelta(baselinePitch + deltaPitch * BASELINE_DRIFT_RATE)
+
+        val rawX = (deltaRoll / MAX_TILT_RADIANS).coerceIn(-1f, 1f)
+        val rawY = (deltaPitch / MAX_TILT_RADIANS).coerceIn(-1f, 1f)
+        val stepped = stepDepthTiltWithHysteresis(
+            current = latest,
+            wasTilting = isTilting,
+            rawX = rawX,
+            rawY = rawY,
+        )
+        latest = stepped.state
+        isTilting = stepped.isTilting
+
+        // Once settled back to neutral Zero, emit nothing until tilt leaves the enter deadzone.
+        if (latest == DepthTiltState.Zero && lastEmitted == DepthTiltState.Zero) {
+            return null
+        }
+
+        val shouldEmit = abs(latest.tiltX - lastEmitted.tiltX) >= STATE_EMIT_EPSILON ||
+            abs(latest.tiltY - lastEmitted.tiltY) >= STATE_EMIT_EPSILON ||
+            (latest == DepthTiltState.Zero && lastEmitted != DepthTiltState.Zero)
+        if (!shouldEmit) return null
+
+        lastEmitted = latest
+        return latest
+    }
+}
+
 @Suppress("DEPRECATION")
 private fun resolveDisplayRotation(context: Context): Int = runCatching {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -186,12 +270,7 @@ private class DepthTiltSessionController(
     private val rotationMatrix = FloatArray(9)
     private val remappedMatrix = FloatArray(9)
     private var activeSensorSession = -1
-    private var hasBaseline = false
-    private var baselineRoll = 0f
-    private var baselinePitch = 0f
-    private var isTilting = false
-    private var latest = DepthTiltState.Zero
-    private var lastEmitted = DepthTiltState.Zero
+    private val sampleProcessor = DepthTiltSampleProcessor()
     private var lastSampleTimestampNs = 0L
 
     private val listener = object : SensorEventListener {
@@ -207,10 +286,7 @@ private class DepthTiltSessionController(
             val currentSession = sessionCounter.get()
             if (currentSession != activeSensorSession) {
                 activeSensorSession = currentSession
-                hasBaseline = false
-                isTilting = false
-                latest = DepthTiltState.Zero
-                lastEmitted = DepthTiltState.Zero
+                sampleProcessor.reset()
             }
 
             val activeRotation = cachedRotation.get()
@@ -286,49 +362,12 @@ private class DepthTiltSessionController(
                 gx = sx,
                 gy = sy,
                 gz = sz,
-                fallbackPitchRad = if (hasBaseline) baselinePitch else 0f,
+                fallbackPitchRad = sampleProcessor.currentBaselinePitch,
             )
-            if (!rollRad.isFinite() || !pitchRad.isFinite()) return
-
-            if (!hasBaseline) {
-                baselineRoll = rollRad
-                baselinePitch = pitchRad
-                hasBaseline = true
-                return
-            }
-
-            val deltaRoll = wrapAngleDelta(rollRad - baselineRoll)
-            val deltaPitch = wrapAngleDelta(pitchRad - baselinePitch)
-            // Gently drift neutral posture baseline so resting at any viewing angle stays centered.
-            baselineRoll += deltaRoll * BASELINE_DRIFT_RATE
-            baselinePitch += deltaPitch * BASELINE_DRIFT_RATE
-
-            val rawX = (deltaRoll / MAX_TILT_RADIANS).coerceIn(-1f, 1f)
-            val rawY = (deltaPitch / MAX_TILT_RADIANS).coerceIn(-1f, 1f)
-            val stepped = stepDepthTiltWithHysteresis(
-                current = latest,
-                wasTilting = isTilting,
-                rawX = rawX,
-                rawY = rawY,
-            )
-            latest = stepped.state
-            isTilting = stepped.isTilting
-
-            // Once settled back to neutral Zero, emit nothing until tilt leaves the enter deadzone.
-            if (latest == DepthTiltState.Zero && lastEmitted == DepthTiltState.Zero) {
-                return
-            }
-
-            val shouldEmit = abs(latest.tiltX - lastEmitted.tiltX) >= STATE_EMIT_EPSILON ||
-                abs(latest.tiltY - lastEmitted.tiltY) >= STATE_EMIT_EPSILON ||
-                (latest == DepthTiltState.Zero && lastEmitted != DepthTiltState.Zero)
-            if (shouldEmit) {
-                val emitted = latest
-                lastEmitted = emitted
-                mainHandler.post {
-                    if (!isDisposed && sessionCounter.get() == currentSession) {
-                        tiltState.value = emitted
-                    }
+            val emitted = sampleProcessor.onTiltSample(rollRad, pitchRad) ?: return
+            mainHandler.post {
+                if (!isDisposed && sessionCounter.get() == currentSession) {
+                    tiltState.value = emitted
                 }
             }
         }
@@ -397,10 +436,7 @@ private class DepthTiltSessionController(
         val activeSensor = sensor ?: return
         if (registered) return
         activeSensorSession = expectedSession
-        hasBaseline = false
-        isTilting = false
-        latest = DepthTiltState.Zero
-        lastEmitted = DepthTiltState.Zero
+        sampleProcessor.reset()
         lastSampleTimestampNs = 0L
         registered = runCatching {
             mgr.registerListener(
@@ -418,10 +454,7 @@ private class DepthTiltSessionController(
             runCatching { sensorManager?.unregisterListener(listener) }
             registered = false
         }
-        hasBaseline = false
-        isTilting = false
-        latest = DepthTiltState.Zero
-        lastEmitted = DepthTiltState.Zero
+        sampleProcessor.reset()
         lastSampleTimestampNs = 0L
     }
 

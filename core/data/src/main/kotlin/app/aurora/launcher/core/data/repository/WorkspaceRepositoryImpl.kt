@@ -15,6 +15,7 @@ import app.aurora.launcher.core.data.db.WorkspaceItemEntity
 import app.aurora.launcher.core.data.db.WorkspacePageEntity
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppWidgetId
+import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.DropResolution
@@ -386,38 +387,9 @@ class WorkspaceRepositoryImpl @Inject constructor(
         return database.withTransaction {
             val current = loadCurrentSnapshot(activeGridSpec)
             saveSnapshotInternal(current, reason = "Before item removal")
-            val removedWidgetIds = mutableListOf<AppWidgetId>()
-
-            fun filterList(items: List<WorkspaceItem>): List<WorkspaceItem> {
-                return items.mapNotNull { item ->
-                    when {
-                        item.id == itemId -> {
-                            if (item is WorkspaceItem.Widget) removedWidgetIds.add(item.appWidgetId)
-                            if (item is WorkspaceItem.WidgetStack) {
-                                removedWidgetIds.addAll(item.widgets.map { it.appWidgetId })
-                            }
-                            null
-                        }
-                        item is WorkspaceItem.Folder -> {
-                            item.copy(children = item.children.filter { it.id != itemId })
-                        }
-                        item is WorkspaceItem.WidgetStack -> {
-                            val removedChild = item.widgets.firstOrNull { it.id == itemId }
-                            if (removedChild != null) removedWidgetIds.add(removedChild.appWidgetId)
-                            item.copy(widgets = item.widgets.filter { it.id != itemId })
-                        }
-                        else -> item
-                    }
-                }
-            }
-
-            val next = WorkspaceSnapshot(
-                pages = current.pages.map { it.copy(items = filterList(it.items)) },
-                dockItems = filterList(current.dockItems),
-                gridSpec = current.gridSpec,
-            )
-            persistSnapshotInternal(GridOccupancyEngine.normalizeSnapshot(next, pruneEmptyPages = false))
-            removedWidgetIds
+            val (normalized, removedSystemWidgetIds) = computeItemRemoval(current, itemId)
+            persistSnapshotInternal(normalized)
+            removedSystemWidgetIds
         }
     }
 
@@ -587,6 +559,9 @@ class WorkspaceRepositoryImpl @Inject constructor(
         return database.withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             saveSnapshotInternal(current, reason = "Before widget placement")
+            val isBuiltIn = AuroraBuiltInWidget.isBuiltIn(candidate.provider)
+            val resolvedAppWidgetId = resolveAppWidgetIdForPlacement(current, candidate, appWidgetId)
+            val resolvedStatus = if (needsConfig && !isBuiltIn) WidgetStatus.NEEDS_CONFIG else WidgetStatus.ACTIVE
             val sx = candidate.defaultSpanX.coerceIn(1, gridSpec.columns)
             val sy = candidate.defaultSpanY.coerceIn(1, gridSpec.rows)
 
@@ -615,14 +590,14 @@ class WorkspaceRepositoryImpl @Inject constructor(
                         cellY = free.second,
                         spanX = sx,
                         spanY = sy,
-                        appWidgetId = appWidgetId,
+                        appWidgetId = resolvedAppWidgetId,
                         provider = candidate.provider,
                         label = candidate.widgetLabel,
                         minSpanX = candidate.minSpanX.coerceAtLeast(1),
                         minSpanY = candidate.minSpanY.coerceAtLeast(1),
                         maxSpanX = candidate.maxSpanX.coerceAtLeast(sx),
                         maxSpanY = candidate.maxSpanY.coerceAtLeast(sy),
-                        status = if (needsConfig) WidgetStatus.NEEDS_CONFIG else WidgetStatus.ACTIVE,
+                        status = resolvedStatus,
                     )
                     val updatedPages = current.pages.map {
                         if (it.id == page.id) it.copy(items = it.items + widget) else it
@@ -645,14 +620,14 @@ class WorkspaceRepositoryImpl @Inject constructor(
                 cellY = 0,
                 spanX = sx,
                 spanY = sy,
-                appWidgetId = appWidgetId,
+                appWidgetId = resolvedAppWidgetId,
                 provider = candidate.provider,
                 label = candidate.widgetLabel,
                 minSpanX = candidate.minSpanX.coerceAtLeast(1),
                 minSpanY = candidate.minSpanY.coerceAtLeast(1),
                 maxSpanX = candidate.maxSpanX.coerceAtLeast(sx),
                 maxSpanY = candidate.maxSpanY.coerceAtLeast(sy),
-                status = if (needsConfig) WidgetStatus.NEEDS_CONFIG else WidgetStatus.ACTIVE,
+                status = resolvedStatus,
             )
             val newPage = WorkspacePage(
                 id = newPageId,
@@ -1021,69 +996,6 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
         if (shouldDefer) return emptyList()
         return executeReconciliationNow(presentKeys, uninstalledPackages, nowEpochMs)
-    }
-
-    private fun computeReconciliation(
-        current: WorkspaceSnapshot,
-        presentKeys: Set<ComponentKey>,
-        uninstalledPackages: Set<String>,
-        nowEpochMs: Long,
-    ): Pair<WorkspaceSnapshot, List<AppWidgetId>> {
-        val presentPackages = presentKeys.mapTo(HashSet(presentKeys.size * 2)) { it.packageName }
-        val orphanedWidgetIds = mutableListOf<AppWidgetId>()
-
-        fun reconcileApp(app: WorkspaceItem.App): WorkspaceItem.App? {
-            if (app.component.packageName in uninstalledPackages) return null
-            if (app.component in presentKeys) {
-                return if (app.orphanSinceEpochMs != null) app.copy(orphanSinceEpochMs = null) else app
-            }
-            val since = app.orphanSinceEpochMs ?: nowEpochMs
-            return if (nowEpochMs - since > GridOccupancyEngine.ORPHAN_RETENTION_MS) {
-                null
-            } else {
-                app.copy(orphanSinceEpochMs = since)
-            }
-        }
-
-        fun reconcileItem(item: WorkspaceItem): WorkspaceItem? = when (item) {
-            is WorkspaceItem.App -> reconcileApp(item)
-            is WorkspaceItem.PinnedShortcut -> {
-                if (item.packageName in uninstalledPackages) null else item
-            }
-            is WorkspaceItem.Folder -> {
-                item.copy(children = item.children.mapNotNull { reconcileApp(it) })
-            }
-            is WorkspaceItem.Widget -> {
-                if (item.provider.packageName in uninstalledPackages) {
-                    orphanedWidgetIds.add(item.appWidgetId)
-                    item.copy(status = WidgetStatus.PROVIDER_MISSING)
-                } else if (item.provider.packageName in presentPackages && item.status == WidgetStatus.PROVIDER_MISSING) {
-                    item.copy(status = WidgetStatus.ACTIVE)
-                } else {
-                    item
-                }
-            }
-            is WorkspaceItem.WidgetStack -> {
-                item.copy(
-                    widgets = item.widgets.map { w ->
-                        if (w.provider.packageName in uninstalledPackages) {
-                            orphanedWidgetIds.add(w.appWidgetId)
-                            w.copy(status = WidgetStatus.PROVIDER_MISSING)
-                        } else {
-                            w
-                        }
-                    },
-                )
-            }
-        }
-
-        val reconciled = WorkspaceSnapshot(
-            pages = current.pages.map { p -> p.copy(items = p.items.mapNotNull { reconcileItem(it) }) },
-            dockItems = current.dockItems.mapNotNull { reconcileItem(it) },
-            gridSpec = current.gridSpec,
-        )
-        val normalized = GridOccupancyEngine.normalizeSnapshot(reconciled, pruneEmptyPages = false)
-        return normalized to orphanedWidgetIds
     }
 
     private suspend fun executeReconciliationNow(
@@ -1609,6 +1521,142 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
     companion object {
         private const val CLOUD_MIRROR_DEBOUNCE_MS = 2_000L
+
+        internal fun collectAllWidgetIds(snapshot: WorkspaceSnapshot): Set<Int> {
+            val ids = HashSet<Int>()
+            for (page in snapshot.pages) {
+                for (item in page.items) {
+                    when (item) {
+                        is WorkspaceItem.Widget -> ids.add(item.appWidgetId.value)
+                        is WorkspaceItem.WidgetStack -> item.widgets.forEach { ids.add(it.appWidgetId.value) }
+                        else -> Unit
+                    }
+                }
+            }
+            return ids
+        }
+
+        internal fun resolveAppWidgetIdForPlacement(
+            snapshot: WorkspaceSnapshot,
+            candidate: WidgetProviderCandidate,
+            requestedId: AppWidgetId,
+        ): AppWidgetId {
+            if (!AuroraBuiltInWidget.isBuiltIn(candidate.provider)) return requestedId
+            val existingIds = collectAllWidgetIds(snapshot)
+            return if (AuroraBuiltInWidget.isBuiltInId(requestedId) && requestedId.value !in existingIds) {
+                requestedId
+            } else {
+                AuroraBuiltInWidget.allocateBuiltInWidgetId(existingIds)
+            }
+        }
+
+        internal fun computeItemRemoval(
+            current: WorkspaceSnapshot,
+            itemId: ItemId,
+        ): Pair<WorkspaceSnapshot, List<AppWidgetId>> {
+            val removedSystemWidgetIds = mutableListOf<AppWidgetId>()
+
+            fun collectSystemWidgetId(widget: WorkspaceItem.Widget) {
+                if (!AuroraBuiltInWidget.isBuiltIn(widget.provider) && !AuroraBuiltInWidget.isBuiltInId(widget.appWidgetId)) {
+                    removedSystemWidgetIds.add(widget.appWidgetId)
+                }
+            }
+
+            fun filterList(items: List<WorkspaceItem>): List<WorkspaceItem> {
+                return items.mapNotNull { item ->
+                    when {
+                        item.id == itemId -> {
+                            if (item is WorkspaceItem.Widget) collectSystemWidgetId(item)
+                            if (item is WorkspaceItem.WidgetStack) {
+                                item.widgets.forEach { collectSystemWidgetId(it) }
+                            }
+                            null
+                        }
+                        item is WorkspaceItem.Folder -> {
+                            item.copy(children = item.children.filter { it.id != itemId })
+                        }
+                        item is WorkspaceItem.WidgetStack -> {
+                            val removedChild = item.widgets.firstOrNull { it.id == itemId }
+                            if (removedChild != null) collectSystemWidgetId(removedChild)
+                            item.copy(widgets = item.widgets.filter { it.id != itemId })
+                        }
+                        else -> item
+                    }
+                }
+            }
+
+            val next = WorkspaceSnapshot(
+                pages = current.pages.map { it.copy(items = filterList(it.items)) },
+                dockItems = filterList(current.dockItems),
+                gridSpec = current.gridSpec,
+            )
+            return GridOccupancyEngine.normalizeSnapshot(next, pruneEmptyPages = false) to removedSystemWidgetIds
+        }
+
+        internal fun computeReconciliation(
+            current: WorkspaceSnapshot,
+            presentKeys: Set<ComponentKey>,
+            uninstalledPackages: Set<String>,
+            nowEpochMs: Long,
+        ): Pair<WorkspaceSnapshot, List<AppWidgetId>> {
+            val presentPackages = presentKeys.mapTo(HashSet(presentKeys.size * 2)) { it.packageName }
+            val orphanedWidgetIds = mutableListOf<AppWidgetId>()
+
+            fun reconcileApp(app: WorkspaceItem.App): WorkspaceItem.App? {
+                if (app.component.packageName in uninstalledPackages) return null
+                if (app.component in presentKeys) {
+                    return if (app.orphanSinceEpochMs != null) app.copy(orphanSinceEpochMs = null) else app
+                }
+                val since = app.orphanSinceEpochMs ?: nowEpochMs
+                return if (nowEpochMs - since > GridOccupancyEngine.ORPHAN_RETENTION_MS) {
+                    null
+                } else {
+                    app.copy(orphanSinceEpochMs = since)
+                }
+            }
+
+            fun reconcileWidget(widget: WorkspaceItem.Widget): WorkspaceItem.Widget {
+                if (AuroraBuiltInWidget.isBuiltIn(widget.provider)) {
+                    return if (widget.status == WidgetStatus.ACTIVE) {
+                        widget
+                    } else {
+                        widget.copy(status = WidgetStatus.ACTIVE)
+                    }
+                }
+                return if (widget.provider.packageName in uninstalledPackages) {
+                    if (!AuroraBuiltInWidget.isBuiltInId(widget.appWidgetId)) {
+                        orphanedWidgetIds.add(widget.appWidgetId)
+                    }
+                    widget.copy(status = WidgetStatus.PROVIDER_MISSING)
+                } else if (widget.provider.packageName in presentPackages && widget.status == WidgetStatus.PROVIDER_MISSING) {
+                    widget.copy(status = WidgetStatus.ACTIVE)
+                } else {
+                    widget
+                }
+            }
+
+            fun reconcileItem(item: WorkspaceItem): WorkspaceItem? = when (item) {
+                is WorkspaceItem.App -> reconcileApp(item)
+                is WorkspaceItem.PinnedShortcut -> {
+                    if (item.packageName in uninstalledPackages) null else item
+                }
+                is WorkspaceItem.Folder -> {
+                    item.copy(children = item.children.mapNotNull { reconcileApp(it) })
+                }
+                is WorkspaceItem.Widget -> reconcileWidget(item)
+                is WorkspaceItem.WidgetStack -> {
+                    item.copy(widgets = item.widgets.map { reconcileWidget(it) })
+                }
+            }
+
+            val reconciled = WorkspaceSnapshot(
+                pages = current.pages.map { p -> p.copy(items = p.items.mapNotNull { reconcileItem(it) }) },
+                dockItems = current.dockItems.mapNotNull { reconcileItem(it) },
+                gridSpec = current.gridSpec,
+            )
+            val normalized = GridOccupancyEngine.normalizeSnapshot(reconciled, pruneEmptyPages = false)
+            return normalized to orphanedWidgetIds
+        }
 
         internal fun computeReorderedSnapshot(
             current: WorkspaceSnapshot,

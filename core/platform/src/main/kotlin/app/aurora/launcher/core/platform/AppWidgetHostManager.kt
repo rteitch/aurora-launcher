@@ -28,6 +28,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.safeSystemCall
+import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.WidgetProviderCandidate
@@ -35,6 +36,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.ceil
@@ -139,7 +141,13 @@ open class AppWidgetHostManager(
     @Volatile
     private var isListening: Boolean = false
 
+    private val systemCallAttempts = AtomicInteger(0)
+
     private var pendingStartRunnable: Runnable? = null
+
+    internal fun systemCallAttemptsForTest(): Int = systemCallAttempts.get()
+
+    internal fun hasActiveWidgetsForTest(): Boolean = hasActiveWidgets
 
     fun setDefaultErrorLabel(label: String) {
         defaultErrorLabel = label
@@ -210,6 +218,7 @@ open class AppWidgetHostManager(
 
     open fun deleteWidgetId(appWidgetId: Int) {
         if (appWidgetId <= 0) return
+        systemCallAttempts.incrementAndGet()
         safeSystemCall { appWidgetHost?.deleteAppWidgetId(appWidgetId) }
     }
 
@@ -217,6 +226,8 @@ open class AppWidgetHostManager(
         appWidgetId: Int,
         candidate: WidgetProviderCandidate,
     ): Boolean {
+        if (appWidgetId <= 0 || AuroraBuiltInWidget.isBuiltIn(candidate.provider)) return false
+        systemCallAttempts.incrementAndGet()
         return safeSystemCall {
             val provider = ComponentName(candidate.provider.packageName, candidate.provider.activityClass)
             val handle = userManager?.getUserForSerialNumber(candidate.provider.userSerial)
@@ -240,10 +251,13 @@ open class AppWidgetHostManager(
     }
 
     fun getProviderInfo(appWidgetId: Int): AppWidgetProviderInfo? {
+        if (appWidgetId <= 0) return null
+        systemCallAttempts.incrementAndGet()
         return safeSystemCall { appWidgetManager?.getAppWidgetInfo(appWidgetId) }.getOrNull()
     }
 
     fun createConfigurationIntent(appWidgetId: Int): Intent? {
+        if (appWidgetId <= 0) return null
         val info = getProviderInfo(appWidgetId) ?: return null
         val configComponent = info.configure ?: return null
         return Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
@@ -256,11 +270,20 @@ open class AppWidgetHostManager(
         activityContext: Context,
         appWidgetId: Int,
         errorText: String,
+    ): SafeAppWidgetHostView? = createHostViewInternal(activityContext, appWidgetId, errorText)
+
+    internal fun createHostViewInternal(
+        activityContext: Context?,
+        appWidgetId: Int,
+        errorText: String,
     ): SafeAppWidgetHostView? {
+        if (appWidgetId <= 0) return null
         ensureListeningImmediatelyIfStarted()
         defaultErrorLabel = errorText
+        if (activityContext == null) return null
         val info = getProviderInfo(appWidgetId) ?: return null
         return safeSystemCall {
+            systemCallAttempts.incrementAndGet()
             val view = appWidgetHost?.createView(activityContext, appWidgetId, info)
             (view as? SafeAppWidgetHostView) ?: SafeAppWidgetHostView(activityContext, errorText).apply {
                 setAppWidget(appWidgetId, info)
@@ -275,7 +298,8 @@ open class AppWidgetHostManager(
         spanY: Int,
         gridSpec: GridSpec,
     ) {
-        if (view == null || appWidgetId <= 0) return
+        if (appWidgetId <= 0 || view == null) return
+        systemCallAttempts.incrementAndGet()
         safeSystemCall {
             val minWidth = (spanX * 70 - 16).coerceAtLeast(40)
             val minHeight = (spanY * 70 - 16).coerceAtLeast(40)
@@ -404,6 +428,7 @@ open class AppWidgetHostManager(
     }
 
     fun loadWidgetPreview(candidate: WidgetProviderCandidate): Bitmap? {
+        if (AuroraBuiltInWidget.isBuiltIn(candidate.provider)) return null
         val cacheKey = "preview_" + candidate.provider.asCompactKey()
         previewCache.get(cacheKey)?.let { return it }
 
@@ -441,6 +466,7 @@ open class AppWidgetHostManager(
     }
 
     fun loadWidgetAppIcon(candidate: WidgetProviderCandidate): Bitmap? {
+        if (AuroraBuiltInWidget.isBuiltIn(candidate.provider)) return null
         val cacheKey = "icon_" + candidate.provider.packageName
         previewCache.get(cacheKey)?.let { return it }
 

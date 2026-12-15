@@ -1,11 +1,11 @@
 package app.aurora.launcher.core.designsystem
 
+import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -157,7 +157,7 @@ fun AppIconTile(
             initialValue = -1.6f,
             targetValue = 1.6f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 135),
+                animation = tween(durationMillis = 135, easing = EaseInOutSine),
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "jiggleDegrees",
@@ -205,7 +205,7 @@ fun AppIconTile(
                 isEditMode = isEditMode,
                 reduceMotion = reduceMotion,
             ),
-            animationSpec = spring(dampingRatio = 0.65f, stiffness = 550f),
+            animationSpec = AuroraMotion.snappySpring(),
             finishedListener = { finalScale ->
                 if (!latestIsPressed.value && finalScale == 1f) {
                     pressScaleActive = false
@@ -413,7 +413,7 @@ fun AppIconTile(
                         bitmap = iconBitmap,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        filterQuality = FilterQuality.Medium,
+                        filterQuality = FilterQuality.High,
                         alpha = if (isLiquidGlass) 0.94f else 1f,
                         colorFilter = colorFilter,
                         modifier = imageModifier,

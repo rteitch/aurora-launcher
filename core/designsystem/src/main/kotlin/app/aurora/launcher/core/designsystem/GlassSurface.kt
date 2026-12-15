@@ -15,10 +15,8 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -56,6 +54,9 @@ import androidx.compose.ui.unit.dp
 import app.aurora.launcher.core.model.GlassTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -322,6 +323,100 @@ private fun bakeAnalyticalGlassBitmap(
     return imageBitmap
 }
 
+@Composable
+private fun BakedOpticalGlassLayer(
+    cornerRadius: Dp,
+    baseFill: Color,
+    edgeTint: Color,
+    accentTint: Color,
+    bakeDebounceMs: Long,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val cornerRadiusPx = with(density) { cornerRadius.toPx().coerceAtLeast(1f) }
+    val cornerBucketPx = cornerRadiusPx.roundToInt()
+    val fallbackSheenBrush = remember(baseFill, edgeTint) {
+        val topAlpha = (baseFill.alpha + 0.08f).coerceAtMost(0.92f)
+        Brush.verticalGradient(
+            0f to Color(
+                red = mixFloat(baseFill.red, edgeTint.red, 0.16f),
+                green = mixFloat(baseFill.green, edgeTint.green, 0.16f),
+                blue = mixFloat(baseFill.blue, edgeTint.blue, 0.16f),
+                alpha = topAlpha,
+            ),
+            0.38f to baseFill,
+            1f to baseFill,
+        )
+    }
+    val quantizedSizeFlow = remember { MutableStateFlow(IntSize.Zero) }
+    val activeBitmapState = remember(baseFill, edgeTint, accentTint, cornerBucketPx) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+
+    LaunchedEffect(baseFill, edgeTint, accentTint, cornerBucketPx, bakeDebounceMs) {
+        quantizedSizeFlow.collectLatest { quantSize ->
+            if (quantSize.width <= 0 || quantSize.height <= 0) return@collectLatest
+            val key = "glass|${quantSize.width}x${quantSize.height}|r$cornerBucketPx|${baseFill.toArgb()}|${edgeTint.toArgb()}|${accentTint.toArgb()}"
+            val cached = GlassSurfaceBitmapCache.get(key)
+            if (cached != null) {
+                if (activeBitmapState.value !== cached) {
+                    activeBitmapState.value = cached
+                }
+                return@collectLatest
+            }
+            val settleDelayMs = if (activeBitmapState.value != null) {
+                maxOf(bakeDebounceMs, 140L)
+            } else {
+                bakeDebounceMs
+            }
+            if (settleDelayMs > 0L) {
+                delay(settleDelayMs)
+            }
+            val baked = withContext(GlassBakeDispatcher) {
+                GlassSurfaceBitmapCache.get(key) ?: bakeAnalyticalGlassBitmap(
+                    quantWidthPx = quantSize.width,
+                    quantHeightPx = quantSize.height,
+                    cornerRadiusPx = cornerRadiusPx,
+                    baseFill = baseFill,
+                    edgeTint = edgeTint,
+                    accentTint = accentTint,
+                ).also { GlassSurfaceBitmapCache.put(key, it) }
+            }
+            activeBitmapState.value = baked
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .onSizeChanged { measured ->
+                if (measured.width > 0 && measured.height > 0) {
+                    val nextQuant = IntSize(
+                        width = quantizeGlassDimension(measured.width),
+                        height = quantizeGlassDimension(measured.height),
+                    )
+                    if (nextQuant != quantizedSizeFlow.value) {
+                        quantizedSizeFlow.value = nextQuant
+                    }
+                }
+            }
+            .drawBehind {
+                val bmp = activeBitmapState.value
+                if (bmp != null) {
+                    drawImage(
+                        image = bmp,
+                        dstSize = IntSize(
+                            size.width.roundToInt().coerceAtLeast(1),
+                            size.height.roundToInt().coerceAtLeast(1),
+                        ),
+                        filterQuality = FilterQuality.Low,
+                    )
+                } else {
+                    drawRect(brush = fallbackSheenBrush)
+                }
+            },
+    )
+}
+
 /**
  * Tiered glass surface obeying DESIGN.md and antislop R-10 (reserved for Dock and active modal overlays).
  */
@@ -333,6 +428,7 @@ fun GlassSurface(
     shape: Shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) },
     blurRadiusDp: Int = 0,
     backdropContent: (@Composable BoxScope.() -> Unit)? = null,
+    bakeDebounceMs: Long = 0L,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val palette = AuroraTheme.palette
@@ -356,87 +452,6 @@ fun GlassSurface(
     }
 
     val useBakedOpticalGlass = tier == GlassTier.TIER_A_AGSL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    val glassOverlayModifier = if (useBakedOpticalGlass) {
-        val density = LocalDensity.current
-        val cornerRadiusPx = with(density) { cornerRadius.toPx().coerceAtLeast(1f) }
-        val cornerBucketPx = cornerRadiusPx.roundToInt()
-        val edgeTint = palette.glassHairline
-        val accentTint = palette.accent
-        val fallbackSheenBrush = remember(baseFill, edgeTint) {
-            val topAlpha = (baseFill.alpha + 0.08f).coerceAtMost(0.92f)
-            Brush.verticalGradient(
-                0f to Color(
-                    red = mixFloat(baseFill.red, edgeTint.red, 0.16f),
-                    green = mixFloat(baseFill.green, edgeTint.green, 0.16f),
-                    blue = mixFloat(baseFill.blue, edgeTint.blue, 0.16f),
-                    alpha = topAlpha,
-                ),
-                0.38f to baseFill,
-                1f to baseFill,
-            )
-        }
-        var quantizedSize by remember { mutableStateOf(IntSize.Zero) }
-        val cacheKey = if (quantizedSize.width > 0 && quantizedSize.height > 0) {
-            "glass|${quantizedSize.width}x${quantizedSize.height}|r$cornerBucketPx|${baseFill.toArgb()}|${edgeTint.toArgb()}|${accentTint.toArgb()}"
-        } else {
-            null
-        }
-        val cachedDirect = remember(cacheKey) {
-            if (cacheKey != null) GlassSurfaceBitmapCache.get(cacheKey) else null
-        }
-        var lastBakedBitmap by remember(baseFill, edgeTint, accentTint, cornerBucketPx) {
-            mutableStateOf(cachedDirect)
-        }
-        LaunchedEffect(cacheKey) {
-            val key = cacheKey ?: return@LaunchedEffect
-            if (cachedDirect != null) {
-                if (lastBakedBitmap !== cachedDirect) {
-                    lastBakedBitmap = cachedDirect
-                }
-                return@LaunchedEffect
-            }
-            val baked = withContext(GlassBakeDispatcher) {
-                GlassSurfaceBitmapCache.get(key) ?: bakeAnalyticalGlassBitmap(
-                    quantWidthPx = quantizedSize.width,
-                    quantHeightPx = quantizedSize.height,
-                    cornerRadiusPx = cornerRadiusPx,
-                    baseFill = baseFill,
-                    edgeTint = edgeTint,
-                    accentTint = accentTint,
-                ).also { GlassSurfaceBitmapCache.put(key, it) }
-            }
-            lastBakedBitmap = baked
-        }
-        val activeBitmap = cachedDirect ?: lastBakedBitmap
-        Modifier
-            .onSizeChanged { measured ->
-                if (measured.width > 0 && measured.height > 0) {
-                    val nextQuant = IntSize(
-                        width = quantizeGlassDimension(measured.width),
-                        height = quantizeGlassDimension(measured.height),
-                    )
-                    if (nextQuant != quantizedSize) {
-                        quantizedSize = nextQuant
-                    }
-                }
-            }
-            .drawBehind {
-                if (activeBitmap != null) {
-                    drawImage(
-                        image = activeBitmap,
-                        dstSize = IntSize(
-                            size.width.roundToInt().coerceAtLeast(1),
-                            size.height.roundToInt().coerceAtLeast(1),
-                        ),
-                        filterQuality = FilterQuality.Low,
-                    )
-                } else {
-                    drawRect(brush = fallbackSheenBrush)
-                }
-            }
-    } else {
-        Modifier.background(baseFill)
-    }
 
     Box(
         modifier = modifier
@@ -477,11 +492,22 @@ fun GlassSurface(
                 content = backdropContent,
             )
         }
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .then(glassOverlayModifier),
-        )
+        if (useBakedOpticalGlass) {
+            BakedOpticalGlassLayer(
+                cornerRadius = cornerRadius,
+                baseFill = baseFill,
+                edgeTint = palette.glassHairline,
+                accentTint = palette.accent,
+                bakeDebounceMs = bakeDebounceMs,
+                modifier = Modifier.matchParentSize(),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(baseFill),
+            )
+        }
         content()
     }
 }

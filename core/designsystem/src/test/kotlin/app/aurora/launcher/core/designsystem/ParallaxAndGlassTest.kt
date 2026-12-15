@@ -523,4 +523,31 @@ class ParallaxAndGlassTest {
         assertFalse(shouldShowOpenIconSettingsAction(activeIconPackPackage = "com.example.iconpack", hasOpenIconSettingsCallback = true))
         assertFalse(shouldShowOpenIconSettingsAction(activeIconPackPackage = "com.example.iconpack", hasOpenIconSettingsCallback = false))
     }
+
+    @Test
+    fun `AuroraMotion exposes tuned iOS spring specs for sheets recess snappy controls and pager fling`() {
+        val defaultSpec = AuroraMotion.defaultSpring<Float>()
+        assertEquals(0.8f, defaultSpec.dampingRatio, 0.0001f)
+        assertEquals(320f, defaultSpec.stiffness, 0.0001f)
+
+        val folderSpec = AuroraMotion.folderSpring<Float>()
+        assertEquals(0.82f, folderSpec.dampingRatio, 0.0001f)
+        assertEquals(340f, folderSpec.stiffness, 0.0001f)
+
+        val sheetSpec = AuroraMotion.sheetSpring<Float>()
+        assertEquals(0.88f, sheetSpec.dampingRatio, 0.0001f)
+        assertEquals(420f, sheetSpec.stiffness, 0.0001f)
+
+        val recessSpec = AuroraMotion.recessSpring()
+        assertEquals(0.92f, recessSpec.dampingRatio, 0.0001f)
+        assertEquals(380f, recessSpec.stiffness, 0.0001f)
+
+        val snappySpec = AuroraMotion.snappySpring<Float>()
+        assertEquals(0.85f, snappySpec.dampingRatio, 0.0001f)
+        assertEquals(520f, snappySpec.stiffness, 0.0001f)
+
+        val pagerSpec = AuroraMotion.pagerFlingSnapSpec()
+        assertEquals(0.90f, pagerSpec.dampingRatio, 0.0001f)
+        assertEquals(340f, pagerSpec.stiffness, 0.0001f)
+    }
 }

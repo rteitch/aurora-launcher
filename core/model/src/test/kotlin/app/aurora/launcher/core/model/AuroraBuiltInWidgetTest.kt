@@ -1,0 +1,108 @@
+package app.aurora.launcher.core.model
+
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AuroraBuiltInWidgetTest {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    @Test
+    fun `allCandidates exposes all five built-in iOS widgets with matching metadata`() {
+        val candidates = AuroraBuiltInWidget.allCandidates()
+        assertEquals(BuiltInWidgetKind.entries.size, candidates.size)
+        assertEquals(5, candidates.size)
+
+        BuiltInWidgetKind.entries.zip(candidates).forEach { (kind, candidate) ->
+            assertEquals(AuroraBuiltInWidget.providerFor(kind), candidate.provider)
+            assertEquals(AuroraBuiltInWidget.APP_LABEL, candidate.appLabel)
+            assertEquals(kind.defaultLabel, candidate.widgetLabel)
+            assertEquals(kind.subtitle, candidate.description)
+            assertEquals(kind.defaultSpanX, candidate.defaultSpanX)
+            assertEquals(kind.defaultSpanY, candidate.defaultSpanY)
+            assertEquals(kind.minSpanX, candidate.minSpanX)
+            assertEquals(kind.minSpanY, candidate.minSpanY)
+            assertEquals(kind.maxSpanX, candidate.maxSpanX)
+            assertEquals(kind.maxSpanY, candidate.maxSpanY)
+            assertFalse(candidate.hasConfigurationActivity)
+            assertTrue(kind.sizePresets.isNotEmpty())
+            assertTrue(kind.sizePresets.all { (x, y) -> x in kind.minSpanX..kind.maxSpanX && y in kind.minSpanY..kind.maxSpanY })
+        }
+    }
+
+    @Test
+    fun `providerFor and fromProvider round-trip built-in kinds and reject foreign providers`() {
+        for (kind in BuiltInWidgetKind.entries) {
+            val provider = AuroraBuiltInWidget.providerFor(kind)
+            assertTrue(AuroraBuiltInWidget.isBuiltIn(provider))
+            assertEquals(AuroraBuiltInWidget.PROVIDER_PACKAGE, provider.packageName)
+            assertEquals(kind.className, provider.activityClass)
+            assertEquals(0L, provider.userSerial)
+            assertEquals(kind, AuroraBuiltInWidget.fromProvider(provider))
+        }
+
+        val foreign = ComponentKey("com.android.deskclock", "IosClockWidget", 0L)
+        assertFalse(AuroraBuiltInWidget.isBuiltIn(foreign))
+        assertNull(AuroraBuiltInWidget.fromProvider(foreign))
+
+        val unknownBuiltIn = ComponentKey(AuroraBuiltInWidget.PROVIDER_PACKAGE, "UnknownWidget", 0L)
+        assertTrue(AuroraBuiltInWidget.isBuiltIn(unknownBuiltIn))
+        assertNull(AuroraBuiltInWidget.fromProvider(unknownBuiltIn))
+    }
+
+    @Test
+    fun `candidateFor clamps requested spans within min and max bounds`() {
+        val clampedSmall = AuroraBuiltInWidget.candidateFor(BuiltInWidgetKind.IOS_APP_SUGGESTIONS, spanX = 1, spanY = 1)
+        assertEquals(4, clampedSmall.defaultSpanX)
+        assertEquals(2, clampedSmall.defaultSpanY)
+
+        val clampedLarge = AuroraBuiltInWidget.candidateFor(BuiltInWidgetKind.IOS_CLOCK, spanX = 6, spanY = 5)
+        assertEquals(4, clampedLarge.defaultSpanX)
+        assertEquals(2, clampedLarge.defaultSpanY)
+
+        val validCustom = AuroraBuiltInWidget.candidateFor(BuiltInWidgetKind.IOS_CALENDAR, spanX = 4, spanY = 4)
+        assertEquals(4, validCustom.defaultSpanX)
+        assertEquals(4, validCustom.defaultSpanY)
+    }
+
+    @Test
+    fun `allocateBuiltInWidgetId allocates collision-free negative IDs and isBuiltInId checks sign`() {
+        val first = AuroraBuiltInWidget.allocateBuiltInWidgetId(emptySet())
+        assertEquals(AppWidgetId(-1000), first)
+        assertTrue(AuroraBuiltInWidget.isBuiltInId(first))
+
+        val next = AuroraBuiltInWidget.allocateBuiltInWidgetId(setOf(-1000, -1001, 42))
+        assertEquals(AppWidgetId(-1002), next)
+        assertTrue(AuroraBuiltInWidget.isBuiltInId(next))
+
+        assertFalse(AuroraBuiltInWidget.isBuiltInId(AppWidgetId(0)))
+        assertFalse(AuroraBuiltInWidget.isBuiltInId(AppWidgetId(101)))
+    }
+
+    @Test
+    fun `LauncherSettings quickNotes defaults empty and round-trips through JSON`() {
+        val defaults = LauncherSettings()
+        assertTrue(defaults.quickNotes.isEmpty())
+
+        val notes = listOf(
+            QuickNoteItem(id = "n1", text = "Buy coffee", completed = false, updatedAtEpochMs = 1_700_000_000_000L),
+            QuickNoteItem(id = "n2", text = "Ship v2.9.0", completed = true, updatedAtEpochMs = 1_700_000_005_000L),
+        )
+        val withNotes = defaults.copy(quickNotes = notes)
+        val encoded = json.encodeToString(withNotes)
+        val decoded = json.decodeFromString<LauncherSettings>(encoded)
+        assertEquals(notes, decoded.quickNotes)
+
+        val legacyJson = """{"onboardingCompleted":true,"themeMode":"DARK"}"""
+        val decodedLegacy = json.decodeFromString<LauncherSettings>(legacyJson)
+        assertTrue(decodedLegacy.quickNotes.isEmpty())
+    }
+}

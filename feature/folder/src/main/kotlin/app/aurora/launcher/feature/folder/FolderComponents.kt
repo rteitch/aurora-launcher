@@ -5,7 +5,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -89,6 +93,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -391,7 +396,7 @@ fun FolderTilePreview(
             initialValue = -1.5f,
             targetValue = 1.5f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 140),
+                animation = tween(durationMillis = 140, easing = EaseInOutSine),
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "folderDeg",
@@ -494,7 +499,7 @@ fun FolderTilePreview(
                                             contentDescription = null,
                                             contentScale = ContentScale.Crop,
                                             colorFilter = monochromeFilter,
-                                            filterQuality = FilterQuality.Medium,
+                                            filterQuality = FilterQuality.High,
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                         if (isLiquidGlass) {
@@ -619,7 +624,7 @@ fun FolderTilePreview(
                                                             contentDescription = null,
                                                             contentScale = ContentScale.Crop,
                                                             colorFilter = monochromeFilter,
-                                                            filterQuality = FilterQuality.Medium,
+                                                            filterQuality = FilterQuality.High,
                                                             modifier = Modifier.fillMaxSize(),
                                                         )
                                                         if (isLiquidGlass) {
@@ -712,7 +717,7 @@ fun FolderTilePreview(
                                                             contentDescription = null,
                                                             contentScale = ContentScale.Crop,
                                                             colorFilter = monochromeFilter,
-                                                            filterQuality = FilterQuality.Medium,
+                                                            filterQuality = FilterQuality.High,
                                                             modifier = Modifier.fillMaxSize(),
                                                         )
                                                     } else {
@@ -881,12 +886,32 @@ fun FolderOverlayModal(
         BackHandler(onBack = dismissWithFocusClear)
     }
 
+    var lastVisibleFolder by remember { mutableStateOf<WorkspaceItem.Folder?>(null) }
+    if (folder != null) {
+        lastVisibleFolder = folder
+    }
+
     AnimatedVisibility(
         visible = visible,
-        enter = if (reduceMotion) fadeIn(tween(80)) else fadeIn(tween(150)) + scaleIn(AuroraMotion.folderSpring(), initialScale = 0.9f),
-        exit = if (reduceMotion) fadeOut(tween(80)) else fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.92f),
+        enter = EnterTransition.None,
+        exit = ExitTransition.None,
     ) {
-        val activeFolder = folder ?: return@AnimatedVisibility
+        DisposableEffect(Unit) {
+            onDispose { lastVisibleFolder = null }
+        }
+        val activeFolder = folder ?: lastVisibleFolder ?: return@AnimatedVisibility
+        val scrimAlphaState = transition.animateFloat(
+            transitionSpec = {
+                when {
+                    reduceMotion -> tween(80)
+                    targetState == EnterExitState.Visible -> AuroraMotion.folderSpring()
+                    else -> AuroraMotion.exitTween(140)
+                }
+            },
+            label = "folderScrimAlpha",
+        ) { enterExitState ->
+            if (enterExitState == EnterExitState.Visible) 0.52f else 0f
+        }
         val fallbackTitle = stringResource(R.string.folder_default_name)
         val visibleChildren = remember(activeFolder.children, catalogByKey) {
             filterVisibleFolderChildren(activeFolder.children, catalogByKey)
@@ -992,22 +1017,22 @@ fun FolderOverlayModal(
             focusManager.clearFocus(force = true)
         }
 
-        BackHandler(enabled = showAddAppsDialog) {
+        BackHandler(enabled = visible && showAddAppsDialog) {
             showAddAppsDialog = false
         }
-        BackHandler(enabled = uninstallConfirmTarget != null) {
+        BackHandler(enabled = visible && uninstallConfirmTarget != null) {
             uninstallConfirmTarget = null
         }
-        BackHandler(enabled = renameTarget != null) {
+        BackHandler(enabled = visible && renameTarget != null) {
             renameTarget = null
         }
-        BackHandler(enabled = iconOverrideTarget != null) {
+        BackHandler(enabled = visible && iconOverrideTarget != null) {
             iconOverrideTarget = null
         }
-        BackHandler(enabled = selectedChildForAction != null) {
+        BackHandler(enabled = visible && selectedChildForAction != null) {
             selectedChildForAction = null
         }
-        BackHandler(enabled = isEditingTitle) {
+        BackHandler(enabled = visible && isEditingTitle) {
             cancelTitleEdit()
         }
 
@@ -1031,7 +1056,12 @@ fun FolderOverlayModal(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.52f))
+                .drawBehind {
+                    val a = scrimAlphaState.value.coerceIn(0f, 1f)
+                    if (a > 0.001f) {
+                        drawRect(Color.Black.copy(alpha = a))
+                    }
+                }
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
                 .imePadding()
                 .focusRequester(modalFocusRequester)
@@ -1055,6 +1085,7 @@ fun FolderOverlayModal(
                     }
                 }
                 .clickable(
+                    enabled = visible,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = dismissWithFocusClear,
@@ -1081,7 +1112,7 @@ fun FolderOverlayModal(
                                     if (reduceMotion) {
                                         dragOffsetY.snapTo(0f)
                                     } else {
-                                        dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                                        dragOffsetY.animateTo(0f, AuroraMotion.folderSpring())
                                     }
                                 }
                             }
@@ -1092,7 +1123,7 @@ fun FolderOverlayModal(
                                 if (reduceMotion) {
                                     dragOffsetY.snapTo(0f)
                                 } else {
-                                    dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                                    dragOffsetY.animateTo(0f, AuroraMotion.folderSpring())
                                 }
                             }
                         },
@@ -1104,7 +1135,26 @@ fun FolderOverlayModal(
             GlassSurface(
                 tier = glassTier,
                 cornerRadius = AuroraRadii.folder,
+                bakeDebounceMs = 150L,
                 modifier = Modifier
+                    .animateEnterExit(
+                        enter = if (reduceMotion) {
+                            fadeIn(tween(80))
+                        } else {
+                            scaleIn(
+                                initialScale = 0.88f,
+                                animationSpec = AuroraMotion.folderSpring(),
+                            ) + fadeIn(AuroraMotion.folderSpring())
+                        },
+                        exit = if (reduceMotion) {
+                            fadeOut(tween(80))
+                        } else {
+                            scaleOut(
+                                targetScale = 0.92f,
+                                animationSpec = AuroraMotion.exitTween(140),
+                            ) + fadeOut(AuroraMotion.exitTween(120))
+                        },
+                    )
                     .widthIn(max = folderLayout.maxWidthDp.dp)
                     .fillMaxWidth()
                     .graphicsLayer { translationY = dragOffsetY.value }

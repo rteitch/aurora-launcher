@@ -9,10 +9,17 @@ import android.text.format.DateFormat
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -74,6 +81,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -291,13 +299,13 @@ fun ControlPanelOverlay(
     onShowMessage: (String) -> Unit = {},
     viewModel: ControlPanelViewModel? = null,
 ) {
-    val reduceMotion = AuroraTheme.reduceMotion
     AnimatedVisibility(
         visible = visible,
-        enter = if (reduceMotion) fadeIn(tween(80)) else fadeIn(tween(150)) + slideInVertically(tween(180)) { -it / 4 },
-        exit = if (reduceMotion) fadeOut(tween(80)) else fadeOut(tween(120)) + slideOutVertically(tween(140)) { -it / 4 },
+        enter = EnterTransition.None,
+        exit = ExitTransition.None,
     ) {
         ControlPanelOverlayContent(
+            isVisible = visible,
             glassTier = glassTier,
             onDismiss = onDismiss,
             onOpenLauncherSettings = onOpenLauncherSettings,
@@ -308,7 +316,8 @@ fun ControlPanelOverlay(
 }
 
 @Composable
-private fun ControlPanelOverlayContent(
+private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
+    isVisible: Boolean,
     glassTier: GlassTier,
     onDismiss: () -> Unit,
     onOpenLauncherSettings: () -> Unit,
@@ -368,7 +377,7 @@ private fun ControlPanelOverlayContent(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(onBack = onDismiss)
+    BackHandler(enabled = isVisible, onBack = onDismiss)
 
         val tiles = listOf(
             ControlTileSpec(
@@ -464,7 +473,7 @@ private fun ControlPanelOverlayContent(
                         } else if (reduceMotion) {
                             dragOffsetY.snapTo(0f)
                         } else {
-                            dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                            dragOffsetY.animateTo(0f, AuroraMotion.sheetSpring())
                         }
                         return Velocity(0f, available.y)
                     }
@@ -473,11 +482,29 @@ private fun ControlPanelOverlayContent(
             }
         }
 
+        val scrimAlphaState = transition.animateFloat(
+            transitionSpec = {
+                when {
+                    reduceMotion -> tween(80)
+                    targetState == EnterExitState.Visible -> AuroraMotion.sheetSpring()
+                    else -> AuroraMotion.exitTween(140)
+                }
+            },
+            label = "controlPanelScrimAlpha",
+        ) { enterExitState ->
+            if (enterExitState == EnterExitState.Visible) 0.48f else 0f
+        }
+
         Box(
             contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.48f))
+                .drawBehind {
+                    val a = scrimAlphaState.value.coerceIn(0f, 1f)
+                    if (a > 0.001f) {
+                        drawRect(Color.Black.copy(alpha = a))
+                    }
+                }
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
                 .focusRequester(focusRequester)
                 .focusable()
@@ -492,6 +519,7 @@ private fun ControlPanelOverlayContent(
                     }
                 }
                 .clickable(
+                    enabled = isVisible,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss,
@@ -502,6 +530,23 @@ private fun ControlPanelOverlayContent(
                 tier = glassTier,
                 cornerRadius = AuroraRadii.folder,
                 modifier = Modifier
+                    .animateEnterExit(
+                        enter = if (reduceMotion) {
+                            fadeIn(tween(80))
+                        } else {
+                            slideInVertically(animationSpec = AuroraMotion.sheetSpring()) { -it } +
+                                scaleIn(
+                                    initialScale = 0.97f,
+                                    animationSpec = AuroraMotion.sheetSpring(),
+                                )
+                        },
+                        exit = if (reduceMotion) {
+                            fadeOut(tween(80))
+                        } else {
+                            slideOutVertically(animationSpec = AuroraMotion.exitTween(140)) { -it } +
+                                fadeOut(animationSpec = AuroraMotion.exitTween(120))
+                        },
+                    )
                     .widthIn(max = layoutMetrics.maxWidthDp.dp)
                     .fillMaxWidth()
                     .graphicsLayer { translationY = dragOffsetY.value }

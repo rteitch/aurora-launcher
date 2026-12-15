@@ -6,7 +6,23 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
@@ -85,6 +101,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -127,7 +145,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -727,7 +744,7 @@ fun AppLibraryPage(
                             if (reduceMotion) {
                                 modalDragOffsetY.snapTo(0f)
                             } else {
-                                modalDragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                                modalDragOffsetY.animateTo(0f, AuroraMotion.sheetSpring())
                             }
                         }
                     }
@@ -738,7 +755,7 @@ fun AppLibraryPage(
                         if (reduceMotion) {
                             modalDragOffsetY.snapTo(0f)
                         } else {
-                            modalDragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                            modalDragOffsetY.animateTo(0f, AuroraMotion.sheetSpring())
                         }
                     }
                 },
@@ -880,6 +897,34 @@ fun AppLibraryPage(
         }
     }
 
+    val expandedTitle = expandedClusterKey?.let { key ->
+        when (key) {
+            ClusterKey.RecentlyAdded -> stringResource(R.string.library_group_recently_added)
+            ClusterKey.Recommended -> stringResource(R.string.library_group_recommended)
+            ClusterKey.FrequentlyUsed -> stringResource(R.string.library_group_frequently_used)
+            is ClusterKey.Group -> localizedGroupTitle(key.group)
+        }
+    }
+    val expandedApps = remember(expandedClusterKey, state, selectedProfileTab) {
+        when (val key = expandedClusterKey) {
+            null -> emptyList()
+            ClusterKey.RecentlyAdded -> state.recentlyAdded.filter(profileFilter)
+            ClusterKey.Recommended -> state.contextualRecommended.filter(profileFilter)
+            ClusterKey.FrequentlyUsed -> state.frequentlyUsed.filter(profileFilter)
+            is ClusterKey.Group -> state.grouped[key.group].orEmpty().filter(profileFilter)
+        }
+    }
+    LaunchedEffect(expandedClusterKey, expandedApps) {
+        if (expandedClusterKey != null && expandedApps.isEmpty()) {
+            expandedClusterKey = null
+        }
+    }
+    var lastExpandedCluster by remember { mutableStateOf<Pair<String, List<AppEntry>>?>(null) }
+    val isClusterExpanded = expandedClusterKey != null && expandedTitle != null && expandedApps.isNotEmpty()
+    if (isClusterExpanded && expandedTitle != null) {
+        lastExpandedCluster = expandedTitle to expandedApps
+    }
+
     // Solid high-contrast surfaces per DESIGN.md and antislop R-10 (glass reserved for Dock and active modal overlays).
     Box(
         contentAlignment = Alignment.TopCenter,
@@ -889,8 +934,6 @@ fun AppLibraryPage(
                 translationY = if (dismissModalCleanly != null) modalDragOffsetY.value else 0f
             }
             .background(palette.background)
-            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
-            .imePadding()
             .focusRequester(pageFocusRequester)
             .focusable()
             .onPreviewKeyEvent { ev ->
@@ -936,6 +979,8 @@ fun AppLibraryPage(
     ) {
         Column(
             modifier = Modifier
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+                .imePadding()
                 .widthIn(max = metrics.maxContentWidthDp.dp)
                 .fillMaxSize()
                 .padding(
@@ -1264,7 +1309,28 @@ fun AppLibraryPage(
                     }
                 }
             }
-        } else if (!showAlphabetical && localFilterQuery.text.isBlank()) {
+        } else {
+            val showAlphabeticalMode = showAlphabetical || localFilterQuery.text.isNotBlank()
+            AnimatedContent(
+                targetState = showAlphabeticalMode,
+                transitionSpec = {
+                    if (reduceMotion) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else if (targetState) {
+                        slideInHorizontally(animationSpec = AuroraMotion.snappySpring()) { it } togetherWith
+                            slideOutHorizontally(animationSpec = AuroraMotion.snappySpring()) { -it }
+                    } else {
+                        slideInHorizontally(animationSpec = AuroraMotion.snappySpring()) { -it } togetherWith
+                            slideOutHorizontally(animationSpec = AuroraMotion.snappySpring()) { it }
+                    }
+                },
+                label = "appLibraryViewModeSwitch",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds(),
+            ) { alphabeticalActive ->
+                if (!alphabeticalActive) {
             val clusterEntries = remember(
                 state.recentlyAdded,
                 state.contextualRecommended,
@@ -1646,137 +1712,191 @@ fun AppLibraryPage(
                     }
                 }
             }
+                }
+            }
         }
         }
-    }
 
-    val expandedTitle = expandedClusterKey?.let { key ->
-        when (key) {
-            ClusterKey.RecentlyAdded -> stringResource(R.string.library_group_recently_added)
-            ClusterKey.Recommended -> stringResource(R.string.library_group_recommended)
-            ClusterKey.FrequentlyUsed -> stringResource(R.string.library_group_frequently_used)
-            is ClusterKey.Group -> localizedGroupTitle(key.group)
-        }
-    }
-    val expandedApps = remember(expandedClusterKey, state, selectedProfileTab) {
-        when (val key = expandedClusterKey) {
-            null -> emptyList()
-            ClusterKey.RecentlyAdded -> state.recentlyAdded.filter(profileFilter)
-            ClusterKey.Recommended -> state.contextualRecommended.filter(profileFilter)
-            ClusterKey.FrequentlyUsed -> state.frequentlyUsed.filter(profileFilter)
-            is ClusterKey.Group -> state.grouped[key.group].orEmpty().filter(profileFilter)
-        }
-    }
-    LaunchedEffect(expandedClusterKey, expandedApps) {
-        if (expandedClusterKey != null && expandedApps.isEmpty()) {
-            expandedClusterKey = null
-        }
-    }
+        AnimatedVisibility(
+            visible = isClusterExpanded,
+            enter = EnterTransition.None,
+            exit = ExitTransition.None,
+        ) {
+            DisposableEffect(Unit) {
+                onDispose { lastExpandedCluster = null }
+            }
+            val activeCluster = if (isClusterExpanded && expandedTitle != null) {
+                expandedTitle to expandedApps
+            } else {
+                lastExpandedCluster
+            } ?: return@AnimatedVisibility
+            val (clusterTitle, clusterApps) = activeCluster
+            val scrimAlphaState = transition.animateFloat(
+                transitionSpec = {
+                    if (reduceMotion) tween(80) else AuroraMotion.snappySpring()
+                },
+                label = "expandedClusterScrimAlpha",
+            ) { enterExitState ->
+                if (enterExitState == EnterExitState.Visible) 0.48f else 0f
+            }
+            val modalShape = remember { RoundedCornerShape(AuroraRadii.folder) }
+            val maxExpandedHeight = (configuration.screenHeightDp * 0.54f).coerceIn(140f, 440f).dp
+            val expandedIconSize = if (metrics.isLandscapeCompactHeight) 44.dp else 54.dp
 
-    if (expandedClusterKey != null && expandedTitle != null && expandedApps.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { expandedClusterKey = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-            modifier = Modifier
-                .padding(horizontal = AuroraSpacing.md)
-                .widthIn(max = if (metrics.expandedClusterColumns >= 6) 660.dp else 420.dp)
-                .fillMaxWidth(),
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = expandedTitle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val a = scrimAlphaState.value.coerceIn(0f, 1f)
+                        if (a > 0.001f) {
+                            drawRect(Color.Black.copy(alpha = a))
+                        }
+                    }
+                    .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
                         onClick = { expandedClusterKey = null },
-                        modifier = Modifier
-                            .defaultMinSize(
-                                minWidth = AuroraSpacing.minTouchTarget,
-                                minHeight = AuroraSpacing.minTouchTarget,
-                            )
-                            .auroraFocusRing(CircleShape),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = stringResource(R.string.action_close),
-                        )
-                    }
-                }
-            },
-            text = {
-                val maxExpandedHeight = (configuration.screenHeightDp * 0.54f).coerceIn(140f, 440f).dp
-                val expandedIconSize = if (metrics.isLandscapeCompactHeight) 44.dp else 54.dp
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(metrics.expandedClusterColumns),
-                    verticalArrangement = Arrangement.spacedBy(
-                        if (metrics.isLandscapeCompactHeight) AuroraSpacing.sm else AuroraSpacing.md,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    )
+                    .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.lg),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                     modifier = Modifier
+                        .animateEnterExit(
+                            enter = if (reduceMotion) {
+                                fadeIn(tween(80))
+                            } else {
+                                scaleIn(
+                                    initialScale = 0.88f,
+                                    animationSpec = AuroraMotion.snappySpring(),
+                                ) + fadeIn(AuroraMotion.snappySpring())
+                            },
+                            exit = if (reduceMotion) {
+                                fadeOut(tween(80))
+                            } else {
+                                scaleOut(
+                                    targetScale = 0.90f,
+                                    animationSpec = AuroraMotion.snappySpring(),
+                                ) + fadeOut(AuroraMotion.snappySpring())
+                            },
+                        )
+                        .widthIn(max = if (metrics.expandedClusterColumns >= 6) 660.dp else 420.dp)
                         .fillMaxWidth()
-                        .heightIn(max = maxExpandedHeight),
+                        .clip(modalShape)
+                        .background(palette.surface)
+                        .border(1.dp, palette.outline.copy(alpha = 0.32f), modalShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        )
+                        .padding(AuroraSpacing.md),
                 ) {
-                    items(expandedApps, key = { it.key.asCompactKey() }) { app ->
-                        val displayLabel = state.settings.effectiveAppLabel(app)
-                        val bmp = rememberAppIcon(
-                            iconLoader = viewModel.iconLoader,
-                            key = app.key,
-                            iconPackPackage = state.settings.selectedIconPackPackage,
-                            overrideSpec = state.iconOverrides[app.key],
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = clusterTitle,
+                            style = AuroraTypography.titleLarge,
+                            color = palette.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
-                        val tileCoordsRef = remember(app.key) { AppLibraryRef<LayoutCoordinates?>(null) }
-                        AppIconTile(
-                            label = displayLabel,
-                            iconBitmap = bmp,
-                            iconSize = expandedIconSize,
-                            showLabel = true,
-                            iconShape = state.settings.iconShape,
-                            monochromeEnabled = state.settings.monochromeIcons,
-                            iconVisualStyle = state.settings.effectiveIconVisualStyle(),
-                            isSuspendedOrPaused = app.isSuspended || app.isQuietModePaused,
-                            isLocked = app.isLocked,
-                            badgeCount = badgeCounts[app.key.packageName] ?: 0,
-                            profileBadge = app.profileBadge,
-                            useWallpaperScrimForLabel = false,
-                            onClick = {
-                                expandedClusterKey = null
-                                val tileBounds = tileCoordsRef.value
-                                    ?.takeIf { it.isAttached }
-                                    ?.boundsInWindow()
-                                safeLaunchApp(
-                                    app.key,
-                                    if (tileBounds != null && tileBounds.width > 0f && tileBounds.height > 0f) {
-                                        AndroidRect(
-                                            tileBounds.left.toInt(),
-                                            tileBounds.top.toInt(),
-                                            tileBounds.right.toInt(),
-                                            tileBounds.bottom.toInt(),
-                                        )
-                                    } else {
-                                        null
-                                    },
+                        IconButton(
+                            onClick = { expandedClusterKey = null },
+                            modifier = Modifier
+                                .defaultMinSize(
+                                    minWidth = AuroraSpacing.minTouchTarget,
+                                    minHeight = AuroraSpacing.minTouchTarget,
                                 )
-                            },
-                            onLongClick = { actionTargetApp = app },
-                            modifier = Modifier.onGloballyPositioned { coords ->
-                                tileCoordsRef.value = coords
-                            },
-                        )
+                                .auroraFocusRing(CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.action_close),
+                                tint = palette.onSurface,
+                            )
+                        }
+                    }
+
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(metrics.expandedClusterColumns),
+                        verticalArrangement = Arrangement.spacedBy(
+                            if (metrics.isLandscapeCompactHeight) AuroraSpacing.sm else AuroraSpacing.md,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = maxExpandedHeight),
+                    ) {
+                        items(clusterApps, key = { it.key.asCompactKey() }) { app ->
+                            val displayLabel = state.settings.effectiveAppLabel(app)
+                            val bmp = rememberAppIcon(
+                                iconLoader = viewModel.iconLoader,
+                                key = app.key,
+                                iconPackPackage = state.settings.selectedIconPackPackage,
+                                overrideSpec = state.iconOverrides[app.key],
+                            )
+                            val tileCoordsRef = remember(app.key) { AppLibraryRef<LayoutCoordinates?>(null) }
+                            AppIconTile(
+                                label = displayLabel,
+                                iconBitmap = bmp,
+                                iconSize = expandedIconSize,
+                                showLabel = true,
+                                iconShape = state.settings.iconShape,
+                                monochromeEnabled = state.settings.monochromeIcons,
+                                iconVisualStyle = state.settings.effectiveIconVisualStyle(),
+                                isSuspendedOrPaused = app.isSuspended || app.isQuietModePaused,
+                                isLocked = app.isLocked,
+                                badgeCount = badgeCounts[app.key.packageName] ?: 0,
+                                profileBadge = app.profileBadge,
+                                useWallpaperScrimForLabel = false,
+                                onClick = {
+                                    expandedClusterKey = null
+                                    val tileBounds = tileCoordsRef.value
+                                        ?.takeIf { it.isAttached }
+                                        ?.boundsInWindow()
+                                    safeLaunchApp(
+                                        app.key,
+                                        if (tileBounds != null && tileBounds.width > 0f && tileBounds.height > 0f) {
+                                            AndroidRect(
+                                                tileBounds.left.toInt(),
+                                                tileBounds.top.toInt(),
+                                                tileBounds.right.toInt(),
+                                                tileBounds.bottom.toInt(),
+                                            )
+                                        } else {
+                                            null
+                                        },
+                                    )
+                                },
+                                onLongClick = { actionTargetApp = app },
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    tileCoordsRef.value = coords
+                                },
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        TextButton(onClick = { expandedClusterKey = null }) {
+                            Text(
+                                text = stringResource(R.string.action_close),
+                                color = palette.accent,
+                            )
+                        }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { expandedClusterKey = null }) {
-                    Text(stringResource(R.string.action_close))
-                }
-            },
-        )
+            }
+        }
     }
 
     val currentActionApp = actionTargetApp
@@ -2290,8 +2410,19 @@ private fun LibraryModeTab(
     compact: Boolean = false,
 ) {
     val palette = AuroraTheme.palette
+    val reduceMotion = AuroraTheme.reduceMotion
     val shape = remember { RoundedCornerShape(AuroraRadii.input) }
     val minSize = if (compact) 44.dp else AuroraSpacing.minTouchTarget
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) palette.surface else palette.surfaceVariant,
+        animationSpec = if (reduceMotion) snap() else AuroraMotion.snappySpring(),
+        label = "libraryTabContainerColor",
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) palette.accent else palette.onSurfaceSecondary,
+        animationSpec = if (reduceMotion) snap() else AuroraMotion.snappySpring(),
+        label = "libraryTabLabelColor",
+    )
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -2300,7 +2431,7 @@ private fun LibraryModeTab(
                 minHeight = minSize,
             )
             .clip(shape)
-            .background(if (selected) palette.surface else palette.surfaceVariant)
+            .background(containerColor)
             .auroraFocusRing(shape)
             .selectable(
                 selected = selected,
@@ -2312,7 +2443,7 @@ private fun LibraryModeTab(
         Text(
             text = label,
             style = AuroraTypography.labelMedium,
-            color = if (selected) palette.accent else palette.onSurfaceSecondary,
+            color = labelColor,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             softWrap = false,
@@ -2599,7 +2730,7 @@ private fun CategoryClusterAppTile(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         colorFilter = iconFilter,
-                        filterQuality = FilterQuality.Medium,
+                        filterQuality = FilterQuality.High,
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (isLiquidGlass) {
@@ -2871,7 +3002,7 @@ private fun CategoryClusterCard(
                                                                         contentDescription = null,
                                                                         contentScale = ContentScale.Crop,
                                                                         colorFilter = filter,
-                                                                        filterQuality = FilterQuality.Medium,
+                                                                        filterQuality = FilterQuality.High,
                                                                         alpha = if (isPaused) 0.58f else 1f,
                                                                         modifier = Modifier.fillMaxSize(),
                                                                     )

@@ -10,11 +10,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -30,6 +36,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,6 +48,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -83,8 +91,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -100,6 +110,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -618,21 +629,13 @@ fun SpotlightOverlay(
     onLaunchAppWithBounds: ((ComponentKey, AndroidRect) -> Unit)? = null,
     anchorBottomHint: Boolean = false,
 ) {
-    val reduceMotion = AuroraTheme.reduceMotion
     AnimatedVisibility(
         visible = visible,
-        enter = if (reduceMotion) {
-            fadeIn(tween(80))
-        } else {
-            fadeIn(tween(150)) + slideInVertically(tween(170)) { if (anchorBottomHint) it / 6 else -it / 6 }
-        },
-        exit = if (reduceMotion) {
-            fadeOut(tween(80))
-        } else {
-            fadeOut(tween(120)) + slideOutVertically(tween(130)) { if (anchorBottomHint) it / 6 else -it / 6 }
-        },
+        enter = EnterTransition.None,
+        exit = ExitTransition.None,
     ) {
         SpotlightOverlayContent(
+            isVisible = visible,
             initialQuery = initialQuery,
             glassTier = glassTier,
             badgeCounts = badgeCounts,
@@ -643,12 +646,15 @@ fun SpotlightOverlay(
             onLaunchShortcut = onLaunchShortcut,
             onOpenIconSettings = onOpenIconSettings,
             onLaunchAppWithBounds = onLaunchAppWithBounds,
+            anchorBottomHint = anchorBottomHint,
         )
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun SpotlightOverlayContent(
+private fun AnimatedVisibilityScope.SpotlightOverlayContent(
+    isVisible: Boolean,
     initialQuery: String,
     glassTier: GlassTier,
     badgeCounts: Map<String, Int>,
@@ -659,6 +665,7 @@ private fun SpotlightOverlayContent(
     onLaunchShortcut: ((LaunchTarget) -> Unit)?,
     onOpenIconSettings: (() -> Unit)?,
     onLaunchAppWithBounds: ((ComponentKey, AndroidRect) -> Unit)?,
+    anchorBottomHint: Boolean,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = AuroraTheme.palette
@@ -728,6 +735,15 @@ private fun SpotlightOverlayContent(
         uninstallConfirmTarget = null
         onDismiss()
     }
+    val handleBackPress: () -> Unit = {
+        when {
+            uninstallConfirmTarget != null -> uninstallConfirmTarget = null
+            renameTargetApp != null -> renameTargetApp = null
+            iconOverrideTargetApp != null -> iconOverrideTargetApp = null
+            actionTargetApp != null -> actionTargetApp = null
+            else -> dismissWithFocusClear()
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -784,11 +800,36 @@ private fun SpotlightOverlayContent(
         revealedRowKey = null
     }
 
-    BackHandler(onBack = dismissWithFocusClear)
-    BackHandler(enabled = uninstallConfirmTarget != null) { uninstallConfirmTarget = null }
-    BackHandler(enabled = renameTargetApp != null) { renameTargetApp = null }
-    BackHandler(enabled = iconOverrideTargetApp != null) { iconOverrideTargetApp = null }
-    BackHandler(enabled = actionTargetApp != null) { actionTargetApp = null }
+    val hasSubDialog = uninstallConfirmTarget != null ||
+        renameTargetApp != null ||
+        iconOverrideTargetApp != null ||
+        actionTargetApp != null
+    val imeVisible = WindowInsets.isImeVisible
+    val hadImeVisibleRef = remember { SpotlightRef(false) }
+    val dismissedImeByScrollRef = remember { SpotlightRef(false) }
+
+    // On Android 13-17 (WindowOnBackInvokedDispatcher), the IME process consumes Back before Compose sees KEYCODE_BACK.
+    // Dismiss Spotlight in 1 Back press/gesture whenever IME closes without user scroll or sub-dialog.
+    LaunchedEffect(imeVisible, isVisible) {
+        if (!isVisible) {
+            hadImeVisibleRef.value = false
+            dismissedImeByScrollRef.value = false
+            return@LaunchedEffect
+        }
+        if (imeVisible) {
+            hadImeVisibleRef.value = true
+            dismissedImeByScrollRef.value = false
+        } else if (hadImeVisibleRef.value && !dismissedImeByScrollRef.value && !hasSubDialog) {
+            hadImeVisibleRef.value = false
+            dismissWithFocusClear()
+        }
+    }
+
+    BackHandler(enabled = isVisible, onBack = handleBackPress)
+    BackHandler(enabled = isVisible && uninstallConfirmTarget != null) { uninstallConfirmTarget = null }
+    BackHandler(enabled = isVisible && renameTargetApp != null) { renameTargetApp = null }
+    BackHandler(enabled = isVisible && iconOverrideTargetApp != null) { iconOverrideTargetApp = null }
+    BackHandler(enabled = isVisible && actionTargetApp != null) { actionTargetApp = null }
 
     LaunchedEffect(Unit) {
         val focusedInput = runCatching {
@@ -814,6 +855,7 @@ private fun SpotlightOverlayContent(
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f && searchFieldFocusedRef.value) {
                     searchFieldFocusedRef.value = false
+                    dismissedImeByScrollRef.value = true
                     keyboardController?.hide()
                     focusManager.clearFocus()
                 }
@@ -842,45 +884,67 @@ private fun SpotlightOverlayContent(
                 } else {
                     dragAccumulator = 0f
                     scope.launch {
-                        if (reduceMotion) {
-                            dragOffsetY.snapTo(0f)
-                        } else {
-                            dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                                if (reduceMotion) {
+                                    dragOffsetY.snapTo(0f)
+                                } else {
+                                    dragOffsetY.animateTo(0f, AuroraMotion.sheetSpring())
+                                }
+                            }
                         }
-                    }
-                }
-            },
-            onDragCancel = {
-                dragAccumulator = 0f
-                scope.launch {
-                    if (reduceMotion) {
-                        dragOffsetY.snapTo(0f)
-                    } else {
-                        dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
-                    }
-                }
-            },
-        )
+                    },
+                    onDragCancel = {
+                        dragAccumulator = 0f
+                        scope.launch {
+                            if (reduceMotion) {
+                                dragOffsetY.snapTo(0f)
+                            } else {
+                                dragOffsetY.animateTo(0f, AuroraMotion.sheetSpring())
+                            }
+                        }
+                    },
+                )
+            }
+    val scrimAlphaState = transition.animateFloat(
+        transitionSpec = {
+            when {
+                reduceMotion -> tween(80)
+                targetState == EnterExitState.Visible -> AuroraMotion.sheetSpring()
+                else -> AuroraMotion.exitTween(140)
+            }
+        },
+        label = "spotlightScrimAlpha",
+    ) { enterExitState ->
+        if (enterExitState == EnterExitState.Visible) 0.54f else 0f
     }
+    val slideFromBottom = anchorBottom || anchorBottomHint
     Box(
         contentAlignment = if (anchorBottom) Alignment.BottomCenter else Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.54f))
+            .drawBehind {
+                val a = scrimAlphaState.value.coerceIn(0f, 1f)
+                if (a > 0.001f) {
+                    drawRect(Color.Black.copy(alpha = a))
+                }
+            }
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
-            .imePadding()
+            .then(if (isVisible) Modifier.imePadding() else Modifier)
             .focusRequester(rootFocusRequester)
             .focusable()
+            .onPreInterceptKeyBeforeSoftKeyboard { ev ->
+                if (isVisible && ev.key == Key.Back) {
+                    if (ev.type == KeyEventType.KeyUp) {
+                        handleBackPress()
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
             .onPreviewKeyEvent { ev ->
                 if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
                     if (ev.type == KeyEventType.KeyUp) {
-                        when {
-                            uninstallConfirmTarget != null -> uninstallConfirmTarget = null
-                            renameTargetApp != null -> renameTargetApp = null
-                            iconOverrideTargetApp != null -> iconOverrideTargetApp = null
-                            actionTargetApp != null -> actionTargetApp = null
-                            else -> dismissWithFocusClear()
-                        }
+                        handleBackPress()
                     }
                     true
                 } else {
@@ -888,6 +952,7 @@ private fun SpotlightOverlayContent(
                 }
             }
             .clickable(
+                enabled = isVisible,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = dismissWithFocusClear,
@@ -900,7 +965,27 @@ private fun SpotlightOverlayContent(
             GlassSurface(
                 tier = glassTier,
                 cornerRadius = AuroraRadii.folder,
+                bakeDebounceMs = 180L,
                 modifier = Modifier
+                    .animateEnterExit(
+                        enter = if (reduceMotion) {
+                            fadeIn(tween(80))
+                        } else {
+                            slideInVertically(animationSpec = AuroraMotion.sheetSpring()) {
+                                if (slideFromBottom) it / 4 else -it / 4
+                            } + scaleIn(
+                                initialScale = 0.96f,
+                                animationSpec = AuroraMotion.sheetSpring(),
+                            )
+                        },
+                        exit = if (reduceMotion) {
+                            fadeOut(tween(80))
+                        } else {
+                            slideOutVertically(animationSpec = AuroraMotion.exitTween(140)) {
+                                if (slideFromBottom) it / 3 else -it / 3
+                            } + fadeOut(animationSpec = AuroraMotion.exitTween(120))
+                        },
+                    )
                     .widthIn(max = spotlightLayout.maxSheetWidthDp.dp)
                     .fillMaxWidth()
                     .graphicsLayer { translationY = dragOffsetY.value }
@@ -1001,6 +1086,16 @@ private fun SpotlightOverlayContent(
                                 clearContentDescription = stringResource(R.string.action_clear),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .onPreInterceptKeyBeforeSoftKeyboard { ev ->
+                                        if (isVisible && ev.key == Key.Back) {
+                                            if (ev.type == KeyEventType.KeyUp) {
+                                                handleBackPress()
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
                                     .onFocusChanged { searchFieldFocusedRef.value = it.hasFocus },
                             )
 
@@ -1472,7 +1567,7 @@ private fun SpotlightOverlayContent(
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
                                                     colorFilter = shortcutMonochromeFilter,
-                                                    filterQuality = FilterQuality.Medium,
+                                                    filterQuality = FilterQuality.High,
                                                     modifier = Modifier
                                                         .fillMaxSize()
                                                         .clip(resolvedIconShape),
@@ -1876,7 +1971,7 @@ private fun SwipeableAppSearchResultRow(
             if (reduceMotion) {
                 offsetX.snapTo(target)
             } else {
-                offsetX.animateTo(target, tween(200, easing = FastOutSlowInEasing))
+                offsetX.animateTo(target, AuroraMotion.snappySpring())
             }
         }
     }

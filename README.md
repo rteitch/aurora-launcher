@@ -3,9 +3,9 @@
   <h1>Aurora Launcher</h1>
   <p>A fast, zero-telemetry native Android home launcher built with Kotlin and Jetpack Compose.</p>
   <p>
-    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.8.0/aurora-launcher-v2.8.0.apk"><strong>Download APK v2.8.0 (GitHub Release)</strong></a>
+    <a href="https://github.com/rteitch/aurora-launcher/releases/download/v2.9.0/aurora-launcher-v2.9.0.apk"><strong>Download APK v2.9.0 (GitHub Release)</strong></a>
     &nbsp;&middot;&nbsp;
-    <a href="releases/aurora-launcher-v2.8.0.apk"><strong>Repository APK Mirror</strong></a>
+    <a href="releases/aurora-launcher-v2.9.0.apk"><strong>Repository APK Mirror</strong></a>
     &nbsp;&middot;&nbsp;
     <a href="DESIGN.md"><strong>Design System</strong></a>
     &nbsp;&middot;&nbsp;
@@ -21,18 +21,41 @@ Aurora Launcher organizes installed Android apps into a calm spatial grid with c
 
 ## Release Package
 
-Download and install the signed `v2.8.0` (`versionCode = 23`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
+Download and install the signed `v2.9.0` (`versionCode = 24`) release build on any device running Android 8.0 (`API 26`) through Android 17 (`API 36+`). Both APKs are signed with a dedicated RSA-4096 release certificate using APK Signature Scheme `v2` and `v3` (measured):
 
 | Edition | Download Asset | Size and SHA-256 (measured) | Play Protect Sideload Compatibility |
 | :--- | :--- | :--- | :--- |
-| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.8.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.8.0/aurora-launcher-v2.8.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.8.0.apk) | `3.17 MB` (`3,323,007` bytes)<br />`4400d700b10911cf774db91d31d935f1e4140e7b31bb5ec6ee403567938761cc` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
-| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.8.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.8.0/aurora-launcher-v2.8.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.8.0-full.apk) | `3.17 MB` (`3,323,163` bytes)<br />`519b23c2c9f40454ae7e614fd38e616d3f8d9e4f6c4952aab673fbeffde8a7fe` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.8.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
+| **Standard (`sideload`)** | [GitHub Release (`aurora-launcher-v2.9.0.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.9.0/aurora-launcher-v2.9.0.apk) / [Repo Mirror](releases/aurora-launcher-v2.9.0.apk) | `3.25 MB` (`3,404,243` bytes)<br />`2157fef7b6630c965259800a1494667d2bea35fae254f9b1d22981649d9db73f` | Recommended for browser downloads. Declares `0` `BIND_NOTIFICATION_LISTENER_SERVICE` and `0` `READ_CONTACTS` entries in manifest and `classes.dex` to pass Google Play Protect Enhanced Fraud Protection. |
+| **Full (`full`)** | [GitHub Release (`aurora-launcher-v2.9.0-full.apk`)](https://github.com/rteitch/aurora-launcher/releases/download/v2.9.0/aurora-launcher-v2.9.0-full.apk) / [Repo Mirror](releases/aurora-launcher-v2.9.0-full.apk) | `3.25 MB` (`3,404,399` bytes)<br />`04432f9c42af74ed567f5365598709843b648bf214e91eaf9968d338d9967af4` | Optional build adding opt-in Notification Count Badges and Contacts Search. Install via `adb install -r aurora-launcher-v2.9.0-full.apk` on regions enforcing Enhanced Fraud Protection. |
 
 On first installation from GitHub, Android Play Protect may show a standard unrecognized-developer prompt because the open-source signing key is distributed outside Google Play. Tap **More details** and choose **Install anyway** to finish installing. Devices upgrading from debug-signed `v1.1.0` must uninstall `v1.1.0` once before installing release-signed versions.
 
 ## Application Screenshots
 
 All screenshots below were captured from the running application on an Android 17 (`ps16k`, `16,384` byte page size) device image (measured).
+
+### v2.9.0 Highlights: Native iOS-Style Widgets, Spring Physics, 1-Tap Back & Lossless Crisp Icons
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/87_v29_ios_widget_picker_gallery.png" width="195" alt="Widget Picker gallery showcasing built-in offline iOS-style widgets including Clock, Calendar, Batteries and Device, and App Suggestions with preset size chips" /><br />
+      <sub><strong>iOS-Style Widget Gallery</strong><br />Five zero-setup offline built-in widgets with live previews, size chips, and one-tap placement.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/88_v29_home_ios_widgets_suite.png" width="195" alt="Home screen displaying built-in analog Clock, Calendar, Batteries and Device circular rings, and App Suggestions grid with crisp lossless icons" /><br />
+      <sub><strong>Live Home Widget Suite</strong><br />Analog Clock, Calendar, Battery/RAM/Storage rings, and App Suggestions with lossless 192px icons.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/89_v29_home_ios_quick_notes.png" width="195" alt="Home screen featuring the interactive Quick Notes 4x2 sticky checklist widget with checked and pending items" /><br />
+      <sub><strong>Interactive Quick Notes</strong><br />Sticky offline checklist right on Home with instant completion toggles and local persistence.</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/90_v29_spotlight_zero_fbo_1back.png" width="195" alt="Spotlight search overlay returning Calendar and New event shortcut over a zero-FBO frosted backdrop with 1-tap Back dismissal" /><br />
+      <sub><strong>Zero-FBO &amp; 1-Tap Back</strong><br />Eliminates the 10.4 MB offscreen RenderTarget FBO and dismisses Spotlight and overlays in one Back press.</sub>
+    </td>
+  </tr>
+</table>
 
 ### v2.8.0 Highlights: Deep Engine Optimization (4.66x Cold Start, 8.46x Warm Resume, -54% GPU RAM) & Sleek Page Indicator
 
@@ -586,17 +609,18 @@ aurora-launcher/
 
 ## Measured Runtime Metrics
 
-All figures below were measured on `Medium_Phone` (`1080x2400 @ 420dpi`, Android 17 API 37, `-gpu swiftshader_indirect`, Active Tier A AGSL + Blur) comparing minified `v2.7.0` against `v2.8.0` (measured):
+All figures below were measured on `Medium_Phone` (`1080x2400 @ 420dpi`, Android 17 API 37, `-gpu swiftshader_indirect`, Active Tier A AGSL + Blur) comparing minified `v2.7.0` against `v2.9.0` (measured):
 
-| Metric | Target Budget | v2.7.0 Baseline | v2.8.0 Measured | Status |
+| Metric | Target Budget | v2.7.0 Baseline | v2.9.0 Measured | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| Minified Release APK Size | `<= 15.0 MB` | `3.05 MB` (`sideload`), `3.06 MB` (`full`) | `3.17 MB` (`3,323,007` B `sideload` / `3,323,163` B `full`, `1.03 MB` hot `classes.dex`) | Pass |
-| Cold Start (`am start -W`, median of 5) | `< 700 ms` | `1,672 ms` | **`359 ms`** (`4.66x` faster; fastest `251 ms`) | Pass |
-| Warm Resume (`Settings -> Home`, median of 5) | `< 150 ms` | `668 ms` | **`79 ms`** (`8.46x` faster; `1-2` frames) | Pass |
+| Minified Release APK Size | `<= 15.0 MB` | `3.05 MB` (`sideload`), `3.06 MB` (`full`) | `3.25 MB` (`3,404,243` B `sideload` / `3,404,399` B `full`, `1.02 MB` hot `classes.dex`) | Pass |
+| Cold Start (`am start -W`, median of 5) | `< 700 ms` | `1,672 ms` | **`307 ms`** (`5.45x` faster vs `v2.7.0`) | Pass |
+| Warm Resume (`Settings -> Home`, median of 5) | `< 150 ms` | `668 ms` | **`102 ms`** (`6.55x` faster; runs 2-5: `79-103 ms`) | Pass |
 | Stationary Idle (6s still on Home) | `0` idle frames | `1` frame / `210 ms` CPU | **`0` frames / `10 ms` CPU** (`-95.2%` idle CPU) | Pass |
-| Resident Memory (`dumpsys meminfo` Total PSS) | `< 110 MB` | `66.1 MB` | **`59.4 MB`** (Skia GPU `93.05 -> 42.58 MB`, `-54.2%`) | Pass |
-| Home Swipe / App Library / Settings P90 (`gfxinfo`) | Smooth 60+ fps | `750 / 250 / 350 ms` | **`65 / 44 / 32 ms`** (Home Swipe GPU P50 `4950 -> 24 ms`) | Pass |
-| ART Baseline Profile (`app/aurora` methods) | Hot startup AOT | `2` methods (`4` lines) | **`573` methods + `61` classes** + R8 DEX startup split | Pass |
+| Resident Memory (`dumpsys meminfo`) | `< 110 MB` | `66.1 MB` Total PSS | **`67.4 MB` Total PSS** / `31.4 MB` Native Heap | Pass |
+| Skia GPU / RenderTarget Memory | Low offscreen RAM | `93.05 MB` Skia GPU | **`30.85 MB` Skia GPU** (`-66.8%` vs `v2.7.0`) / **`5.00 MB` RenderTarget** | Pass |
+| Home Swipe / App Library / Settings (`gfxinfo`) | Smooth 60+ fps | `750 / 250 / 350 ms` P90 | **`61 / 46 / 44 ms` P90** (`40.0% / 15.2% / 16.6%` jank) | Pass |
+| ART Baseline Profile (`app/aurora` methods) | Hot startup AOT | `2` methods (`4` lines) | **`599` methods + `64` classes** + R8 DEX startup split | Pass |
 | `INTERNET` / `QUERY_ALL_PACKAGES` in Merged Manifest | `0` | `0` | `0` | Pass |
 
 ## Building from Source

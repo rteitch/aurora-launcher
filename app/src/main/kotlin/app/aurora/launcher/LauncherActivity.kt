@@ -17,12 +17,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,7 +32,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -67,6 +66,7 @@ import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperModalBackdrop
 import app.aurora.launcher.core.designsystem.R
+import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.DoubleTapAction
 import app.aurora.launcher.core.model.GlassTier
@@ -76,6 +76,7 @@ import app.aurora.launcher.core.model.ShellOverlay
 import app.aurora.launcher.core.model.ViewportClassifier
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
+import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.LocalIconCacheEpoch
@@ -153,6 +154,17 @@ class LauncherActivity : FragmentActivity() {
     }
 }
 
+internal fun workspaceHasSystemAppWidgets(workspace: WorkspaceSnapshot?): Boolean =
+    workspace?.pages?.any { page ->
+        page.items.any { item ->
+            when (item) {
+                is WorkspaceItem.Widget -> !AuroraBuiltInWidget.isBuiltIn(item.provider)
+                is WorkspaceItem.WidgetStack -> item.widgets.any { !AuroraBuiltInWidget.isBuiltIn(it.provider) }
+                else -> false
+            }
+        }
+    } == true
+
 @Composable
 private fun LauncherShell(
     activity: FragmentActivity,
@@ -167,13 +179,11 @@ private fun LauncherShell(
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-    val hasWorkspaceWidgets = remember(state.workspace) {
-        state.workspace?.pages?.any { page ->
-            page.items.any { it is WorkspaceItem.Widget || it is WorkspaceItem.WidgetStack }
-        } == true
+    val hasSystemAppWidgets = remember(state.workspace) {
+        workspaceHasSystemAppWidgets(state.workspace)
     }
-    LaunchedEffect(hasWorkspaceWidgets) {
-        onWorkspaceHasWidgetsChanged(hasWorkspaceWidgets)
+    LaunchedEffect(hasSystemAppWidgets) {
+        onWorkspaceHasWidgetsChanged(hasSystemAppWidgets)
     }
     val config = LocalConfiguration.current
     val resources = LocalResources.current
@@ -504,12 +514,20 @@ private fun LauncherShell(
             isBlurOverlayOpen
         val homeDepthScaleState = animateFloatAsState(
             targetValue = if (shouldRecessHome) 0.955f else 1f,
-            animationSpec = tween(durationMillis = 200),
+            animationSpec = when {
+                reduceMotion -> tween(80)
+                shouldRecessHome -> AuroraMotion.recessSpring()
+                else -> AuroraMotion.recessExitTween()
+            },
             label = "homeDepthScale",
         )
         val homeDepthScrimAlphaState = animateFloatAsState(
             targetValue = if (shouldRecessHome) 0.14f else 0f,
-            animationSpec = tween(durationMillis = 200),
+            animationSpec = when {
+                reduceMotion -> tween(80)
+                shouldRecessHome -> AuroraMotion.recessSpring()
+                else -> AuroraMotion.recessExitTween()
+            },
             label = "homeDepthScrimAlpha",
         )
         val modalBackdropBlurAllowed = !isSystemWallpaper &&
@@ -654,6 +672,15 @@ private fun LauncherShell(
                                 onRemove = viewModel::removeWidgetItem,
                                 onLongPressEnterEdit = onEnterEdit,
                                 modifier = mod,
+                                suggestedApps = state.suggestedApps,
+                                iconLoader = viewModel.iconLoader,
+                                iconPackPackage = state.settings.selectedIconPackPackage,
+                                iconOverrides = state.iconOverrides,
+                                quickNotes = state.settings.quickNotes,
+                                onLaunchApp = launchWithBoundsHandler,
+                                onToggleQuickNote = viewModel::toggleQuickNote,
+                                onAddQuickNote = viewModel::addQuickNote,
+                                onDeleteQuickNote = viewModel::deleteQuickNote,
                             )
                         },
                         widgetStackSlot = { stack, isEditMode, isDragging, onEnterEdit, mod ->
@@ -685,6 +712,15 @@ private fun LauncherShell(
                                         noSpaceNotice = resources.getString(R.string.widget_stack_unstack_no_space),
                                     )
                                 },
+                                suggestedApps = state.suggestedApps,
+                                iconLoader = viewModel.iconLoader,
+                                iconPackPackage = state.settings.selectedIconPackPackage,
+                                iconOverrides = state.iconOverrides,
+                                quickNotes = state.settings.quickNotes,
+                                onLaunchApp = launchWithBoundsHandler,
+                                onToggleQuickNote = viewModel::toggleQuickNote,
+                                onAddQuickNote = viewModel::addQuickNote,
+                                onDeleteQuickNote = viewModel::deleteQuickNote,
                             )
                         },
                         appLibrarySlot = {
@@ -738,90 +774,66 @@ private fun LauncherShell(
                     viewModel.closeOverlay()
                 }
             }
-            var lastVisibleFolder by remember { mutableStateOf<WorkspaceItem.Folder?>(null) }
-            if (activeFolder != null) {
-                lastVisibleFolder = activeFolder
-            }
-            AnimatedVisibility(
-                visible = activeFolder != null,
-                enter = if (reduceMotion) {
-                    fadeIn(tween(80))
-                } else {
-                    fadeIn(tween(150)) + scaleIn(AuroraMotion.folderSpring(), initialScale = 0.9f)
+            FolderOverlayModal(
+                folder = activeFolder,
+                catalogByKey = state.catalogByKey,
+                badgeCounts = state.badgeCounts,
+                glassTier = state.glassTier,
+                iconSize = state.settings.iconSizeDp.coerceIn(52, 64).dp,
+                iconShape = state.settings.iconShape,
+                monochromeIcons = state.settings.monochromeIcons,
+                iconVisualStyle = state.settings.effectiveIconVisualStyle(),
+                iconPackPackage = state.settings.selectedIconPackPackage,
+                iconLoader = viewModel.iconLoader,
+                onDismiss = viewModel::closeOverlay,
+                onRenameFolder = viewModel::renameFolder,
+                onAppClick = launchHandler,
+                onRemoveChildFromFolder = viewModel::removeChildFromFolder,
+                onSortAlphabetically = { folderId ->
+                    viewModel.sortFolderAlphabetically(folderId)
+                    viewModel.showMessage(resources.getString(R.string.folder_sorted_notice))
                 },
-                exit = if (reduceMotion) {
-                    fadeOut(tween(80))
+                onAddAppsToFolder = if (state.settings.desktopLocked) {
+                    null
                 } else {
-                    fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.92f)
-                },
-            ) {
-                DisposableEffect(Unit) {
-                    onDispose { lastVisibleFolder = null }
-                }
-                val folderToRender = activeFolder ?: lastVisibleFolder
-                if (folderToRender != null) {
-                    FolderOverlayModal(
-                        folder = folderToRender,
-                        catalogByKey = state.catalogByKey,
-                        badgeCounts = state.badgeCounts,
-                        glassTier = state.glassTier,
-                        iconSize = state.settings.iconSizeDp.coerceIn(52, 64).dp,
-                        iconShape = state.settings.iconShape,
-                        monochromeIcons = state.settings.monochromeIcons,
-                        iconVisualStyle = state.settings.effectiveIconVisualStyle(),
-                        iconPackPackage = state.settings.selectedIconPackPackage,
-                        iconLoader = viewModel.iconLoader,
-                        onDismiss = viewModel::closeOverlay,
-                        onRenameFolder = viewModel::renameFolder,
-                        onAppClick = launchHandler,
-                        onRemoveChildFromFolder = viewModel::removeChildFromFolder,
-                        onSortAlphabetically = { folderId ->
-                            viewModel.sortFolderAlphabetically(folderId)
-                            viewModel.showMessage(resources.getString(R.string.folder_sorted_notice))
-                        },
-                        onAddAppsToFolder = if (state.settings.desktopLocked) {
-                            null
-                        } else {
-                            { folderId, components ->
-                                viewModel.addAppsToFolder(folderId, components) { added ->
-                                    if (added > 0) {
-                                        viewModel.showMessage(
-                                            resources.getString(R.string.folder_added_apps_notice, added),
-                                        )
-                                    }
-                                }
+                    { folderId, components ->
+                        viewModel.addAppsToFolder(folderId, components) { added ->
+                            if (added > 0) {
+                                viewModel.showMessage(
+                                    resources.getString(R.string.folder_added_apps_notice, added),
+                                )
                             }
-                        },
-                        iconOverrides = state.iconOverrides,
-                        onOpenAppInfo = viewModel::openAppInfo,
-                        onToggleAppHidden = viewModel::setAppHidden,
-                        onToggleAppLocked = viewModel::setAppLocked,
-                        onShareApp = { key, label ->
-                            viewModel.shareApp(
-                                key = key,
-                                label = label,
-                                formattedMessage = resources.getString(
-                                    R.string.share_app_message,
-                                    label,
-                                    key.packageName,
-                                ),
-                            )
-                        },
-                        onUninstallApp = viewModel::uninstallApp,
-                        onSetIconOverride = viewModel::setIconOverride,
-                        onClearIconOverride = viewModel::clearIconOverride,
-                        onQueryShortcuts = viewModel::queryShortcutsForApp,
-                        onLaunchShortcut = launchTargetHandler,
-                        onShowMessage = viewModel::showMessage,
-                        iconPackGateway = viewModel.iconPackGateway,
-                        onAuthenticateBiometric = authenticateBiometric,
-                        customAppLabels = state.settings.customAppLabels,
-                        onRenameApp = viewModel::setCustomAppLabel,
-                        onOpenIconSettings = viewModel::openIconSettings,
-                        onAppClickWithBounds = launchWithBoundsHandler,
+                        }
+                    }
+                },
+                iconOverrides = state.iconOverrides,
+                onOpenAppInfo = viewModel::openAppInfo,
+                onToggleAppHidden = viewModel::setAppHidden,
+                onToggleAppLocked = viewModel::setAppLocked,
+                onShareApp = { key, label ->
+                    viewModel.shareApp(
+                        key = key,
+                        label = label,
+                        formattedMessage = resources.getString(
+                            R.string.share_app_message,
+                            label,
+                            key.packageName,
+                        ),
                     )
-                }
-            }
+                },
+                onUninstallApp = viewModel::uninstallApp,
+                onSetIconOverride = viewModel::setIconOverride,
+                onClearIconOverride = viewModel::clearIconOverride,
+                onQueryShortcuts = viewModel::queryShortcutsForApp,
+                onLaunchShortcut = launchTargetHandler,
+                onShowMessage = viewModel::showMessage,
+                iconPackGateway = viewModel.iconPackGateway,
+                onAuthenticateBiometric = authenticateBiometric,
+                customAppLabels = state.settings.customAppLabels,
+                onRenameApp = viewModel::setCustomAppLabel,
+                onOpenIconSettings = viewModel::openIconSettings,
+                onAppClickWithBounds = launchWithBoundsHandler,
+            )
 
             val activeSpotlight = state.overlay as? ShellOverlay.Spotlight
             SpotlightOverlay(
@@ -840,8 +852,16 @@ private fun LauncherShell(
 
             AnimatedVisibility(
                 visible = state.overlay is ShellOverlay.AppLibrary,
-                enter = fadeIn(animationSpec = tween(180)),
-                exit = fadeOut(animationSpec = tween(150)),
+                enter = if (reduceMotion) {
+                    EnterTransition.None
+                } else {
+                    slideInVertically(animationSpec = AuroraMotion.sheetSpring()) { it }
+                },
+                exit = if (reduceMotion) {
+                    ExitTransition.None
+                } else {
+                    slideOutVertically(animationSpec = AuroraMotion.exitTween(150)) { it }
+                },
             ) {
                 AppLibraryPage(
                     isTabletViewport = isTabletViewport,
@@ -862,27 +882,28 @@ private fun LauncherShell(
                 onShowMessage = viewModel::showMessage,
             )
 
-            if (state.overlay is ShellOverlay.WidgetPicker) {
-                WidgetPickerOverlay(
-                    visible = true,
-                    glassTier = state.glassTier,
-                    gridSpec = state.workspace?.gridSpec ?: GridSpec(4, 6, 4),
-                    preferredPageId = state.preferredWidgetPageId,
-                    onDismiss = viewModel::closeOverlay,
-                    onShowMessage = viewModel::showMessage,
-                )
-            }
+            WidgetPickerOverlay(
+                visible = state.overlay is ShellOverlay.WidgetPicker,
+                glassTier = state.glassTier,
+                gridSpec = state.workspace?.gridSpec ?: GridSpec(4, 6, 4),
+                preferredPageId = state.preferredWidgetPageId,
+                onDismiss = viewModel::closeOverlay,
+                onShowMessage = viewModel::showMessage,
+                suggestedApps = state.suggestedApps,
+                iconLoader = viewModel.iconLoader,
+                iconPackPackage = state.settings.selectedIconPackPackage,
+                iconOverrides = state.iconOverrides,
+                quickNotes = state.settings.quickNotes,
+            )
 
-            if (state.overlay is ShellOverlay.Settings) {
-                SettingsOverlay(
-                    visible = true,
-                    isTabletViewport = isTabletViewport,
-                    versionName = BuildConfig.VERSION_NAME,
-                    initialSection = state.settingsInitialSection,
-                    onInitialSectionConsumed = viewModel::consumeSettingsInitialSection,
-                    onClose = viewModel::closeOverlay,
-                )
-            }
+            SettingsOverlay(
+                visible = state.overlay is ShellOverlay.Settings,
+                isTabletViewport = isTabletViewport,
+                versionName = BuildConfig.VERSION_NAME,
+                initialSection = state.settingsInitialSection,
+                onInitialSectionConsumed = viewModel::consumeSettingsInitialSection,
+                onClose = viewModel::closeOverlay,
+            )
 
             val hasBottomSearchPill = !isLandscapeCompactHeight && (
                 state.settings.homeLayoutStyle != HomeLayoutStyle.CLASSIC_GRID ||

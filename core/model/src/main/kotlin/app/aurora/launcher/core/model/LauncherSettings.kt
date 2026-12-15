@@ -258,6 +258,7 @@ data class LauncherSettings(
     val folderCoverStyle: FolderCoverStyle = FolderCoverStyle.GRID_3X3,
     val showBottomSearchPill: Boolean = false,
     val wallpaperAdaptiveAccent: Boolean = true,
+    val quickNotes: List<QuickNoteItem> = emptyList(),
 ) {
     fun effectiveIconVisualStyle(): IconVisualStyle =
         iconVisualStyle ?: if (monochromeIcons) IconVisualStyle.MONOCHROME else IconVisualStyle.ORIGINAL
