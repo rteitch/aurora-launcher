@@ -168,6 +168,7 @@ data class CountdownWidgetConfig(
 data class PhotoWidgetConfig(
     val imagePath: String? = null,
     val caption: String = "",
+    val updatedAtEpochMs: Long = 0L,
 )
 
 object AuroraBuiltInWidget {

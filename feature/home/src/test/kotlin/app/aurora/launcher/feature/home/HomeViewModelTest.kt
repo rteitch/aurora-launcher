@@ -1,8 +1,10 @@
 package app.aurora.launcher.feature.home
 
 import app.aurora.launcher.core.common.AuroraDispatchers
+import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppSwipeActionType
+import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.DropTarget
@@ -104,10 +106,11 @@ class HomeViewModelTest {
     }
 
     private fun createViewModel(
-        workspaceRepo: FakeWorkspaceRepository = FakeWorkspaceRepository(sampleSnapshot),
+        workspaceRepo: WorkspaceRepository = FakeWorkspaceRepository(sampleSnapshot),
         appCatalogRepo: FakeAppCatalogRepository = FakeAppCatalogRepository(listOf(appA, appB)),
         settingsRepo: FakeSettingsRepository = FakeSettingsRepository(),
         gateway: FakeLauncherAppsGateway = FakeLauncherAppsGateway(),
+        widgetHostManager: AppWidgetHostManager = AppWidgetHostManager(),
         iconLoader: IconCacheAndLoader = IconCacheAndLoader(),
         iconPackGateway: IconPackGateway = IconPackGateway(),
     ): HomeViewModel {
@@ -116,7 +119,7 @@ class HomeViewModelTest {
             appCatalogRepository = appCatalogRepo,
             settingsRepository = settingsRepo,
             launcherAppsGateway = gateway,
-            widgetHostManager = AppWidgetHostManager(),
+            widgetHostManager = widgetHostManager,
             iconLoader = iconLoader,
             iconPackGateway = iconPackGateway,
             dispatchers = testDispatchers,
@@ -944,6 +947,268 @@ class HomeViewModelTest {
         }
         assertEquals(0 to 0, coordsAfterLock[ItemId(10L)])
         assertEquals(1 to 0, coordsAfterLock[ItemId(11L)])
+    }
+
+    @Test
+    fun `multi-step moveItemByAccessibility reads live coordinates and respects Smart Glance row 0`() = runTest(testDispatcher) {
+        val snapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(
+                    id = PageId(1L),
+                    position = 0,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(10L), LeafPlacement.Desktop(PageId(1L), 0, 1), keyA),
+                    ),
+                ),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings { it.copy(showSmartHeaderOnPage1 = true, autoReflowGrid = false) }
+        val viewModel = createViewModel(
+            workspaceRepo = FakeWorkspaceRepository(snapshot),
+            settingsRepo = settingsRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // Step 1: move right (0,1) -> (1,1)
+        viewModel.moveItemByAccessibility(ItemId(10L), dx = 1, dy = 0, defaultFolderTitle = "Folder", smartHeaderPageId = PageId(1L))
+        advanceUntilIdle()
+        // Step 2: move right again using ItemId -> must advance from live (1,1) to (2,1), not repeat (0,1) -> (1,1)
+        viewModel.moveItemByAccessibility(ItemId(10L), dx = 1, dy = 0, defaultFolderTitle = "Folder", smartHeaderPageId = PageId(1L))
+        advanceUntilIdle()
+        // Step 3: attempt to move up into Smart Glance row 0 -> must stay clamped at row 1
+        viewModel.moveItemByAccessibility(ItemId(10L), dx = 0, dy = -1, defaultFolderTitle = "Folder", smartHeaderPageId = PageId(1L))
+        advanceUntilIdle()
+
+        val moved = viewModel.uiState.value.workspace.pages[0].items.first { it.id == ItemId(10L) } as WorkspaceItem.App
+        val placement = moved.placement as LeafPlacement.Desktop
+        assertEquals(2, placement.cellX)
+        assertEquals(1, placement.cellY)
+    }
+
+    @Test
+    fun `completeDrop protects Smart Glance row 0 on active smartHeaderPageId`() = runTest(testDispatcher) {
+        val snapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(id = PageId(1L), position = 0, items = emptyList()),
+                WorkspacePage(
+                    id = PageId(2L),
+                    position = 1,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(10L), LeafPlacement.Desktop(PageId(2L), 1, 2), keyA),
+                    ),
+                ),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val settingsRepo = FakeSettingsRepository()
+        // Page 1 is hidden so Page 2 is the first visible page hosting Smart Glance
+        settingsRepo.updateSettings {
+            it.copy(
+                showSmartHeaderOnPage1 = true,
+                hiddenPageIds = setOf(1L),
+                autoReflowGrid = false,
+            )
+        }
+        val viewModel = createViewModel(
+            workspaceRepo = FakeWorkspaceRepository(snapshot),
+            settingsRepo = settingsRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var rejected = false
+        viewModel.completeDrop(
+            draggedItemId = ItemId(10L),
+            target = DropTarget.DesktopCell(PageId(2L), 0, 0),
+            defaultFolderTitle = "Folder",
+            onRejected = { rejected = true },
+            smartHeaderPageId = PageId(2L),
+        )
+        advanceUntilIdle()
+
+        assertTrue(rejected)
+        assertFalse(viewModel.uiState.value.canUndo)
+        val untouched = viewModel.uiState.value.workspace.pages[1].items.first() as WorkspaceItem.App
+        val p = untouched.placement as LeafPlacement.Desktop
+        assertEquals(1, p.cellX)
+        assertEquals(2, p.cellY)
+    }
+
+    @Test
+    fun `completeDrop swaps Desktop item with full Dock slot and pushes undo`() = runTest(testDispatcher) {
+        val keyC = ComponentKey("app.test.c", "MainActivity", 0L)
+        val keyD = ComponentKey("app.test.d", "MainActivity", 0L)
+        val keyE = ComponentKey("app.test.e", "MainActivity", 0L)
+        val fullDockSnapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(
+                    id = PageId(1L),
+                    position = 0,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(10L), LeafPlacement.Desktop(PageId(1L), 2, 3), keyA),
+                    ),
+                ),
+            ),
+            dockItems = listOf(
+                WorkspaceItem.App(ItemId(20L), LeafPlacement.Dock(0), keyB),
+                WorkspaceItem.App(ItemId(21L), LeafPlacement.Dock(1), keyC),
+                WorkspaceItem.App(ItemId(22L), LeafPlacement.Dock(2), keyD),
+                WorkspaceItem.App(ItemId(23L), LeafPlacement.Dock(3), keyE),
+            ),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings { it.copy(autoReflowGrid = false) }
+        val viewModel = createViewModel(
+            workspaceRepo = FakeWorkspaceRepository(fullDockSnapshot),
+            settingsRepo = settingsRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var rejected = false
+        viewModel.completeDrop(
+            draggedItemId = ItemId(10L),
+            target = DropTarget.DockSlot(1),
+            defaultFolderTitle = "Folder",
+            onRejected = { rejected = true },
+        )
+        advanceUntilIdle()
+
+        assertFalse(rejected)
+        assertTrue(viewModel.uiState.value.canUndo)
+        val dockAt1 = viewModel.uiState.value.workspace.dockItems
+            .firstOrNull { (it as? WorkspaceItem.App)?.placement == LeafPlacement.Dock(1) }
+        assertEquals(ItemId(10L), dockAt1?.id)
+        val displaced = viewModel.uiState.value.workspace.pages[0].items
+            .firstOrNull { it.id == ItemId(21L) } as? WorkspaceItem.App
+        assertEquals(LeafPlacement.Desktop(PageId(1L), 2, 3), displaced?.placement)
+    }
+
+    @Test
+    fun `packWorkspace no-op returns false without pushing undo`() = runTest(testDispatcher) {
+        val alreadyPacked = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(
+                    id = PageId(1L),
+                    position = 0,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(10L), LeafPlacement.Desktop(PageId(1L), 0, 1), keyA),
+                    ),
+                ),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings { it.copy(showSmartHeaderOnPage1 = true) }
+        val viewModel = createViewModel(
+            workspaceRepo = FakeWorkspaceRepository(alreadyPacked),
+            settingsRepo = settingsRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var reportedChanged: Boolean? = null
+        viewModel.packWorkspace(smartHeaderPageId = PageId(1L)) { reportedChanged = it }
+        advanceUntilIdle()
+
+        assertEquals(false, reportedChanged)
+        assertFalse(viewModel.uiState.value.canUndo)
+    }
+
+    @Test
+    fun `removeItemFromHome for system widget deletes widget id and purges dead undo history`() = runTest(testDispatcher) {
+        val systemWidget = WorkspaceItem.Widget(
+            id = ItemId(30L),
+            pageId = PageId(1L),
+            cellX = 0,
+            cellY = 2,
+            spanX = 2,
+            spanY = 2,
+            appWidgetId = AppWidgetId(77),
+            provider = ComponentKey("app.widget.provider", "WidgetReceiver", 0L),
+            label = "Weather",
+        )
+        val initial = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(
+                    id = PageId(1L),
+                    position = 0,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(10L), LeafPlacement.Desktop(PageId(1L), 0, 1), keyA),
+                        systemWidget,
+                    ),
+                ),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val delegate = FakeWorkspaceRepository(initial)
+        val repoWithWidgetRemoval = object : WorkspaceRepository by delegate {
+            override suspend fun removeItemFromHome(itemId: ItemId, gridSpec: GridSpec?): List<AppWidgetId> {
+                val cur = delegate.current.value
+                val removedIds = mutableListOf<AppWidgetId>()
+                val nextPages = cur.pages.map { p ->
+                    val kept = p.items.filter { item ->
+                        if (item.id == itemId) {
+                            if (item is WorkspaceItem.Widget && item.appWidgetId.value > 0) {
+                                removedIds.add(item.appWidgetId)
+                            }
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    p.copy(items = kept)
+                }
+                delegate.current.value = cur.copy(pages = nextPages)
+                return removedIds
+            }
+        }
+        val deletedIds = mutableListOf<Int>()
+        val spyWidgetHost = object : AppWidgetHostManager() {
+            override fun deleteWidgetId(appWidgetId: Int) {
+                deletedIds.add(appWidgetId)
+            }
+        }
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings { it.copy(autoReflowGrid = false) }
+        val viewModel = createViewModel(
+            workspaceRepo = repoWithWidgetRemoval,
+            settingsRepo = settingsRepo,
+            widgetHostManager = spyWidgetHost,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // Create a prior undo snapshot that contains the live system widget
+        viewModel.moveItemByAccessibility(ItemId(10L), dx = 1, dy = 0, defaultFolderTitle = "Folder")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.canUndo)
+
+        // Now remove the system widget: must delete its ID and purge undo entries referencing ID 77
+        viewModel.removeItemFromHome(ItemId(30L))
+        advanceUntilIdle()
+
+        assertEquals(listOf(77), deletedIds)
+        assertFalse(viewModel.uiState.value.canUndo)
+        assertFalse(viewModel.uiState.value.canRedo)
     }
 }
 

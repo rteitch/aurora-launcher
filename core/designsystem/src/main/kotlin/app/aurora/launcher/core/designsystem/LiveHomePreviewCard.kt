@@ -125,6 +125,22 @@ fun themeModeLabelRes(mode: ThemeMode): Int = when (mode) {
     ThemeMode.DARK -> R.string.settings_theme_dark
 }
 
+internal fun resolveSystemWallpaperPreviewGradient(
+    systemWallpaperColors: List<Int>,
+    fallbackColors: List<Color>,
+): List<Color> = when {
+    systemWallpaperColors.size >= 2 -> systemWallpaperColors.map { argb -> Color(argb).copy(alpha = 1f) }
+    systemWallpaperColors.size == 1 -> {
+        val base = Color(systemWallpaperColors.first()).copy(alpha = 1f)
+        listOf(
+            lerp(base, Color.White, 0.14f),
+            base,
+            lerp(base, Color.Black, 0.22f),
+        )
+    }
+    else -> fallbackColors
+}
+
 @Composable
 fun LiveHomePreviewCard(
     settings: LauncherSettings,
@@ -134,6 +150,8 @@ fun LiveHomePreviewCard(
     caption: String? = null,
     compact: Boolean = false,
     showGridAndThemeSummary: Boolean = false,
+    systemWallpaperColors: List<Int> = emptyList(),
+    systemWallpaperIsLight: Boolean? = null,
 ) {
     val palette = AuroraTheme.palette
     val defaultPreviewTitle = stringResource(R.string.settings_preview_title)
@@ -173,6 +191,7 @@ fun LiveHomePreviewCard(
     val searchPillHeight = if (compact) 9.dp else 11.dp
     val isLightBackdrop = settings.resolveUseDarkStatusBarIcons(
         isLightTheme = !palette.isDark,
+        systemWallpaperIsLight = systemWallpaperIsLight,
         customWallpaperAvailable = hasValidCustomWallpaper,
     )
     val resolvedWallpaperStyle =
@@ -249,17 +268,26 @@ fun LiveHomePreviewCard(
                     .clearAndSetSemantics { contentDescription = previewCd },
             ) {
                 if (settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER) {
+                    val systemGradientColors = remember(
+                        systemWallpaperColors,
+                        palette.surfaceVariant,
+                        palette.accent,
+                        palette.surface,
+                    ) {
+                        resolveSystemWallpaperPreviewGradient(
+                            systemWallpaperColors = systemWallpaperColors,
+                            fallbackColors = listOf(
+                                palette.surfaceVariant,
+                                palette.accent.copy(alpha = 0.28f),
+                                palette.surface,
+                            ),
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        palette.surfaceVariant,
-                                        palette.accent.copy(alpha = 0.28f),
-                                        palette.surface,
-                                    ),
-                                ),
+                                Brush.linearGradient(colors = systemGradientColors),
                             ),
                     )
                     if (settings.wallpaperDimAlpha > 0f) {

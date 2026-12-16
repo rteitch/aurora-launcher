@@ -5,11 +5,13 @@ import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.CalculationResult
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.ContactSearchResult
 import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.ProfileBadge
+import app.aurora.launcher.core.model.SpotlightResults
 import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.ContactSearchResult as PlatformContactSearchResult
 import app.aurora.launcher.core.platform.ContactsAndSettingsSearchGateway
@@ -20,6 +22,7 @@ import app.aurora.launcher.core.testing.FakeLauncherAppsGateway
 import app.aurora.launcher.core.testing.FakeSearchHistoryRepository
 import app.aurora.launcher.core.testing.FakeSettingsRepository
 import app.aurora.launcher.core.testing.FakeWorkspaceRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.collect
@@ -30,6 +33,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -252,6 +256,9 @@ class SpotlightViewModelTest {
         val workspaceRepo = FakeWorkspaceRepository()
         val launcherGateway = FakeLauncherAppsGateway()
 
+        val availableBiometric = object : BiometricAuthGateway() {
+            override fun isAuthenticationAvailable(): Boolean = true
+        }
         val viewModel = SpotlightViewModel(
             appCatalogRepository = appCatalog,
             settingsRepository = settingsRepo,
@@ -261,11 +268,11 @@ class SpotlightViewModelTest {
             dispatchers = auroraDispatchers,
             workspaceRepository = workspaceRepo,
             launcherAppsGateway = launcherGateway,
-            biometricAuthGateway = BiometricAuthGateway(),
+            biometricAuthGateway = availableBiometric,
             iconPackGateway = IconPackGateway(),
         )
 
-        viewModel.setAppLocked(app1.key, true)
+        assertTrue(viewModel.setAppLocked(app1.key, true))
         advanceUntilIdle()
         val lockedApp = appCatalog.allApps.first().first { it.key == app1.key }
         assertTrue(lockedApp.isLocked)
@@ -710,6 +717,263 @@ class SpotlightViewModelTest {
         assertFalse(shouldDismissSpotlightSwipeDown(dragOffsetPx = 71.9f, thresholdPx = 72f))
         assertTrue(shouldDismissSpotlightSwipeDown(dragOffsetPx = 72f, thresholdPx = 72f))
         assertTrue(shouldDismissSpotlightSwipeDown(dragOffsetPx = 120f, thresholdPx = 72f))
+    }
+
+    @Test
+    fun `locking Private Space immediately purges cached Private Space shortcuts without waiting for 60s TTL`() = runTest(testDispatcher) {
+        val privateApp = AppEntry(
+            key = ComponentKey("com.private.vault", "MainActivity", 20L),
+            label = "Private Vault",
+            sortKey = "private vault",
+            libraryGroup = LibraryGroup.UTILITIES,
+            profileBadge = ProfileBadge.PRIVATE,
+        )
+        val personalShortcut = AppShortcutItem(
+            id = "play_personal",
+            packageName = app1.key.packageName,
+            userSerial = 0L,
+            shortLabel = "Secret Playlist",
+            longLabel = "Play Secret Playlist",
+            isDynamic = true,
+        )
+        val privateShortcut = AppShortcutItem(
+            id = "open_vault",
+            packageName = privateApp.key.packageName,
+            userSerial = 20L,
+            shortLabel = "Secret Note",
+            longLabel = "Open Secret Note",
+            isDynamic = true,
+        )
+        val launcherGateway = FakeLauncherAppsGateway(
+            stubShortcutsByPackage = mapOf(
+                app1.key.packageName to listOf(personalShortcut),
+                privateApp.key.packageName to listOf(privateShortcut),
+            ),
+        )
+        val appCatalog = FakeAppCatalogRepository(listOf(app1, privateApp))
+        val viewModel = SpotlightViewModel(
+            appCatalogRepository = appCatalog,
+            settingsRepository = FakeSettingsRepository(),
+            searchHistoryRepository = FakeSearchHistoryRepository(),
+            contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(),
+            iconLoader = IconCacheAndLoader(),
+            dispatchers = auroraDispatchers,
+            workspaceRepository = FakeWorkspaceRepository(),
+            launcherAppsGateway = launcherGateway,
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.refreshShortcuts()
+        viewModel.updateQuery("secret")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+
+        assertEquals(
+            setOf("play_personal", "open_vault"),
+            viewModel.uiState.value.results.matchingShortcuts.map { it.shortcut.id }.toSet(),
+        )
+
+        // Lock Private Space — private shortcuts must vanish immediately without waiting 60s
+        appCatalog.syncInstalledApps(listOf(app1), isPrivateSpaceLocked = true)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("play_personal"),
+            viewModel.uiState.value.results.matchingShortcuts.map { it.shortcut.id },
+        )
+    }
+
+    @Test
+    fun `resolveImmediateResults computes exact match before 90ms debounce settles and handles settings, contacts, and web fallback`() = runTest(testDispatcher) {
+        val calendar = AppEntry(
+            key = ComponentKey("com.google.android.calendar", "Main", 0L),
+            label = "Calendar",
+            sortKey = "calendar",
+        )
+        val chrome = AppEntry(
+            key = ComponentKey("com.android.chrome", "Main", 0L),
+            label = "Chrome",
+            sortKey = "chrome",
+        )
+        val appCatalog = FakeAppCatalogRepository(listOf(calendar, chrome))
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(includeSettingsInSearch = true))
+        val viewModel = SpotlightViewModel(
+            appCatalogRepository = appCatalog,
+            settingsRepository = settingsRepo,
+            searchHistoryRepository = FakeSearchHistoryRepository(),
+            contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(),
+            iconLoader = IconCacheAndLoader(),
+            dispatchers = auroraDispatchers,
+            workspaceRepository = FakeWorkspaceRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // First query settles on Calendar ("c" -> Calendar comes before Chrome alphabetically)
+        viewModel.updateQuery("c")
+        advanceTimeBy(100L)
+        advanceUntilIdle()
+        assertEquals(calendar.key, viewModel.uiState.value.results.matchingApps.first().key)
+
+        // User rapidly types "chr" and hits Enter in <90ms — uiState.results is still stale ("c")
+        viewModel.updateQuery("chr")
+        advanceTimeBy(20L)
+        assertEquals("c", viewModel.uiState.value.results.query)
+
+        val immediateChrome = viewModel.resolveImmediateResults("chr")
+        val chromeAction = resolveSpotlightEnterAction("chr", immediateChrome)
+        assertEquals(SpotlightEnterAction.LaunchApp(chrome), chromeAction)
+
+        // Quick setting Enter match before debounce
+        val immediateWifi = viewModel.resolveImmediateResults("wifi")
+        val wifiAction = resolveSpotlightEnterAction("wifi", immediateWifi)
+        assertTrue(wifiAction is SpotlightEnterAction.OpenSetting)
+        assertEquals("wifi", (wifiAction as SpotlightEnterAction.OpenSetting).action.id)
+
+        // Zero-match falls back cleanly to web search
+        val immediateWeb = viewModel.resolveImmediateResults("weather tomorrow")
+        assertEquals(
+            SpotlightEnterAction.SearchWeb("weather tomorrow"),
+            resolveSpotlightEnterAction("weather tomorrow", immediateWeb),
+        )
+
+        // Contact Enter match when contact is present and no app/shortcut/setting matched
+        val contact = ContactSearchResult(99L, "Alice Tan", "content://contacts/99")
+        val contactResults = SpotlightResults(
+            query = "0812",
+            suggestedApps = emptyList(),
+            matchingApps = emptyList(),
+            matchingSettings = emptyList(),
+            matchingContacts = listOf(contact),
+        )
+        assertEquals(
+            SpotlightEnterAction.OpenContact(contact),
+            resolveSpotlightEnterAction("0812", contactResults),
+        )
+    }
+
+    @Test
+    fun `slow Contacts ContentProvider never blocks local app results and preserves phone or nickname matches`() = runTest(testDispatcher) {
+        val contactsGate = CompletableDeferred<Unit>()
+        val fakeContactsGateway = object : ContactsAndSettingsSearchGateway() {
+            override fun isContactsPermissionDeclaredInPackage(): Boolean = true
+            override fun hasContactsPermission(): Boolean = true
+            override suspend fun searchContacts(query: String, limit: Int): List<PlatformContactSearchResult> {
+                contactsGate.await()
+                return listOf(
+                    PlatformContactSearchResult(7L, "Budi Santoso", "content://contacts/7"),
+                )
+            }
+        }
+        val viewModel = SpotlightViewModel(
+            appCatalogRepository = FakeAppCatalogRepository(listOf(app1, app2)),
+            settingsRepository = FakeSettingsRepository(LauncherSettings(includeContactsInSearch = true)),
+            searchHistoryRepository = FakeSearchHistoryRepository(),
+            contactsAndSettingsGateway = fakeContactsGateway,
+            iconLoader = IconCacheAndLoader(),
+            dispatchers = auroraDispatchers,
+            workspaceRepository = FakeWorkspaceRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // Search by nickname / phone number while Contacts provider is stalled
+        viewModel.updateQuery("Spot")
+        advanceTimeBy(100L)
+        runCurrent()
+        // Local app match MUST arrive immediately while contactsGate is still suspended!
+        assertEquals(listOf(app1.key), viewModel.uiState.value.results.matchingApps.map { it.key })
+        assertTrue(viewModel.uiState.value.results.matchingContacts.isEmpty())
+
+        // Once Contacts provider resolves (even for a non-displayName phone/nickname hit), contact merges in
+        contactsGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.results.matchingContacts.size)
+        assertEquals("Budi Santoso", viewModel.uiState.value.results.matchingContacts.first().displayName)
+    }
+
+    @Test
+    fun `setAppLocked blocks locking when biometric authentication is unavailable while still allowing unlock`() = runTest(testDispatcher) {
+        val preLockedApp = app2.copy(isLocked = true)
+        val appCatalog = FakeAppCatalogRepository(listOf(app1, preLockedApp))
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(biometricAppLockEnabled = false))
+        val unavailableBiometric = object : BiometricAuthGateway() {
+            override fun isAuthenticationAvailable(): Boolean = false
+        }
+        val viewModel = SpotlightViewModel(
+            appCatalogRepository = appCatalog,
+            settingsRepository = settingsRepo,
+            searchHistoryRepository = FakeSearchHistoryRepository(),
+            contactsAndSettingsGateway = ContactsAndSettingsSearchGateway(),
+            iconLoader = IconCacheAndLoader(),
+            dispatchers = auroraDispatchers,
+            workspaceRepository = FakeWorkspaceRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            biometricAuthGateway = unavailableBiometric,
+            iconPackGateway = IconPackGateway(),
+        )
+
+        assertFalse(viewModel.setAppLocked(app1.key, true))
+        advanceUntilIdle()
+        assertFalse(appCatalog.allApps.first().first { it.key == app1.key }.isLocked)
+        assertFalse(settingsRepo.currentSettings.biometricAppLockEnabled)
+
+        assertTrue(viewModel.setAppLocked(preLockedApp.key, false))
+        advanceUntilIdle()
+        assertFalse(appCatalog.allApps.first().first { it.key == preLockedApp.key }.isLocked)
+    }
+
+    @Test
+    fun `resolveEffectiveSpotlightAnchorBottom uses anchorBottomHint on frame 1 and mergeSpotlightInitialQuery keeps fast keystrokes`() {
+        assertTrue(
+            resolveEffectiveSpotlightAnchorBottom(
+                settingsLoaded = false,
+                showBottomSearchPill = false,
+                anchorBottomHint = true,
+                isCompactLandscape = false,
+            ),
+        )
+        assertFalse(
+            resolveEffectiveSpotlightAnchorBottom(
+                settingsLoaded = false,
+                showBottomSearchPill = false,
+                anchorBottomHint = true,
+                isCompactLandscape = true,
+            ),
+        )
+        assertFalse(
+            resolveEffectiveSpotlightAnchorBottom(
+                settingsLoaded = true,
+                showBottomSearchPill = false,
+                anchorBottomHint = true,
+                isCompactLandscape = false,
+            ),
+        )
+
+        // Rapid physical typing "g" then "m" before Spotlight takes focus appends cleanly
+        assertEquals("gm", mergeSpotlightInitialQuery(currentQuery = "g", previousInitialQuery = "g", newInitialQuery = "m"))
+        // User already typed ahead in Spotlight: do not overwrite back to initialQuery
+        assertEquals("gm", mergeSpotlightInitialQuery(currentQuery = "gm", previousInitialQuery = "", newInitialQuery = "g"))
+        // Cumulative external update expands cleanly
+        assertEquals("gma", mergeSpotlightInitialQuery(currentQuery = "gm", previousInitialQuery = "g", newInitialQuery = "gma"))
     }
 }
 

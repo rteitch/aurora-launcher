@@ -1,9 +1,11 @@
 package app.aurora.launcher.feature.controlpanel
 
+import android.content.ComponentCallbacks2
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.platform.ControlPanelGateway
 import app.aurora.launcher.core.platform.ControlPanelSnapshot
+import app.aurora.launcher.core.platform.IconCacheAndLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,11 +52,28 @@ class ControlPanelViewModelTest {
         override val state: StateFlow<ControlPanelSnapshot> = _mockState.asStateFlow()
 
         var lastMediaKeyCode: Int? = null
+        var torchShouldFail: Boolean = false
+        var lastBrightnessFraction: Float? = null
 
         override fun toggleTorch(): SystemResult<Boolean> {
+            if (torchShouldFail) {
+                return SystemResult.Failure("Camera in use")
+            }
             val next = !_mockState.value.isTorchOn
             _mockState.update { it.copy(isTorchOn = next) }
             return SystemResult.Success(next)
+        }
+
+        override fun setAdaptiveBrightnessEnabled(enabled: Boolean): SystemResult<Boolean> {
+            _mockState.update { it.copy(isAdaptiveBrightness = enabled) }
+            return SystemResult.Success(enabled)
+        }
+
+        override fun setScreenBrightnessFraction(fraction: Float): SystemResult<Unit> {
+            lastBrightnessFraction = fraction
+            val normalized = (10 + (fraction.coerceIn(0f, 1f) * 245f)).toInt().coerceIn(10, 255)
+            _mockState.update { it.copy(brightness = normalized, isAdaptiveBrightness = false) }
+            return SystemResult.Success(Unit)
         }
 
         override fun setMediaVolume(volume: Int): SystemResult<Unit> {
@@ -239,6 +258,75 @@ class ControlPanelViewModelTest {
         assertFalse(shouldDismissControlPanelSwipeUp(dragOffsetPx = -63.5f, thresholdPx = 64f))
         assertTrue(shouldDismissControlPanelSwipeUp(dragOffsetPx = -64f, thresholdPx = 64f))
         assertTrue(shouldDismissControlPanelSwipeUp(dragOffsetPx = -110f, thresholdPx = 64f))
+    }
+
+    @Test
+    fun `brightness fraction and adaptive brightness update gateway cleanly on high-scale OEM snapshot`() = runTest(testDispatcher) {
+        val gateway = TestControlPanelGateway(
+            initialSnapshot = ControlPanelSnapshot(
+                isTorchAvailable = true,
+                brightness = 132,
+                maxBrightness = 4095,
+                canWriteSettings = true,
+                isAdaptiveBrightness = false,
+            ),
+        )
+        val viewModel = ControlPanelViewModel(gateway, dispatchers = testDispatchers)
+
+        viewModel.setAdaptiveBrightness(true)
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.isAdaptiveBrightness)
+
+        var committed = false
+        viewModel.commitBrightnessFraction(0.75f) { committed = true }
+        advanceUntilIdle()
+        assertTrue(committed)
+        assertEquals(0.75f, gateway.lastBrightnessFraction)
+        assertFalse(viewModel.state.value.isAdaptiveBrightness)
+        assertEquals(75, computeBrightnessFractionPercent(0.75f))
+        assertEquals(0, computeBrightnessFractionPercent(Float.NaN))
+        assertEquals(100, computeBrightnessFractionPercent(1.5f))
+    }
+
+    @Test
+    fun `toggleTorch reports failure callback when hardware torch fails`() = runTest(testDispatcher) {
+        val gateway = TestControlPanelGateway().apply { torchShouldFail = true }
+        val viewModel = ControlPanelViewModel(gateway, dispatchers = testDispatchers)
+
+        var failureNotified = false
+        viewModel.toggleTorch(onFailure = { failureNotified = true })
+        advanceUntilIdle()
+
+        assertTrue(failureNotified)
+        assertFalse(viewModel.state.value.isTorchOn)
+    }
+
+    @Test
+    fun `commitVolume notifies after write and ram boost trims gently instead of evicting all`() = runTest(testDispatcher) {
+        val trimLevels = mutableListOf<Int>()
+        val recordingIconLoader = object : IconCacheAndLoader() {
+            override fun trimMemory(level: Int) {
+                trimLevels += level
+            }
+        }
+        val gateway = TestControlPanelGateway()
+        val viewModel = ControlPanelViewModel(
+            gateway = gateway,
+            iconLoader = recordingIconLoader,
+            dispatchers = testDispatchers,
+        )
+
+        var volumeCommitted = false
+        viewModel.commitVolume(11) { volumeCommitted = true }
+        advanceUntilIdle()
+        assertTrue(volumeCommitted)
+        assertEquals(11, viewModel.state.value.mediaVolume)
+
+        var boostDone = false
+        viewModel.trimIconCacheAsync { boostDone = true }
+        advanceUntilIdle()
+        assertTrue(boostDone)
+        assertEquals(listOf(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW), trimLevels)
     }
 }
 

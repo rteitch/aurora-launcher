@@ -12,6 +12,7 @@ import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.PageSortOrder
+import app.aurora.launcher.core.model.RemovedPackage
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import kotlinx.coroutines.flow.Flow
@@ -52,7 +53,7 @@ interface AppCatalogRepository {
         isPrivateSpaceLocked: Boolean = false,
         profileEnvironment: ProfileEnvironmentState = ProfileEnvironmentState(isPrivateSpaceLocked = isPrivateSpaceLocked),
     ): List<ComponentKey>
-    suspend fun purgePrivateSpaceApps()
+    suspend fun purgePrivateSpaceApps(): Boolean
     suspend fun recordAppLaunch(key: ComponentKey, epochMs: Long = System.currentTimeMillis())
     suspend fun setAppHidden(key: ComponentKey, hidden: Boolean)
     suspend fun setAppLocked(key: ComponentKey, locked: Boolean)
@@ -70,6 +71,7 @@ interface WorkspaceRepository {
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean = true,
         preferredDockKeys: List<ComponentKey> = emptyList(),
+        preferredDockKeysProvider: (suspend () -> List<ComponentKey>)? = null,
     ): Boolean
     suspend fun applyDrop(snapshot: WorkspaceSnapshot, resolution: DropResolution)
     suspend fun applyDropAndPack(
@@ -77,21 +79,35 @@ interface WorkspaceRepository {
         resolution: DropResolution,
         autoReflow: Boolean,
         reservePage0TopRow: Boolean = false,
+        smartHeaderPageId: PageId? = null,
     )
     suspend fun addAppToHome(
         component: ComponentKey,
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean = true,
         allowDuplicate: Boolean = false,
+        isPrivateSpace: Boolean = false,
     ): Boolean
-    suspend fun removeItemFromHome(itemId: ItemId): List<AppWidgetId>
+    suspend fun removeItemFromHome(
+        itemId: ItemId,
+        gridSpec: GridSpec? = null,
+    ): List<AppWidgetId>
     suspend fun extractChildFromFolder(
         childItemId: ItemId,
-        reservePage0TopRow: Boolean = false,
+        reservePage0TopRow: Boolean = true,
+        gridSpec: GridSpec? = null,
     ): Boolean
     suspend fun renameFolder(folderId: ItemId, newTitle: String)
-    suspend fun sortFolderAlphabetically(folderId: ItemId)
-    suspend fun addAppsToFolder(folderId: ItemId, components: List<ComponentKey>): Int = 0
+    suspend fun sortFolderAlphabetically(
+        folderId: ItemId,
+        customAppLabels: Map<String, String> = emptyMap(),
+        gridSpec: GridSpec? = null,
+    )
+    suspend fun addAppsToFolder(
+        folderId: ItemId,
+        components: List<ComponentKey>,
+        gridSpec: GridSpec? = null,
+    ): Int = 0
     suspend fun placeWidget(
         candidate: WidgetProviderCandidate,
         appWidgetId: AppWidgetId,
@@ -103,7 +119,12 @@ interface WorkspaceRepository {
     suspend fun markWidgetConfigured(appWidgetId: AppWidgetId)
     suspend fun resizeWidget(itemId: ItemId, newSpanX: Int, newSpanY: Int, gridSpec: GridSpec): Boolean
     suspend fun setWidgetStackActiveIndex(stackId: ItemId, activeIndex: Int)
-    suspend fun reorderWidgetStack(stackId: ItemId, fromIndex: Int, toIndex: Int): Boolean = false
+    suspend fun reorderWidgetStack(
+        stackId: ItemId,
+        fromIndex: Int,
+        toIndex: Int,
+        gridSpec: GridSpec? = null,
+    ): Boolean = false
     suspend fun unstackWidget(
         stackId: ItemId,
         childWidgetId: ItemId,
@@ -118,13 +139,19 @@ interface WorkspaceRepository {
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean = false,
     ): Boolean
-    suspend fun packWorkspace(gridSpec: GridSpec, reservePage0TopRow: Boolean = false)
+    suspend fun packWorkspace(
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean = false,
+        smartHeaderPageId: PageId? = null,
+    ): Boolean
     suspend fun sortPage(
         pageId: PageId,
         order: PageSortOrder,
         labelByItemId: Map<ItemId, String>,
         categoryByItemId: Map<ItemId, String> = emptyMap(),
         reservePage0TopRow: Boolean = false,
+        gridSpec: GridSpec? = null,
+        smartHeaderPageId: PageId? = null,
     ): Boolean
     suspend fun clearPage0TopRowForSmartHeader(gridSpec: GridSpec) {}
     suspend fun addPage(gridSpec: GridSpec): PageId
@@ -134,7 +161,11 @@ interface WorkspaceRepository {
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean = false,
     ): Boolean
-    suspend fun reorderPage(pageId: PageId, targetIndex: Int): Boolean = false
+    suspend fun reorderPage(
+        pageId: PageId,
+        targetIndex: Int,
+        gridSpec: GridSpec? = null,
+    ): Boolean = false
     suspend fun addAppToSpecificPage(
         component: ComponentKey,
         pageId: PageId,
@@ -151,11 +182,17 @@ interface WorkspaceRepository {
     suspend fun restoreLatestSnapshotWithSpec(): GridSpec? = null
     suspend fun restoreSnapshotById(snapshotId: Long): Boolean
     suspend fun restoreSnapshotByIdWithSpec(snapshotId: Long): GridSpec? = null
-    fun acquireDragLease(draggedKey: ComponentKey?, onDraggedSourceRemoved: () -> Unit): AutoCloseable
+    fun acquireDragLease(
+        draggedKey: ComponentKey?,
+        onDraggedSourceRemoved: () -> Unit,
+        onDeferredOrphanedWidgetIds: ((List<AppWidgetId>) -> Unit)? = null,
+    ): AutoCloseable
     suspend fun reconcileInstalledPackages(
         presentKeys: Set<ComponentKey>,
         uninstalledPackages: Set<String> = emptySet(),
         nowEpochMs: Long = System.currentTimeMillis(),
+        removedPackages: Set<RemovedPackage> = emptySet(),
+        gridSpec: GridSpec? = null,
     ): List<AppWidgetId>
 }
 

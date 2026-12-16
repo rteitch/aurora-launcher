@@ -88,6 +88,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -109,6 +110,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -123,6 +127,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -132,6 +137,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import app.aurora.launcher.core.data.usecase.LaunchTarget
@@ -197,9 +203,11 @@ internal fun computeFolderModalLayoutMetrics(
     )
 }
 
+internal const val MAX_FOLDER_TITLE_LENGTH: Int = 32
+
 internal fun clampFolderTitleDraft(
     value: TextFieldValue,
-    maxLength: Int = 36,
+    maxLength: Int = MAX_FOLDER_TITLE_LENGTH,
 ): TextFieldValue {
     val hasLineBreaks = value.text.indexOf('\n') >= 0 || value.text.indexOf('\r') >= 0
     if (!hasLineBreaks && value.text.length <= maxLength) return value
@@ -268,6 +276,37 @@ internal fun shouldDismissFolderSwipeDown(
     thresholdPx: Float,
 ): Boolean = dragOffsetPx >= thresholdPx
 
+internal fun resolveFolderCoverTopCardOffsetDp(iconSizeDp: Float): Float =
+    (iconSizeDp * 0.08f).coerceIn(3f, 5f)
+
+internal fun resolveFolderRemoveBadgeOffsetYDp(
+    folderCoverStyle: FolderCoverStyle,
+    iconSizeDp: Float,
+): Float = if (folderCoverStyle == FolderCoverStyle.COVER_FIRST_APP) {
+    -8f + resolveFolderCoverTopCardOffsetDp(iconSizeDp)
+} else {
+    -8f
+}
+
+internal fun runFolderLayoutMutation(
+    desktopLocked: Boolean,
+    lockedNotice: String,
+    onShowMessage: ((String) -> Unit)?,
+    action: () -> Unit,
+): Boolean {
+    if (desktopLocked) {
+        onShowMessage?.invoke(lockedNotice)
+        return false
+    }
+    action()
+    return true
+}
+
+internal fun canLockFolderAppWithBiometric(
+    currentlyLocked: Boolean,
+    isBiometricAvailable: Boolean,
+): Boolean = currentlyLocked || isBiometricAvailable
+
 internal fun filterEligibleAppsForFolder(
     catalogByKey: Map<ComponentKey, AppEntry>,
     existingChildren: List<WorkspaceItem.App>,
@@ -325,6 +364,7 @@ fun FolderTilePreview(
     folderCoverStyle: FolderCoverStyle = FolderCoverStyle.GRID_3X3,
     iconVisualStyle: IconVisualStyle? = null,
     wallpaperLabelBackdropMode: WallpaperLabelBackdropMode = WallpaperLabelBackdropMode.SCRIM_PILL,
+    enabled: Boolean = true,
 ) {
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
@@ -409,16 +449,33 @@ fun FolderTilePreview(
         }
     }
 
-    val folderClickModifier = if (isEditMode) {
-        Modifier.focusable()
-    } else {
-        Modifier.combinedClickable(
+    val folderClickModifier = when {
+        !enabled -> Modifier
+        isEditMode -> Modifier.focusable()
+        else -> Modifier.combinedClickable(
             onClick = onClick,
             onLongClick = onLongClick,
         )
     }
 
     val focusRingShape = remember { RoundedCornerShape(14.dp) }
+    val semanticsModifier = if (enabled) {
+        Modifier.semantics {
+            contentDescription = fullContentDescription
+            if (accessibilityActions.isNotEmpty()) {
+                customActions = accessibilityActions
+            }
+        }
+    } else {
+        Modifier.clearAndSetSemantics { }
+    }
+    val interactionModifier = if (enabled) {
+        Modifier
+            .auroraFocusRing(focusRingShape)
+            .then(folderClickModifier)
+    } else {
+        Modifier
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -427,14 +484,8 @@ fun FolderTilePreview(
                 minWidth = AuroraSpacing.minTouchTarget,
                 minHeight = AuroraSpacing.minTouchTarget,
             )
-            .auroraFocusRing(focusRingShape)
-            .semantics {
-                contentDescription = fullContentDescription
-                if (accessibilityActions.isNotEmpty()) {
-                    customActions = accessibilityActions
-                }
-            }
-            .then(folderClickModifier)
+            .then(semanticsModifier)
+            .then(interactionModifier)
             .padding(2.dp),
     ) {
         Box(
@@ -450,7 +501,7 @@ fun FolderTilePreview(
             }
             when (folderCoverStyle) {
                 FolderCoverStyle.COVER_FIRST_APP -> {
-                    val topCardOffset = (iconSize * 0.08f).coerceIn(3.dp, 5.dp)
+                    val topCardOffset = resolveFolderCoverTopCardOffsetDp(iconSize.value).dp
                     Box(
                         modifier = Modifier
                             .sizeIn(maxWidth = iconSize, maxHeight = iconSize)
@@ -743,12 +794,16 @@ fun FolderTilePreview(
             }
 
             if (isEditMode && onRemoveClick != null) {
+                val removeBadgeOffsetY = resolveFolderRemoveBadgeOffsetYDp(
+                    folderCoverStyle = folderCoverStyle,
+                    iconSizeDp = iconSize.value,
+                ).dp
                 AuroraRemoveBadge(
                     contentDescription = stringResource(R.string.a11y_remove_from_home),
                     onClick = onRemoveClick,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .offset(x = (-8).dp, y = (-8).dp),
+                        .offset(x = (-8).dp, y = removeBadgeOffsetY),
                 )
             } else if (badgeCount > 0) {
                 val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()
@@ -873,6 +928,8 @@ fun FolderOverlayModal(
     onAddAppsToFolder: ((ItemId, List<ComponentKey>) -> Unit)? = null,
     onOpenIconSettings: (() -> Unit)? = null,
     onAppClickWithBounds: ((ComponentKey, AndroidRect) -> Unit)? = null,
+    desktopLocked: Boolean = false,
+    isBiometricAvailable: Boolean = true,
 ) {
     val visible = folder != null
     val reduceMotion = AuroraTheme.reduceMotion
@@ -941,12 +998,39 @@ fun FolderOverlayModal(
         val scope = rememberCoroutineScope()
         val density = LocalDensity.current
         val dragOffsetY = remember(activeFolder.id.value) { Animatable(0f) }
+        val gridDragAccumulatorRef = remember(activeFolder.id.value) { FolderRef(0f) }
         val dismissThresholdPx = with(density) { 72.dp.toPx() }
+        val latestDismissWithFocusClear by rememberUpdatedState(dismissWithFocusClear)
+        val latestIsEditingTitle by rememberUpdatedState(isEditingTitle)
+
+        LaunchedEffect(visible, activeFolder.id.value) {
+            if (visible) {
+                gridDragAccumulatorRef.value = 0f
+                if (dragOffsetY.value != 0f) {
+                    dragOffsetY.snapTo(0f)
+                }
+            }
+        }
+
+        LaunchedEffect(desktopLocked) {
+            if (desktopLocked) {
+                if (isEditingTitle) {
+                    isEditingTitle = false
+                    keyboardController?.hide()
+                    focusManager.clearFocus(force = true)
+                }
+                if (showAddAppsDialog) {
+                    showAddAppsDialog = false
+                }
+            }
+        }
 
         val iconUpdatedNotice = stringResource(R.string.icon_override_updated_notice)
         val iconResetNotice = stringResource(R.string.icon_override_reset_notice)
         val renameUpdatedNotice = stringResource(R.string.rename_app_updated_notice)
         val renameResetNotice = stringResource(R.string.rename_app_reset_notice)
+        val gridLockedNotice = stringResource(R.string.home_grid_locked_notice)
+        val biometricUnavailableLockNotice = stringResource(R.string.biometric_unavailable_lock_notice)
         val unlockSettingsTitle = stringResource(R.string.biometric_unlock_settings_title)
         val unlockSettingsSubtitle = stringResource(R.string.biometric_unlock_settings_subtitle)
 
@@ -1015,7 +1099,13 @@ fun FolderOverlayModal(
         }
 
         val commitTitleEdit: () -> Unit = {
-            onRenameFolder(activeFolder.id, draftTitle.text.trim().ifBlank { fallbackTitle })
+            runFolderLayoutMutation(
+                desktopLocked = desktopLocked,
+                lockedNotice = gridLockedNotice,
+                onShowMessage = onShowMessage,
+            ) {
+                onRenameFolder(activeFolder.id, draftTitle.text.trim().ifBlank { fallbackTitle })
+            }
             isEditingTitle = false
             keyboardController?.hide()
             focusManager.clearFocus(force = true)
@@ -1109,7 +1199,7 @@ fun FolderOverlayModal(
                         },
                         onDragEnd = {
                             if (shouldDismissFolderSwipeDown(dragAccumulator, dismissThresholdPx)) {
-                                dismissWithFocusClear()
+                                latestDismissWithFocusClear()
                             } else {
                                 dragAccumulator = 0f
                                 scope.launch {
@@ -1135,6 +1225,54 @@ fun FolderOverlayModal(
                 }
             } else {
                 Modifier
+            }
+            val gridSwipeDismissNestedScroll = remember(activeFolder.id.value, dismissThresholdPx, reduceMotion) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (source == NestedScrollSource.UserInput && !latestIsEditingTitle && gridDragAccumulatorRef.value > 0f && available.y < 0f) {
+                            val prev = gridDragAccumulatorRef.value
+                            val next = (prev + available.y).coerceAtLeast(0f)
+                            gridDragAccumulatorRef.value = next
+                            scope.launch { dragOffsetY.snapTo(next) }
+                            return Offset(0f, next - prev)
+                        }
+                        return Offset.Zero
+                    }
+
+                    override fun onPostScroll(
+                        consumed: Offset,
+                        available: Offset,
+                        source: NestedScrollSource,
+                    ): Offset {
+                        if (source == NestedScrollSource.UserInput && !latestIsEditingTitle && available.y > 0f) {
+                            val next = (gridDragAccumulatorRef.value + available.y).coerceAtLeast(0f)
+                            gridDragAccumulatorRef.value = next
+                            scope.launch { dragOffsetY.snapTo(next) }
+                            return Offset(0f, available.y)
+                        }
+                        return Offset.Zero
+                    }
+
+                    override suspend fun onPreFling(available: Velocity): Velocity {
+                        val dragged = gridDragAccumulatorRef.value
+                        if (dragged > 0f) {
+                            gridDragAccumulatorRef.value = 0f
+                            if (shouldDismissFolderSwipeDown(dragged, dismissThresholdPx)) {
+                                latestDismissWithFocusClear()
+                            } else {
+                                scope.launch {
+                                    if (reduceMotion) {
+                                        dragOffsetY.snapTo(0f)
+                                    } else {
+                                        dragOffsetY.animateTo(0f, AuroraMotion.folderSpring())
+                                    }
+                                }
+                            }
+                            return available
+                        }
+                        return Velocity.Zero
+                    }
+                }
             }
             GlassSurface(
                 tier = glassTier,
@@ -1283,7 +1421,15 @@ fun FolderOverlayModal(
                                 }
                                 if (onAddAppsToFolder != null) {
                                     IconButton(
-                                        onClick = { showAddAppsDialog = true },
+                                        onClick = {
+                                            runFolderLayoutMutation(
+                                                desktopLocked = desktopLocked,
+                                                lockedNotice = gridLockedNotice,
+                                                onShowMessage = onShowMessage,
+                                            ) {
+                                                showAddAppsDialog = true
+                                            }
+                                        },
                                         modifier = Modifier
                                             .defaultMinSize(
                                                 minWidth = 44.dp,
@@ -1300,12 +1446,18 @@ fun FolderOverlayModal(
                                 }
                                 IconButton(
                                     onClick = {
-                                        val currentTitle = activeFolder.title.ifBlank { fallbackTitle }
-                                        draftTitle = TextFieldValue(
-                                            text = currentTitle,
-                                            selection = TextRange(currentTitle.length),
-                                        )
-                                        isEditingTitle = true
+                                        runFolderLayoutMutation(
+                                            desktopLocked = desktopLocked,
+                                            lockedNotice = gridLockedNotice,
+                                            onShowMessage = onShowMessage,
+                                        ) {
+                                            val currentTitle = activeFolder.title.ifBlank { fallbackTitle }
+                                            draftTitle = TextFieldValue(
+                                                text = currentTitle,
+                                                selection = TextRange(currentTitle.length),
+                                            )
+                                            isEditingTitle = true
+                                        }
                                     },
                                     modifier = Modifier
                                         .defaultMinSize(
@@ -1322,7 +1474,15 @@ fun FolderOverlayModal(
                                 }
                                 if (onSortAlphabetically != null && visibleChildren.size > 1) {
                                     IconButton(
-                                        onClick = { onSortAlphabetically(activeFolder.id) },
+                                        onClick = {
+                                            runFolderLayoutMutation(
+                                                desktopLocked = desktopLocked,
+                                                lockedNotice = gridLockedNotice,
+                                                onShowMessage = onShowMessage,
+                                            ) {
+                                                onSortAlphabetically(activeFolder.id)
+                                            }
+                                        },
                                         modifier = Modifier
                                             .defaultMinSize(
                                                 minWidth = 44.dp,
@@ -1363,6 +1523,7 @@ fun FolderOverlayModal(
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .then(headerSwipeModifier)
                                 .padding(vertical = AuroraSpacing.lg, horizontal = AuroraSpacing.sm),
                         ) {
                             Icon(
@@ -1388,7 +1549,8 @@ fun FolderOverlayModal(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f, fill = false)
-                                .heightIn(max = maxGridHeight),
+                                .heightIn(max = maxGridHeight)
+                                .nestedScroll(gridSwipeDismissNestedScroll),
                         ) {
                             items(visibleChildren, key = { it.id.value }) { child ->
                                 val entry = catalogByKey[child.component]
@@ -1416,7 +1578,13 @@ fun FolderOverlayModal(
                                     useWallpaperScrimForLabel = false,
                                     accessibilityActions = listOf(
                                         CustomAccessibilityAction(removeLabel) {
-                                            onRemoveChildFromFolder(child.id)
+                                            runFolderLayoutMutation(
+                                                desktopLocked = desktopLocked,
+                                                lockedNotice = gridLockedNotice,
+                                                onShowMessage = onShowMessage,
+                                            ) {
+                                                onRemoveChildFromFolder(child.id)
+                                            }
                                             true
                                         },
                                     ),
@@ -1464,7 +1632,13 @@ fun FolderOverlayModal(
                     onConfirm = { selectedComponents ->
                         showAddAppsDialog = false
                         if (selectedComponents.isNotEmpty()) {
-                            onAddAppsToFolder(activeFolder.id, selectedComponents)
+                            runFolderLayoutMutation(
+                                desktopLocked = desktopLocked,
+                                lockedNotice = gridLockedNotice,
+                                onShowMessage = onShowMessage,
+                            ) {
+                                onAddAppsToFolder(activeFolder.id, selectedComponents)
+                            }
                         }
                     },
                 )
@@ -1520,7 +1694,13 @@ fun FolderOverlayModal(
                                 onClick = {
                                     val targetId = actionTarget.id
                                     selectedChildForAction = null
-                                    onRemoveChildFromFolder(targetId)
+                                    runFolderLayoutMutation(
+                                        desktopLocked = desktopLocked,
+                                        lockedNotice = gridLockedNotice,
+                                        onShowMessage = onShowMessage,
+                                    ) {
+                                        onRemoveChildFromFolder(targetId)
+                                    }
                                 },
                             )
 
@@ -1546,15 +1726,21 @@ fun FolderOverlayModal(
                                     onClick = {
                                         val targetKey = actionTarget.component
                                         selectedChildForAction = null
-                                        if (isLocked && onAuthenticateBiometric != null) {
-                                            scope.launch {
-                                                val ok = onAuthenticateBiometric(unlockSettingsTitle, unlockSettingsSubtitle)
-                                                if (ok) {
-                                                    onToggleAppLocked(targetKey, false)
+                                        if (isLocked) {
+                                            if (onAuthenticateBiometric != null && isBiometricAvailable) {
+                                                scope.launch {
+                                                    val ok = onAuthenticateBiometric(unlockSettingsTitle, unlockSettingsSubtitle)
+                                                    if (ok) {
+                                                        onToggleAppLocked(targetKey, false)
+                                                    }
                                                 }
+                                            } else {
+                                                onToggleAppLocked(targetKey, false)
                                             }
+                                        } else if (!canLockFolderAppWithBiometric(currentlyLocked = false, isBiometricAvailable = isBiometricAvailable)) {
+                                            onShowMessage?.invoke(biometricUnavailableLockNotice)
                                         } else {
-                                            onToggleAppLocked(targetKey, !isLocked)
+                                            onToggleAppLocked(targetKey, true)
                                         }
                                     },
                                 )

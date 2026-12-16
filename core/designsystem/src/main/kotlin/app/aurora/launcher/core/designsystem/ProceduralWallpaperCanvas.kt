@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import app.aurora.launcher.core.model.WallpaperStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -375,6 +376,9 @@ private fun estimateImageBitmapBytes(bitmap: ImageBitmap): Int {
 @OptIn(ExperimentalCoroutinesApi::class)
 private val WallpaperThumbnailDispatcher = Dispatchers.Default.limitedParallelism(1)
 
+@OptIn(ExperimentalCoroutinesApi::class)
+private val WallpaperRenderDispatcher = Dispatchers.Default.limitedParallelism(1)
+
 private const val THUMBNAIL_CANONICAL_WIDTH_PX = 144
 private const val THUMBNAIL_CANONICAL_HEIGHT_PX = 256
 
@@ -454,7 +458,7 @@ fun clearProceduralWallpaperCaches() {
     clearGlassSurfaceCache()
 }
 
-private inline fun resolveMotionScalar(motionAllowed: Boolean, raw: Float): Float =
+private fun resolveMotionScalar(motionAllowed: Boolean, raw: Float): Float =
     if (motionAllowed && raw.isFinite()) raw.coerceIn(-1f, 1f) else 0f
 
 private fun resolveBackWallpaperRenderScale(vpWidthPx: Int, vpHeightPx: Int): Float {
@@ -967,7 +971,10 @@ fun ProceduralWallpaperCanvas(
                 value = cachedPlanes
                 return@produceState
             }
-            val planes = withContext(Dispatchers.Default) {
+            value = null
+            val planes = withContext(WallpaperRenderDispatcher) {
+                ensureActive()
+                ProceduralWallpaperBitmapCaches.getFullPlanes(fullKey)?.let { return@withContext it }
                 if (!motionAllowed) {
                     val singleScale = resolveSinglePlaneWallpaperRenderScale(vpWidthPx, vpHeightPx)
                     val single = renderProceduralPlaneBitmap(
@@ -981,6 +988,7 @@ fun ProceduralWallpaperCanvas(
                         layoutDirection = layoutDirection,
                         layer = WallpaperRenderLayer.ALL,
                     )
+                    ensureActive()
                     CachedWallpaperPlanes(
                         cacheKey = fullKey,
                         backBitmap = single,
@@ -1017,6 +1025,7 @@ fun ProceduralWallpaperCanvas(
                         layoutDirection = layoutDirection,
                         layer = WallpaperRenderLayer.BACK_PLANE,
                     )
+                    ensureActive()
                     val fgBmp = renderProceduralPlaneBitmap(
                         style = style,
                         vpWidthPx = vpWidthPx,
@@ -1028,6 +1037,7 @@ fun ProceduralWallpaperCanvas(
                         layoutDirection = layoutDirection,
                         layer = WallpaperRenderLayer.FOREGROUND_PLANE,
                     )
+                    ensureActive()
                     CachedWallpaperPlanes(
                         cacheKey = fullKey,
                         backBitmap = backBmp,
@@ -1039,6 +1049,7 @@ fun ProceduralWallpaperCanvas(
                     )
                 }
             }
+            ensureActive()
             ProceduralWallpaperBitmapCaches.putFullPlanes(planes)
             value = planes
         }.value
@@ -1155,7 +1166,8 @@ private suspend fun buildBlurredWallpaperBackdrop(
     motionAllowed: Boolean,
     densityValue: Float,
     layoutDirection: LayoutDirection,
-): CachedDockBlurEntry = withContext(Dispatchers.Default) {
+): CachedDockBlurEntry = withContext(WallpaperRenderDispatcher) {
+    ensureActive()
     val downscale = minOf(0.18f, 216f / rootWidthPx.toFloat(), 432f / rootHeightPx.toFloat())
         .coerceIn(0.10f, 0.18f)
     val blurRadiusPx = blurRadiusDp * densityValue
@@ -1165,6 +1177,7 @@ private suspend fun buildBlurredWallpaperBackdrop(
         val decoded = withContext(Dispatchers.IO) {
             decodeDownsampledAndroidBitmap(customWallpaperPath, maxDimension = 480)
         }
+        ensureActive()
         if (decoded != null) {
             val bmpW = (rootWidthPx * downscale).roundToInt().coerceAtLeast(16)
             val bmpH = (rootHeightPx * downscale).roundToInt().coerceAtLeast(16)
@@ -1184,6 +1197,7 @@ private suspend fun buildBlurredWallpaperBackdrop(
                 Paint(Paint.FILTER_BITMAP_FLAG),
             )
             decoded.recycle()
+            ensureActive()
             val rgb565 = boxBlurArgbOpaqueToRgb565(tempArgb, radius = smallBlurRadius, passes = 3)
             val img = rgb565.asImageBitmap()
             img.prepareToDraw()
@@ -1198,6 +1212,7 @@ private suspend fun buildBlurredWallpaperBackdrop(
         }
     }
 
+    ensureActive()
     val maxOffsets = if (motionAllowed) {
         computeDepthPlaneOffsets(
             parallaxFraction = 1f,
@@ -1252,6 +1267,7 @@ private suspend fun buildBlurredWallpaperBackdrop(
             )
         }
     }
+    ensureActive()
     val rgb565 = boxBlurArgbOpaqueToRgb565(tempArgb, radius = smallBlurRadius, passes = 3)
     val img = rgb565.asImageBitmap()
     img.prepareToDraw()
@@ -1316,6 +1332,7 @@ fun ProceduralWallpaperDockBackdrop(
             value = cached
             return@produceState
         }
+        value = null
         val built = buildBlurredWallpaperBackdrop(
             style = style,
             customWallpaperPath = customWallpaperPath,
@@ -1326,6 +1343,7 @@ fun ProceduralWallpaperDockBackdrop(
             densityValue = densityValue,
             layoutDirection = layoutDirection,
         )
+        ensureActive()
         ProceduralWallpaperBitmapCaches.putDockBlur(cacheKey, built)
         value = built
     }.value
@@ -1476,15 +1494,21 @@ fun ProceduralWallpaperModalBackdrop(
         key1 = prefix,
         key2 = fallbackKey,
     ) {
-        val key = fallbackKey ?: return@produceState
+        val key = fallbackKey ?: run {
+            value = null
+            return@produceState
+        }
         val existingImmediate = prefix?.let { ProceduralWallpaperBitmapCaches.findDockBlurByPrefix(it) }
             ?: ProceduralWallpaperBitmapCaches.getDockBlur(key)
         if (existingImmediate != null) {
             value = existingImmediate
             return@produceState
         }
+        // Clear any stale entry from the previous wallpaper before suspending on modal visibility.
+        value = null
         // Defer fallback blur rasterization until a modal actually opens so Cold Start never races Dock blur.
         snapshotFlow { alphaProvider() > 0.001f }.first { it }
+        ensureActive()
         val existingWhenOpened = prefix?.let { ProceduralWallpaperBitmapCaches.findDockBlurByPrefix(it) }
             ?: ProceduralWallpaperBitmapCaches.getDockBlur(key)
         if (existingWhenOpened != null) {
@@ -1501,6 +1525,7 @@ fun ProceduralWallpaperModalBackdrop(
             densityValue = densityValue,
             layoutDirection = layoutDirection,
         )
+        ensureActive()
         ProceduralWallpaperBitmapCaches.putDockBlur(key, built)
         value = built
     }.value
@@ -4024,7 +4049,10 @@ fun ProceduralWallpaperForegroundDepthLayer(
                 value = cached
                 return@produceState
             }
-            val built = withContext(Dispatchers.Default) {
+            value = null
+            val built = withContext(WallpaperRenderDispatcher) {
+                ensureActive()
+                ProceduralWallpaperBitmapCaches.getCrest(crestKey)?.let { return@withContext it }
                 val maxDyRatio = if (prominentDepthCrest) 0.042f else 0.035f
                 val padX = if (!prominentDepthCrest && motionAllowed) {
                     val maxOffsets = computeDepthPlaneOffsets(
@@ -4049,6 +4077,7 @@ fun ProceduralWallpaperForegroundDepthLayer(
                 val renderScale = minOf(0.50f, 540f / maxSide.toFloat()).coerceIn(0.30f, 0.55f)
                 val bmpW = ((vpW + padX * 2) * renderScale).roundToInt().coerceAtLeast(1)
                 val bmpH = ((vpH + padY * 2) * renderScale).roundToInt().coerceAtLeast(1)
+                ensureActive()
                 val outBitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                 val img = outBitmap.asImageBitmap()
                 val scaledW = vpW * renderScale
@@ -4190,6 +4219,7 @@ fun ProceduralWallpaperForegroundDepthLayer(
                         }
                     }
                 }
+                ensureActive()
                 img.prepareToDraw()
                 CachedForegroundCrestEntry(
                     bitmap = img,
@@ -4197,6 +4227,7 @@ fun ProceduralWallpaperForegroundDepthLayer(
                     padYViewportPx = padY,
                 )
             }
+            ensureActive()
             ProceduralWallpaperBitmapCaches.putCrest(crestKey, built)
             value = built
         }.value

@@ -17,6 +17,12 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -167,6 +173,10 @@ open class NotificationBadgeGateway(
 
 class AuroraNotificationListenerService : NotificationListenerService() {
 
+    companion object {
+        private const val REFRESH_DEBOUNCE_MS = 120L
+    }
+
     private val entryPoint: NotificationBadgeEntryPoint by lazy {
         EntryPointAccessors.fromApplication(
             applicationContext,
@@ -174,28 +184,76 @@ class AuroraNotificationListenerService : NotificationListenerService() {
         )
     }
 
+    private val badgeExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "aurora-badge-worker").apply {
+            isDaemon = true
+        }
+    }
+    private val pendingRefresh = AtomicReference<ScheduledFuture<*>?>(null)
+    private val isConnected = AtomicBoolean(false)
+
     override fun onListenerConnected() {
         super.onListenerConnected()
-        entryPoint.badgeStore().onConnected(snapshotActiveEntries())
+        isConnected.set(true)
+        pendingRefresh.getAndSet(null)?.cancel(false)
+        safeSystemCall {
+            badgeExecutor.execute {
+                if (!isConnected.get()) return@execute
+                entryPoint.badgeStore().onConnected(snapshotActiveEntries())
+            }
+        }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        entryPoint.badgeStore().onNotificationsUpdated(snapshotActiveEntries())
+        scheduleDebouncedRefresh()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        entryPoint.badgeStore().onNotificationsUpdated(snapshotActiveEntries())
+        scheduleDebouncedRefresh()
     }
 
     override fun onListenerDisconnected() {
-        val stillGranted = entryPoint.badgeGateway().isNotificationAccessGranted()
-        entryPoint.badgeStore().onDisconnected(permissionStillGranted = stillGranted)
-        if (stillGranted) {
-            safeSystemCall {
-                requestRebind(ComponentName(this, AuroraNotificationListenerService::class.java))
+        isConnected.set(false)
+        pendingRefresh.getAndSet(null)?.cancel(false)
+        val submitted = safeSystemCall {
+            badgeExecutor.execute {
+                val stillGranted = entryPoint.badgeGateway().isNotificationAccessGranted()
+                entryPoint.badgeStore().onDisconnected(permissionStillGranted = stillGranted)
+                if (stillGranted) {
+                    safeSystemCall {
+                        requestRebind(ComponentName(this, AuroraNotificationListenerService::class.java))
+                    }
+                }
             }
+            true
+        }.getOrNull() ?: false
+        if (!submitted) {
+            val stillGranted = entryPoint.badgeGateway().isNotificationAccessGranted()
+            entryPoint.badgeStore().onDisconnected(permissionStillGranted = stillGranted)
         }
         super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        isConnected.set(false)
+        pendingRefresh.getAndSet(null)?.cancel(false)
+        safeSystemCall { badgeExecutor.shutdownNow() }
+        super.onDestroy()
+    }
+
+    private fun scheduleDebouncedRefresh() {
+        if (!isConnected.get()) return
+        val nextFuture = safeSystemCall {
+            badgeExecutor.schedule(
+                Runnable {
+                    if (!isConnected.get()) return@Runnable
+                    entryPoint.badgeStore().onNotificationsUpdated(snapshotActiveEntries())
+                },
+                REFRESH_DEBOUNCE_MS,
+                TimeUnit.MILLISECONDS,
+            )
+        }.getOrNull() ?: return
+        pendingRefresh.getAndSet(nextFuture)?.cancel(false)
     }
 
     // Only package name, ongoing/group flags, and badge number are read; notification text/PII is never accessed (section 11.3).

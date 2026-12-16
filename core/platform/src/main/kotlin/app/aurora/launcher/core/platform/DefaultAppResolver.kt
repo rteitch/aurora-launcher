@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.MediaStore
@@ -24,6 +25,51 @@ enum class DefaultAppRole {
 open class DefaultAppResolver(
     private val context: Context? = null,
 ) {
+    private data class TimedRolePackageCache(
+        val packageName: String?,
+        val fetchedAtMs: Long,
+    )
+
+    @Volatile
+    private var cachedDefaultDialer: TimedRolePackageCache? = null
+
+    @Volatile
+    private var cachedDefaultSms: TimedRolePackageCache? = null
+
+    internal var clockMsProvider: () -> Long = {
+        safeSystemCall { SystemClock.elapsedRealtime() }.getOrNull() ?: System.currentTimeMillis()
+    }
+
+    private fun readDefaultDialerPackageCached(ctx: Context): String? {
+        val now = clockMsProvider()
+        val cached = cachedDefaultDialer
+        if (cached != null && (now - cached.fetchedAtMs) in 0L..DEFAULT_ROLE_CACHE_TTL_MS) {
+            return cached.packageName
+        }
+        val fresh = safeSystemCall {
+            ctx.getSystemService(TelecomManager::class.java)?.defaultDialerPackage
+        }.getOrNull()
+        cachedDefaultDialer = TimedRolePackageCache(packageName = fresh, fetchedAtMs = now)
+        return fresh
+    }
+
+    private fun readDefaultSmsPackageCached(ctx: Context): String? {
+        val now = clockMsProvider()
+        val cached = cachedDefaultSms
+        if (cached != null && (now - cached.fetchedAtMs) in 0L..DEFAULT_ROLE_CACHE_TTL_MS) {
+            return cached.packageName
+        }
+        val fresh = safeSystemCall {
+            Telephony.Sms.getDefaultSmsPackage(ctx)
+        }.getOrNull()
+        cachedDefaultSms = TimedRolePackageCache(packageName = fresh, fetchedAtMs = now)
+        return fresh
+    }
+
+    internal fun clearRolePackageCache() {
+        cachedDefaultDialer = null
+        cachedDefaultSms = null
+    }
     open fun resolvePreferredDockKeys(
         installedApps: List<AppEntry>,
         maxSlots: Int = 6,
@@ -66,16 +112,12 @@ open class DefaultAppResolver(
         val ctx = context ?: return emptyList()
         val pkgLower = key.packageName.lowercase(Locale.ROOT)
 
-        val defaultDialer = safeSystemCall {
-            ctx.getSystemService(TelecomManager::class.java)?.defaultDialerPackage
-        }.getOrNull()
+        val defaultDialer = readDefaultDialerPackageCached(ctx)
         if (!defaultDialer.isNullOrBlank() && defaultDialer.equals(key.packageName, ignoreCase = true)) {
             return canonicalAliasesForRole(DefaultAppRole.DIALER, pkgLower)
         }
 
-        val defaultSms = safeSystemCall {
-            Telephony.Sms.getDefaultSmsPackage(ctx)
-        }.getOrNull()
+        val defaultSms = readDefaultSmsPackageCached(ctx)
         if (!defaultSms.isNullOrBlank() && defaultSms.equals(key.packageName, ignoreCase = true)) {
             return canonicalAliasesForRole(DefaultAppRole.SMS, pkgLower)
         }
@@ -126,7 +168,7 @@ open class DefaultAppResolver(
 
         val calendarUriIntent = Intent(
             Intent.ACTION_VIEW,
-            Uri.parse("content://com.android.calendar/time/"),
+            Uri.parse(buildCalendarTimeUriString(System.currentTimeMillis())),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val resolvedUriPkg = resolveActivityInfo(pm, calendarUriIntent)?.activityInfo?.packageName
         if (!isSystemResolverPackage(resolvedUriPkg)) {
@@ -153,15 +195,11 @@ open class DefaultAppResolver(
 
         when (role) {
             DefaultAppRole.DIALER -> {
-                val dialerPkg = safeSystemCall {
-                    ctx.getSystemService(TelecomManager::class.java)?.defaultDialerPackage
-                }.getOrNull()
+                val dialerPkg = readDefaultDialerPackageCached(ctx)
                 matchInstalledPackage(dialerPkg, visible)?.let { return it }
             }
             DefaultAppRole.SMS -> {
-                val smsPkg = safeSystemCall {
-                    Telephony.Sms.getDefaultSmsPackage(ctx)
-                }.getOrNull()
+                val smsPkg = readDefaultSmsPackageCached(ctx)
                 matchInstalledPackage(smsPkg, visible)?.let { return it }
             }
             else -> Unit
@@ -211,7 +249,7 @@ open class DefaultAppResolver(
         )
         DefaultAppRole.CALENDAR -> listOf(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALENDAR),
-            Intent(Intent.ACTION_VIEW, Uri.parse("content://com.android.calendar/time/")),
+            Intent(Intent.ACTION_VIEW, Uri.parse(buildCalendarTimeUriString(System.currentTimeMillis()))),
         )
         DefaultAppRole.GALLERY -> listOf(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY),
@@ -281,6 +319,11 @@ open class DefaultAppResolver(
     }
 
     companion object {
+        internal const val DEFAULT_ROLE_CACHE_TTL_MS: Long = 30_000L
+
+        internal fun buildCalendarTimeUriString(nowEpochMs: Long = System.currentTimeMillis()): String =
+            "content://com.android.calendar/time/${nowEpochMs.coerceAtLeast(0L)}"
+
         internal val DOCK_PRIORITY_ROLES: List<DefaultAppRole> = listOf(
             DefaultAppRole.DIALER,
             DefaultAppRole.SMS,
@@ -515,6 +558,8 @@ open class DefaultAppResolver(
             val lower = packageName.lowercase(Locale.ROOT)
             return lower == "android" ||
                 lower == "com.android.intentresolver" ||
+                lower == "com.google.android.intentresolver" ||
+                lower.endsWith(".intentresolver") ||
                 lower.startsWith("com.android.internal.")
         }
 

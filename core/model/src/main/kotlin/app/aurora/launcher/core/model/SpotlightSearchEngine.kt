@@ -44,12 +44,18 @@ data class SpotlightResults(
 object SpotlightSearchEngine {
     private val DIACRITICS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val WORD_SPLIT_REGEX = Regex("[\\s._\\-/]+|(?<=[a-z])(?=[A-Z])")
+    private val WHITESPACE_SPLIT_REGEX = Regex("\\s+")
+    private val SETTING_TITLE_SPLIT_REGEX = Regex("[\\s&/_\\-]+")
     private val GENERIC_SETTING_TOKENS = setOf("setting", "settings", "pengaturan", "setelan", "system", "sistem")
 
     private val UNIT_CONVERSION_REGEX = Regex(
         """^([+-]?[0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z°]+)\s+(?:to|ke|in|dalam|as|->|=)\s+([a-zA-Z°]+)$""",
         RegexOption.IGNORE_CASE,
     )
+    private val DIRECT_UNIT_CONVERSION_REGEX = Regex(
+        """^([+-]?[0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z°]+)\s+([a-zA-Z°]+)$""",
+    )
+    private val PLAIN_NUMBER_REGEX = Regex("""^[+-]?[0-9]+(?:\.[0-9]+)?$""")
 
     private val PERCENT_OF_REGEX = Regex(
         """^([0-9]+(?:\.[0-9]+)?)\s*%\s*(?:of|dari|\*)\s*([0-9]+(?:\.[0-9]+)?)$""",
@@ -195,17 +201,13 @@ object SpotlightSearchEngine {
             )
             .map { it.first }
 
-        val hiddenPackagesByUser = apps.asSequence()
-            .filter { it.isHidden }
-            .map { it.key.packageName to it.key.userSerial }
-            .toSet()
         val visiblePackagesByUser = visibleApps.asSequence()
             .map { it.key.packageName to it.key.userSerial }
             .toSet()
 
         val scoredShortcuts = shortcuts.mapNotNull { item ->
             val pkgUser = item.shortcut.packageName to item.shortcut.userSerial
-            if (pkgUser in hiddenPackagesByUser && pkgUser !in visiblePackagesByUser) {
+            if (pkgUser !in visiblePackagesByUser) {
                 return@mapNotNull null
             }
             val score = scoreShortcutMatch(normalizedQuery, item)
@@ -222,9 +224,14 @@ object SpotlightSearchEngine {
             matchesQuickSetting(normalizedQuery, action)
         }
 
-        val matchedContacts = contacts.filter { contact ->
-            scoreMatch(normalizedQuery, contact.displayName, 0) > 0
-        }
+        val matchedContacts = contacts
+            .asSequence()
+            .filter { contact -> contact.displayName.isNotBlank() && contact.lookupUri.isNotBlank() }
+            .distinctBy { it.id }
+            .sortedByDescending { contact ->
+                scoreMatch(normalizedQuery, contact.displayName, 0)
+            }
+            .toList()
 
         return SpotlightResults(
             query = trimmed,
@@ -269,7 +276,7 @@ object SpotlightSearchEngine {
         val trimmed = query.trim()
         val match = UNIT_CONVERSION_REGEX.find(trimmed)
             ?: run {
-                val directMatch = Regex("""^([+-]?[0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z°]+)\s+([a-zA-Z°]+)$""").find(trimmed)
+                val directMatch = DIRECT_UNIT_CONVERSION_REGEX.find(trimmed)
                 if (directMatch != null) {
                     val u1 = directMatch.groupValues[2].lowercase(Locale.ROOT)
                     val u2 = directMatch.groupValues[3].lowercase(Locale.ROOT)
@@ -366,7 +373,7 @@ object SpotlightSearchEngine {
         if (!hasDigits || !hasOperator) return null
 
         // Reject plain numbers with unary signs (e.g. phone codes "+62", negative numbers "-5")
-        if (sanitized.matches(Regex("""^[+-]?[0-9]+(?:\.[0-9]+)?$"""))) {
+        if (PLAIN_NUMBER_REGEX.matches(sanitized)) {
             return null
         }
 
@@ -536,9 +543,9 @@ object SpotlightSearchEngine {
         if (normTitle.contains(normalizedQuery) || normKeywords.any { it.contains(normalizedQuery) }) {
             return true
         }
-        val queryTokens = normalizedQuery.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val queryTokens = normalizedQuery.split(WHITESPACE_SPLIT_REGEX).filter { it.isNotEmpty() }
         if (queryTokens.size < 2) return false
-        val titleWords = normTitle.split(Regex("[\\s&/_\\-]+")).filter { it.isNotEmpty() }
+        val titleWords = normTitle.split(SETTING_TITLE_SPLIT_REGEX).filter { it.isNotEmpty() }
         val specificTerms = normKeywords + titleWords
         var matchedSpecific = false
         for (token in queryTokens) {

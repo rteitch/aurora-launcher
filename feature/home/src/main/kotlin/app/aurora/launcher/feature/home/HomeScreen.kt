@@ -27,7 +27,6 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -241,6 +240,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import java.io.File
+import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -262,7 +262,9 @@ import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.GlassSurface
 import app.aurora.launcher.core.designsystem.IconOverridePickerDialog
+import app.aurora.launcher.core.designsystem.AuroraSystemClockBatteryState
 import app.aurora.launcher.core.designsystem.LocalAuroraPalette
+import app.aurora.launcher.core.designsystem.LocalAuroraSystemClockBattery
 import app.aurora.launcher.core.designsystem.LocalEditJiggleAngle
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperDockBackdrop
@@ -309,13 +311,15 @@ import app.aurora.launcher.core.platform.DefaultAppResolver
 import app.aurora.launcher.core.platform.DepthTiltState
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.SystemWallpaperPreviewInfo
-import app.aurora.launcher.core.platform.WallpaperGateway
 import app.aurora.launcher.core.platform.rememberAppIcon
 import app.aurora.launcher.core.platform.rememberShortcutIcon
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -338,6 +342,11 @@ private class HomeDragOverlayState {
     var previewDesktopCell by mutableStateOf<DragPreviewDesktopCell?>(null)
     var previewDockRank by mutableStateOf<Int?>(null)
 
+    // Hover-merge state lives here (not in HomeScreen root locals) so hover changes never recompose the root.
+    var hoveredItemId by mutableStateOf<ItemId?>(null)
+    var hoverStartTimeMs by mutableStateOf(0L)
+    var isHoverHaloActive by mutableStateOf(false)
+
     fun startDrag(
         pointerWindowPos: Offset,
         grabOffset: Offset,
@@ -348,6 +357,13 @@ private class HomeDragOverlayState {
         this.draggedSizePx = itemSizePx
         this.previewDesktopCell = null
         this.previewDockRank = null
+        clearHover()
+    }
+
+    fun clearHover() {
+        hoveredItemId = null
+        hoverStartTimeMs = 0L
+        isHoverHaloActive = false
     }
 
     fun clear() {
@@ -356,6 +372,7 @@ private class HomeDragOverlayState {
         draggedSizePx = Size.Zero
         previewDesktopCell = null
         previewDockRank = null
+        clearHover()
     }
 }
 
@@ -388,19 +405,17 @@ private fun LayoutCoordinates?.safeBoundsInWindow(): Rect? =
 private fun LayoutCoordinates?.safePositionInWindow(): Offset =
     this?.takeIf { it.isAttached }?.positionInWindow() ?: Offset.Zero
 
-private data class HomeClockBatteryState(
-    val epochMinute: Long,
-    val batteryPercent: Int?,
-)
-
 @Composable
-private fun rememberLiveClockAndBattery(context: Context): HomeClockBatteryState {
+private fun rememberLiveClockAndBattery(context: Context): State<AuroraSystemClockBatteryState> {
     val lifecycleOwner = LocalLifecycleOwner.current
-    var clockState by remember {
+    val clockState = remember {
         mutableStateOf(
-            HomeClockBatteryState(
+            AuroraSystemClockBatteryState(
                 epochMinute = System.currentTimeMillis() / 60_000L,
+                epochDay = LocalDate.now().toEpochDay(),
                 batteryPercent = null,
+                isCharging = false,
+                refreshNonce = 0,
             ),
         )
     }
@@ -410,14 +425,29 @@ private fun rememberLiveClockAndBattery(context: Context): HomeClockBatteryState
         var registered = false
         var lifecycleActive = false
 
-        fun updateFromBatteryIntent(intent: Intent?) {
+        fun parseBattery(intent: Intent?): Pair<Int?, Boolean> {
             val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
             val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-            if (level >= 0 && scale > 0) {
-                val pct = ((level * 100f) / scale.toFloat()).roundToInt().coerceIn(0, 100)
-                if (clockState.batteryPercent != pct) {
-                    clockState = clockState.copy(batteryPercent = pct)
-                }
+            val pct = if (level >= 0 && scale > 0) {
+                ((level * 100f) / scale.toFloat()).roundToInt().coerceIn(0, 100)
+            } else {
+                clockState.value.batteryPercent
+            }
+            val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = if (status >= 0) {
+                status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL
+            } else {
+                clockState.value.isCharging
+            }
+            return pct to charging
+        }
+
+        fun updateFromBatteryIntent(intent: Intent?) {
+            val (pct, charging) = parseBattery(intent)
+            val cur = clockState.value
+            if (cur.batteryPercent != pct || cur.isCharging != charging) {
+                clockState.value = cur.copy(batteryPercent = pct, isCharging = charging)
             }
         }
 
@@ -425,15 +455,29 @@ private fun rememberLiveClockAndBattery(context: Context): HomeClockBatteryState
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 when (intent?.action) {
                     Intent.ACTION_BATTERY_CHANGED -> updateFromBatteryIntent(intent)
-                    Intent.ACTION_TIME_TICK,
+                    Intent.ACTION_TIME_TICK -> {
+                        val nowMinute = System.currentTimeMillis() / 60_000L
+                        val nowDay = LocalDate.now().toEpochDay()
+                        val cur = clockState.value
+                        if (cur.epochMinute != nowMinute || cur.epochDay != nowDay) {
+                            clockState.value = cur.copy(
+                                epochMinute = nowMinute,
+                                epochDay = nowDay,
+                            )
+                        }
+                    }
                     Intent.ACTION_TIME_CHANGED,
                     Intent.ACTION_TIMEZONE_CHANGED,
                     Intent.ACTION_DATE_CHANGED,
                     -> {
                         val nowMinute = System.currentTimeMillis() / 60_000L
-                        if (clockState.epochMinute != nowMinute || intent.action != Intent.ACTION_TIME_TICK) {
-                            clockState = clockState.copy(epochMinute = nowMinute)
-                        }
+                        val nowDay = LocalDate.now().toEpochDay()
+                        val cur = clockState.value
+                        clockState.value = cur.copy(
+                            epochMinute = nowMinute,
+                            epochDay = nowDay,
+                            refreshNonce = cur.refreshNonce + 1,
+                        )
                     }
                 }
             }
@@ -459,15 +503,22 @@ private fun rememberLiveClockAndBattery(context: Context): HomeClockBatteryState
             }.getOrNull()
             registered = true
             val nowMinute = System.currentTimeMillis() / 60_000L
-            val level = stickyBattery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-            val scale = stickyBattery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-            val pct = if (level >= 0 && scale > 0) {
-                ((level * 100f) / scale.toFloat()).roundToInt().coerceIn(0, 100)
-            } else {
-                clockState.batteryPercent
-            }
-            if (clockState.epochMinute != nowMinute || clockState.batteryPercent != pct) {
-                clockState = HomeClockBatteryState(epochMinute = nowMinute, batteryPercent = pct)
+            val nowDay = LocalDate.now().toEpochDay()
+            val (pct, charging) = parseBattery(stickyBattery)
+            val cur = clockState.value
+            if (
+                cur.epochMinute != nowMinute ||
+                cur.epochDay != nowDay ||
+                cur.batteryPercent != pct ||
+                cur.isCharging != charging
+            ) {
+                clockState.value = cur.copy(
+                    epochMinute = nowMinute,
+                    epochDay = nowDay,
+                    batteryPercent = pct,
+                    isCharging = charging,
+                    refreshNonce = cur.refreshNonce + 1,
+                )
             }
         }
 
@@ -643,6 +694,11 @@ fun HomeScreen(
         }
     }
     val showAppLibrary = state.settings.showAppLibraryPage
+    val smartHeaderPageId = if (state.settings.showSmartHeaderOnPage1) {
+        workspacePages.firstOrNull()?.id
+    } else {
+        null
+    }
     val defaultHomePageIndex = remember(workspacePages, state.settings.defaultHomePageId) {
         workspacePages.indexOfFirst { it.id.value == state.settings.defaultHomePageId }
             .takeIf { it >= 0 } ?: 0
@@ -653,21 +709,11 @@ fun HomeScreen(
     var hasInitializedPage by remember { mutableStateOf(false) }
 
     var settledOnAppLibrary by remember { mutableStateOf(false) }
-    val isCurrentPageFocusList by remember(
-        pagerState,
-        state.settings.homeLayoutStyle,
-        isEditMode,
-        configuration.screenWidthDp,
-        configuration.screenHeightDp,
-    ) {
-        derivedStateOf {
-            !isEditMode &&
-                state.settings.homeLayoutStyle == HomeLayoutStyle.FOCUS_LIST &&
-                pagerState.currentPage == 0 &&
-                !ViewportClassifier.isLandscapeCompactHeight(
-                    screenWidthDp = configuration.screenWidthDp,
-                    screenHeightDp = configuration.screenHeightDp,
-                )
+    LaunchedEffect(isEditMode, workspacePages.size) {
+        if (isEditMode && workspacePages.isNotEmpty() && pagerState.currentPage >= workspacePages.size) {
+            settledOnAppLibrary = false
+            onAppLibraryPageChanged(false)
+            pagerState.scrollToPage(workspacePages.lastIndex.coerceAtLeast(0))
         }
     }
     val appLibraryPrewarmState = remember { AppLibraryPrewarmState() }
@@ -767,6 +813,7 @@ fun HomeScreen(
         if (homeButtonSignal > 0) {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
+            viewModel.dismissQuickActions()
             quickSheetState.showQuickCustomizeSheet = false
             quickSheetState.showQuickWallpaperSheet = false
             showPageManagement = false
@@ -821,9 +868,6 @@ fun HomeScreen(
 
     // Pointer drag & layout tracking: isolated state + plain refs keep 120fps drag free of root recompositions.
     val dragOverlayState = remember { HomeDragOverlayState() }
-    var hoveredItemId by remember { mutableStateOf<ItemId?>(null) }
-    var hoverStartTimeMs by remember { mutableStateOf(0L) }
-    var isHoverHaloActive by remember { mutableStateOf(false) }
     var qaAnchorBounds by remember { mutableStateOf<Rect?>(null) }
     val gridCoordsByPageRef = remember { HashMap<Int, LayoutCoordinates>() }
     val dockCoordsRef = remember { PlainRef<LayoutCoordinates?>(null) }
@@ -832,10 +876,11 @@ fun HomeScreen(
     val pageIndicatorCoordsRef = remember { PlainRef<LayoutCoordinates?>(null) }
     val smartHeaderCoordsRef = remember { PlainRef<LayoutCoordinates?>(null) }
     val homeRootCoordsRef = remember { PlainRef<LayoutCoordinates?>(null) }
-    val dockOriginInRootRef = remember { PlainRef(Offset.Zero) }
+    val dockOriginInRootState = remember { mutableStateOf(Offset.Zero) }
     val desktopItemCoordsRef = remember { HashMap<ItemId, Triple<PageId, WorkspaceItem, LayoutCoordinates>>() }
     val dockItemCoordsRef = remember { HashMap<ItemId, Pair<WorkspaceItem, LayoutCoordinates>>() }
     val edgeScrollJobRef = remember { PlainRef<Job?>(null) }
+    val rootWindowWidthPxRef = remember { PlainRef(0f) }
     val rootWindowHeightPxRef = remember { PlainRef(0f) }
     val lastDroppedItemIdRef = remember { PlainRef<ItemId?>(null) }
     val lastDroppedTimeMsRef = remember { PlainRef(0L) }
@@ -893,9 +938,6 @@ fun HomeScreen(
             smartHeaderCoordsRef.value = null
             edgeScrollJobRef.value?.cancel()
             edgeScrollJobRef.value = null
-            hoveredItemId = null
-            hoverStartTimeMs = 0L
-            isHoverHaloActive = false
             dragOverlayState.clear()
         }
     }
@@ -913,14 +955,17 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(hoveredItemId, hoverStartTimeMs) {
-        if (hoveredItemId != null && hoverStartTimeMs > 0L) {
-            delay(280L)
-            isHoverHaloActive = true
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        } else {
-            isHoverHaloActive = false
-        }
+    LaunchedEffect(dragOverlayState) {
+        snapshotFlow { dragOverlayState.hoveredItemId to dragOverlayState.hoverStartTimeMs }
+            .collectLatest { (hoveredId, startMs) ->
+                if (hoveredId != null && startMs > 0L) {
+                    delay(280L)
+                    dragOverlayState.isHoverHaloActive = true
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                } else {
+                    dragOverlayState.isHoverHaloActive = false
+                }
+            }
     }
 
     val defaultFolderTitle = stringResource(R.string.folder_default_name)
@@ -970,7 +1015,7 @@ fun HomeScreen(
         return
     }
 
-    val liveClockAndBattery = rememberLiveClockAndBattery(homeContext)
+    val sharedClockBatteryState = rememberLiveClockAndBattery(homeContext)
 
     LaunchedEffect(pagerState, showAppLibrary, workspacePages.size) {
         if (!showAppLibrary) {
@@ -1210,6 +1255,7 @@ fun HomeScreen(
         val rootWidthPx = constraints.maxWidth
         val rootHeightPx = constraints.maxHeight
         val windowWidthPx = with(density) { maxWidth.toPx() }
+        rootWindowWidthPxRef.value = windowWidthPx
         rootWindowHeightPxRef.value = with(density) { maxHeight.toPx() }
         val safeInsetsPadding = safeAreaInsets.asPaddingValues()
         val safeWidthDp = (
@@ -1226,6 +1272,19 @@ fun HomeScreen(
             screenWidthDp = safeWidthDp.value.roundToInt(),
             screenHeightDp = safeHeightDp.value.roundToInt(),
         )
+        val isCurrentPageFocusList by remember(
+            pagerState,
+            state.settings.homeLayoutStyle,
+            isEditMode,
+            isLandscapeCompactHeight,
+        ) {
+            derivedStateOf {
+                !isEditMode &&
+                    state.settings.homeLayoutStyle == HomeLayoutStyle.FOCUS_LIST &&
+                    pagerState.currentPage == 0 &&
+                    !isLandscapeCompactHeight
+            }
+        }
         val dockMetrics = remember(
             safeWidthDp,
             safeHeightDp,
@@ -1258,25 +1317,22 @@ fun HomeScreen(
             homeLayoutStyle = state.settings.homeLayoutStyle,
         ) || (isEditMode && state.settings.homeLayoutStyle != HomeLayoutStyle.FOCUS_LIST)
         val customWallpaperPath = state.settings.customWallpaperPath
-        val customWallpaperValid = if (isCustomWallpaperAvailable != null) {
-            isCustomWallpaperAvailable
-        } else {
-            remember(customWallpaperPath) {
-                !customWallpaperPath.isNullOrBlank() &&
-                    runCatching { File(customWallpaperPath).isFile }.getOrDefault(false)
-            }
-        }
-        val resolvedSystemWallpaperIsLight = if (systemWallpaperIsLight != null) {
-            systemWallpaperIsLight
-        } else {
-            remember(homeContext, state.settings.wallpaperStyle, palette.isDark) {
-                if (state.settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER) {
-                    WallpaperGateway(context = homeContext).readSystemWallpaperIsLight() ?: !palette.isDark
-                } else {
+        var fallbackCustomWallpaperValid by remember(customWallpaperPath) { mutableStateOf(false) }
+        LaunchedEffect(isCustomWallpaperAvailable, customWallpaperPath) {
+            if (isCustomWallpaperAvailable == null) {
+                fallbackCustomWallpaperValid = if (customWallpaperPath.isNullOrBlank()) {
                     false
+                } else {
+                    withContext(Dispatchers.IO) {
+                        runCatching { File(customWallpaperPath).let { it.isFile && it.length() > 0L } }
+                            .getOrDefault(false)
+                    }
                 }
             }
         }
+        val customWallpaperValid = isCustomWallpaperAvailable ?: fallbackCustomWallpaperValid
+        val resolvedSystemWallpaperIsLight = systemWallpaperIsLight
+            ?: if (state.settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER) !palette.isDark else false
         val isLightHomeChrome = remember(
             state.settings.wallpaperStyle,
             state.settings.wallpaperDimAlpha,
@@ -1323,10 +1379,10 @@ fun HomeScreen(
 
         val latestWorkspace = rememberUpdatedState(state.workspace)
         val latestWorkspacePages = rememberUpdatedState(workspacePages)
+        val latestSmartHeaderPageId = rememberUpdatedState(smartHeaderPageId)
         val latestSettings = rememberUpdatedState(state.settings)
         val latestCatalogByKey = rememberUpdatedState(state.catalogByKey)
         val latestDockPlacement = rememberUpdatedState(dockMetrics.placement)
-        val latestTotalPagerPages = rememberUpdatedState(totalPagerPages)
         val latestWindowWidthPx = rememberUpdatedState(windowWidthPx)
         val latestOnShowMessage = rememberUpdatedState(onShowMessage)
         val hasOpenHomeOverlay = settledOnAppLibrary ||
@@ -1479,8 +1535,10 @@ fun HomeScreen(
                         var candidateOcc: ItemId? = null
                         if (dRect != null && dRect.contains(pointerPos)) {
                             if (activeDragged is WorkspaceItem.App) {
+                                val catalog = latestCatalogByKey.value
                                 for ((targetId, pair) in dockItemCoordsRef) {
                                     val targetItem = pair.first
+                                    if (targetItem is WorkspaceItem.App && catalog[targetItem.component]?.isHidden == true) continue
                                     val targetRect = pair.second.safeBoundsInWindow() ?: continue
                                     if (!canMergeHoverTarget(activeDragged, targetItem)) continue
                                     val coreMarginX = targetRect.width * 0.16f
@@ -1504,23 +1562,38 @@ fun HomeScreen(
                             val tx = (relX / cellPxW).toInt().coerceIn(0, gridCols - 1)
                             val ty = (relY / cellPxH).toInt().coerceIn(0, gridRows - 1)
                             val curPage = wsPages.getOrNull(pagerState.currentPage)
+                            val catalog = latestCatalogByKey.value
                             val occItem = curPage?.items?.firstOrNull { other ->
+                                if (other is WorkspaceItem.App && catalog[other.component]?.isHidden == true) {
+                                    return@firstOrNull false
+                                }
                                 if (!canMergeHoverTarget(activeDragged, other)) return@firstOrNull false
                                 val b = GridOccupancyEngine.itemDesktopBounds(other) ?: return@firstOrNull false
                                 val (osx, osy) = GridOccupancyEngine.itemSpan(other)
                                 tx in b.first until (b.first + osx) && ty in b.second until (b.second + osy)
                             }
-                            val centerDistX = abs((relX % cellPxW) - cellPxW / 2f) / cellPxW
-                            val centerDistY = abs((relY % cellPxH) - cellPxH / 2f) / cellPxH
-                            if (occItem != null && centerDistX < 0.32f && centerDistY < 0.32f) {
-                                candidateOcc = occItem.id
+                            if (occItem != null) {
+                                val b = GridOccupancyEngine.itemDesktopBounds(occItem)
+                                if (b != null) {
+                                    val (osx, osy) = GridOccupancyEngine.itemSpan(occItem)
+                                    val totalW = (osx * cellPxW).coerceAtLeast(1f)
+                                    val totalH = (osy * cellPxH).coerceAtLeast(1f)
+                                    val centerX = (b.first + osx / 2f) * cellPxW
+                                    val centerY = (b.second + osy / 2f) * cellPxH
+                                    val centerDistX = abs(relX - centerX) / totalW
+                                    val centerDistY = abs(relY - centerY) / totalH
+                                    val threshold = if (osx > 1 || osy > 1) 0.34f else 0.32f
+                                    if (centerDistX < threshold && centerDistY < threshold) {
+                                        candidateOcc = occItem.id
+                                    }
+                                }
                             }
                         }
 
-                        if (candidateOcc != hoveredItemId) {
-                            hoveredItemId = candidateOcc
-                            hoverStartTimeMs = if (candidateOcc != null) System.currentTimeMillis() else 0L
-                            isHoverHaloActive = false
+                        if (candidateOcc != dragOverlayState.hoveredItemId) {
+                            dragOverlayState.hoveredItemId = candidateOcc
+                            dragOverlayState.hoverStartTimeMs = if (candidateOcc != null) System.currentTimeMillis() else 0L
+                            dragOverlayState.isHoverHaloActive = false
                         }
 
                         var nextPreviewDesktop: DragPreviewDesktopCell? = null
@@ -1558,10 +1631,14 @@ fun HomeScreen(
                                     }
                                     val clampedX = anchorX.coerceIn(0f, gRect.width - 1f)
                                     val clampedY = anchorY.coerceIn(0f, gRect.height - 1f)
+                                    val isSmartHeaderProtected = curPage.id == latestSmartHeaderPageId.value &&
+                                        latestSettings.value.showSmartHeaderOnPage1 &&
+                                        rows > 1
+                                    val minTy = if (isSmartHeaderProtected) 1 else 0
                                     val maxTx = (cols - sx).coerceAtLeast(0)
-                                    val maxTy = (rows - sy).coerceAtLeast(0)
+                                    val maxTy = (rows - sy).coerceAtLeast(minTy)
                                     val tx = (clampedX / cellPxW).toInt().coerceIn(0, maxTx)
-                                    val ty = (clampedY / cellPxH).toInt().coerceIn(0, maxTy)
+                                    val ty = (clampedY / cellPxH).toInt().coerceIn(minTy, maxTy)
                                     nextPreviewDesktop = DragPreviewDesktopCell(
                                         pageId = curPage.id,
                                         cellX = tx,
@@ -1642,8 +1719,17 @@ fun HomeScreen(
 
                                 val wsPages = latestWorkspacePages.value
                                 val curWindowW = latestWindowWidthPx.value
+                                val dRect = if (latestSettings.value.showDock) dockCoordsRef.value.safeBoundsInWindow() else null
+                                val pointerOverDock = dRect != null && dRect.contains(currentWindowPos)
+                                val isRightEdgeDwell = if (pointerOverDock) {
+                                    false
+                                } else if (latestDockPlacement.value == DockPlacement.END && dRect != null) {
+                                    currentWindowPos.x in (dRect.left - edgeThresholdPx)..dRect.left
+                                } else {
+                                    currentWindowPos.x >= curWindowW - edgeThresholdPx
+                                }
                                 // Screen-edge dwell turns pages or appends a new page when dragging past the last page.
-                                if (currentWindowPos.x <= edgeThresholdPx && pagerState.currentPage > 0) {
+                                if (!pointerOverDock && currentWindowPos.x <= edgeThresholdPx && pagerState.currentPage > 0) {
                                     if (edgeScrollJobRef.value?.isActive != true) {
                                         edgeScrollJobRef.value = scope.launch {
                                             delay(400L)
@@ -1654,7 +1740,7 @@ fun HomeScreen(
                                             )
                                         }
                                     }
-                                } else if (currentWindowPos.x >= curWindowW - edgeThresholdPx) {
+                                } else if (isRightEdgeDwell) {
                                     if (pagerState.currentPage < wsPages.lastIndex) {
                                         if (edgeScrollJobRef.value?.isActive != true) {
                                             edgeScrollJobRef.value = scope.launch {
@@ -1693,11 +1779,11 @@ fun HomeScreen(
 
                         if (emptySwipeStarted) {
                             val threshold = 36.dp.toPx()
-                            val totalPages = latestTotalPagerPages.value
-                            if (totalDx < -threshold && pagerState.currentPage < totalPages - 1) {
+                            val maxWorkspacePageIdx = latestWorkspacePages.value.lastIndex.coerceAtLeast(0)
+                            if (totalDx < -threshold && pagerState.currentPage < maxWorkspacePageIdx) {
                                 scope.launch {
                                     pagerState.animateScrollToPage(
-                                        pagerState.currentPage + 1,
+                                        (pagerState.currentPage + 1).coerceAtMost(maxWorkspacePageIdx),
                                         animationSpec = AuroraMotion.pagerFlingSnapSpec(),
                                     )
                                 }
@@ -1713,12 +1799,9 @@ fun HomeScreen(
                             edgeScrollJobRef.value?.cancel()
                             val dRect = if (latestSettings.value.showDock) dockCoordsRef.value.safeBoundsInWindow() else null
                             val gRect = gridCoordsByPageRef[pagerState.currentPage].safeBoundsInWindow()
-                            val hoverId = hoveredItemId
+                            val hoverId = dragOverlayState.hoveredItemId
                             val grabOffset = dragOverlayState.grabOffset
                             val finalWindowPos = releaseWindowPos ?: dragOverlayState.pointerWindowPos
-                            hoveredItemId = null
-                            hoverStartTimeMs = 0L
-                            isHoverHaloActive = false
                             dragOverlayState.clear()
 
                             val ws = latestWorkspace.value
@@ -1758,10 +1841,14 @@ fun HomeScreen(
                                         }
                                         val clampedX = anchorX.coerceIn(0f, gRect.width - 1f)
                                         val clampedY = anchorY.coerceIn(0f, gRect.height - 1f)
+                                        val isSmartHeaderProtected = curPage.id == latestSmartHeaderPageId.value &&
+                                            latestSettings.value.showSmartHeaderOnPage1 &&
+                                            rows > 1
+                                        val minTy = if (isSmartHeaderProtected) 1 else 0
                                         val maxTx = (cols - sx).coerceAtLeast(0)
-                                        val maxTy = (rows - sy).coerceAtLeast(0)
+                                        val maxTy = (rows - sy).coerceAtLeast(minTy)
                                         val tx = (clampedX / cellPxW).toInt().coerceIn(0, maxTx)
-                                        val ty = (clampedY / cellPxH).toInt().coerceIn(0, maxTy)
+                                        val ty = (clampedY / cellPxH).toInt().coerceIn(minTy, maxTy)
                                         DropTarget.DesktopCell(curPage.id, tx, ty)
                                     } else {
                                         null
@@ -1791,7 +1878,9 @@ fun HomeScreen(
                                     defaultFolderTitle = effectiveFolderTitle,
                                     onRejected = {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        latestOnShowMessage.value(fullNotice)
                                     },
+                                    smartHeaderPageId = latestSmartHeaderPageId.value,
                                 )
                             } else {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1805,9 +1894,6 @@ fun HomeScreen(
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         if (dragStarted) {
                             edgeScrollJobRef.value?.cancel()
-                            hoveredItemId = null
-                            hoverStartTimeMs = 0L
-                            isHoverHaloActive = false
                             dragOverlayState.clear()
                             viewModel.cancelDrag()
                         }
@@ -1819,7 +1905,12 @@ fun HomeScreen(
             Modifier
         }
 
-        val sharedJiggleAngle: State<Float>? = if (isEditMode && !reduceMotion) {
+        val jiggleActive = showEditChrome &&
+            !reduceMotion &&
+            !showSortSheet &&
+            !quickSheetState.showQuickWallpaperSheet &&
+            !quickSheetState.showQuickCustomizeSheet
+        val sharedJiggleAngle: State<Float>? = if (jiggleActive) {
             val sharedJiggleTransition = rememberInfiniteTransition(label = "sharedEditJiggle")
             sharedJiggleTransition.animateFloat(
                 initialValue = -1.5f,
@@ -1834,7 +1925,10 @@ fun HomeScreen(
             null
         }
 
-        CompositionLocalProvider(LocalEditJiggleAngle provides sharedJiggleAngle) {
+        CompositionLocalProvider(
+            LocalEditJiggleAngle provides sharedJiggleAngle,
+            LocalAuroraSystemClockBattery provides sharedClockBatteryState,
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2004,7 +2098,7 @@ fun HomeScreen(
                                 depthTiltYProvider = effectiveTiltYProvider,
                                 compactHeader = safeHeightDp < 640.dp,
                                 homeButtonSignal = homeButtonSignal,
-                                clockAndBattery = liveClockAndBattery,
+                                clockAndBatteryState = sharedClockBatteryState,
                                 onLaunchApp = { item, bounds ->
                                     val entry = state.catalogByKey[item.component]
                                     if (item.orphanSinceEpochMs != null && entry == null) {
@@ -2115,7 +2209,7 @@ fun HomeScreen(
                                         },
                                     )
                                     .fillMaxSize()
-                                    .clipToBounds()
+                                    .then(if (isEditMode) Modifier else Modifier.clipToBounds())
                                     .onGloballyPositioned { coords ->
                                         gridCoordsByPageRef[pageIndex] = coords
                                     },
@@ -2135,7 +2229,7 @@ fun HomeScreen(
                                     val showGridLabels = slot.showLabels
                                     key(item.id.value) {
                                         val isBeingDragged = activeDrag?.draggedItemId == item.id
-                                        val isHoverTarget = hoveredItemId == item.id && !isBeingDragged
+                                        val isWidgetItem = item is WorkspaceItem.Widget || item is WorkspaceItem.WidgetStack
 
                                         val a11yActions = remember(item.id, isEditMode, state.settings.desktopLocked) {
                                             listOf(
@@ -2143,7 +2237,13 @@ fun HomeScreen(
                                                     if (state.settings.desktopLocked) {
                                                         onShowMessage(lockedNotice)
                                                     } else {
-                                                        viewModel.moveItemByAccessibility(item, -1, 0, defaultFolderTitle)
+                                                        viewModel.moveItemByAccessibility(
+                                                            itemId = item.id,
+                                                            dx = -1,
+                                                            dy = 0,
+                                                            defaultFolderTitle = defaultFolderTitle,
+                                                            smartHeaderPageId = latestSmartHeaderPageId.value,
+                                                        )
                                                     }
                                                     true
                                                 },
@@ -2151,7 +2251,13 @@ fun HomeScreen(
                                                     if (state.settings.desktopLocked) {
                                                         onShowMessage(lockedNotice)
                                                     } else {
-                                                        viewModel.moveItemByAccessibility(item, 1, 0, defaultFolderTitle)
+                                                        viewModel.moveItemByAccessibility(
+                                                            itemId = item.id,
+                                                            dx = 1,
+                                                            dy = 0,
+                                                            defaultFolderTitle = defaultFolderTitle,
+                                                            smartHeaderPageId = latestSmartHeaderPageId.value,
+                                                        )
                                                     }
                                                     true
                                                 },
@@ -2159,7 +2265,13 @@ fun HomeScreen(
                                                     if (state.settings.desktopLocked) {
                                                         onShowMessage(lockedNotice)
                                                     } else {
-                                                        viewModel.moveItemByAccessibility(item, 0, -1, defaultFolderTitle)
+                                                        viewModel.moveItemByAccessibility(
+                                                            itemId = item.id,
+                                                            dx = 0,
+                                                            dy = -1,
+                                                            defaultFolderTitle = defaultFolderTitle,
+                                                            smartHeaderPageId = latestSmartHeaderPageId.value,
+                                                        )
                                                     }
                                                     true
                                                 },
@@ -2167,7 +2279,13 @@ fun HomeScreen(
                                                     if (state.settings.desktopLocked) {
                                                         onShowMessage(lockedNotice)
                                                     } else {
-                                                        viewModel.moveItemByAccessibility(item, 0, 1, defaultFolderTitle)
+                                                        viewModel.moveItemByAccessibility(
+                                                            itemId = item.id,
+                                                            dx = 0,
+                                                            dy = 1,
+                                                            defaultFolderTitle = defaultFolderTitle,
+                                                            smartHeaderPageId = latestSmartHeaderPageId.value,
+                                                        )
                                                     }
                                                     true
                                                 },
@@ -2176,9 +2294,10 @@ fun HomeScreen(
                                                         onShowMessage(lockedNotice)
                                                     } else {
                                                         viewModel.moveItemToNextPageByAccessibility(
-                                                            item = item,
+                                                            itemId = item.id,
                                                             defaultFolderTitle = defaultFolderTitle,
                                                             onLimitReached = { onShowMessage(pageMaxLimitNotice) },
+                                                            smartHeaderPageId = latestSmartHeaderPageId.value,
                                                         )
                                                     }
                                                     true
@@ -2229,32 +2348,46 @@ fun HomeScreen(
                                         val isJustDropped = item.id == lastDroppedItemIdRef.value &&
                                             (System.currentTimeMillis() - lastDroppedTimeMsRef.value) < 600L
                                         val snapPositionImmediately = reduceMotion || isGridResized || isJustDropped
-                                        val positionAnimSpec: AnimationSpec<Float> = remember(snapPositionImmediately) {
-                                            if (snapPositionImmediately) snap() else AuroraMotion.snappySpring()
+                                        val shouldAnimatePosition = isEditMode && !snapPositionImmediately
+                                        val animatedOffsetX = if (shouldAnimatePosition) {
+                                            animateFloatAsState(
+                                                targetValue = targetOffsetX,
+                                                animationSpec = AuroraMotion.snappySpring(),
+                                                label = "gridItemX",
+                                            )
+                                        } else {
+                                            null
                                         }
-                                        val animatedOffsetX = animateFloatAsState(
-                                            targetValue = targetOffsetX,
-                                            animationSpec = positionAnimSpec,
-                                            label = "gridItemX",
-                                        )
-                                        val animatedOffsetY = animateFloatAsState(
-                                            targetValue = targetOffsetY,
-                                            animationSpec = positionAnimSpec,
-                                            label = "gridItemY",
-                                        )
+                                        val animatedOffsetY = if (shouldAnimatePosition) {
+                                            animateFloatAsState(
+                                                targetValue = targetOffsetY,
+                                                animationSpec = AuroraMotion.snappySpring(),
+                                                label = "gridItemY",
+                                            )
+                                        } else {
+                                            null
+                                        }
 
-                                        val itemDragLayerModifier = Modifier.graphicsLayer {
-                                            if (snapPositionImmediately) {
-                                                translationX = 0f
-                                                translationY = 0f
-                                            } else {
-                                                translationX = (animatedOffsetX.value - targetOffsetX).dp.toPx()
-                                                translationY = (animatedOffsetY.value - targetOffsetY).dp.toPx()
+                                        val itemDragLayerModifier = if (isEditMode || isBeingDragged) {
+                                            Modifier.graphicsLayer {
+                                                if (animatedOffsetX == null || animatedOffsetY == null) {
+                                                    translationX = 0f
+                                                    translationY = 0f
+                                                } else {
+                                                    translationX = (animatedOffsetX.value - targetOffsetX).dp.toPx()
+                                                    translationY = (animatedOffsetY.value - targetOffsetY).dp.toPx()
+                                                }
+                                                alpha = if (isBeingDragged) 0.28f else 1f
+                                                val hoverScale = if (!isBeingDragged && dragOverlayState.hoveredItemId == item.id) {
+                                                    if (isWidgetItem) 1.04f else 1.12f
+                                                } else {
+                                                    1f
+                                                }
+                                                scaleX = hoverScale
+                                                scaleY = hoverScale
                                             }
-                                            alpha = if (isBeingDragged) 0.28f else 1f
-                                            val hoverScale = if (isHoverTarget) 1.12f else 1f
-                                            scaleX = hoverScale
-                                            scaleY = hoverScale
+                                        } else {
+                                            Modifier
                                         }
 
                                         Box(
@@ -2268,19 +2401,13 @@ fun HomeScreen(
                                                 }
                                                 .then(itemDragLayerModifier),
                                         ) {
-                                            if (isHoverTarget) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(slot.hoverHaloSizeDp)
-                                                        .border(
-                                                            width = 2.dp,
-                                                            color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.94f else 0.72f),
-                                                            shape = SquircleShape.Default,
-                                                        )
-                                                        .background(
-                                                            color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.20f else 0.12f),
-                                                            shape = SquircleShape.Default,
-                                                        ),
+                                            if (isEditMode && !isWidgetItem) {
+                                                ItemHoverHaloOverlay(
+                                                    itemId = item.id,
+                                                    isBeingDragged = isBeingDragged,
+                                                    dragOverlayState = dragOverlayState,
+                                                    haloSizeDp = slot.hoverHaloSizeDp,
+                                                    isWidget = false,
                                                 )
                                             }
                                             when (item) {
@@ -2407,8 +2534,15 @@ fun HomeScreen(
                                                 }
 
                                                 is WorkspaceItem.Folder -> {
+                                                    val visibleFolder = remember(item, state.catalogByKey) {
+                                                        item.copy(
+                                                            children = item.children.filter {
+                                                                state.catalogByKey[it.component]?.isHidden != true
+                                                            },
+                                                        )
+                                                    }
                                                     folderTileSlot(
-                                                        item,
+                                                        visibleFolder,
                                                         iconDp,
                                                         showGridLabels,
                                                         isEditMode,
@@ -2458,6 +2592,15 @@ fun HomeScreen(
                                                             .padding(4.dp),
                                                     )
                                                 }
+                                            }
+                                            if (isEditMode && isWidgetItem) {
+                                                ItemHoverHaloOverlay(
+                                                    itemId = item.id,
+                                                    isBeingDragged = isBeingDragged,
+                                                    dragOverlayState = dragOverlayState,
+                                                    haloSizeDp = slot.hoverHaloSizeDp,
+                                                    isWidget = true,
+                                                )
                                             }
                                         }
                                     }
@@ -2520,7 +2663,7 @@ fun HomeScreen(
                                             parallaxFractionProvider = effectiveParallaxProvider,
                                             depthTiltXProvider = effectiveTiltXProvider,
                                             depthTiltYProvider = effectiveTiltYProvider,
-                                            clockAndBattery = liveClockAndBattery,
+                                            clockAndBatteryState = sharedClockBatteryState,
                                             compact = thumbMetrics.headerHeightDp < 132f,
                                             modifier = Modifier
                                                 .widthIn(max = HomeLayoutMetricsCalculator.TABLET_SMART_GLANCE_MAX_WIDTH_DP.dp)
@@ -2602,9 +2745,9 @@ fun HomeScreen(
                                     val iconDp = cellMetrics.iconSizeDp.dp
                                     val showGridLabels = cellMetrics.showLabels
 
-                                    val showSmartHeader = pageIndex == 0 &&
+                                    val showSmartHeader = page.id == smartHeaderPageId &&
                                         state.settings.showSmartHeaderOnPage1 &&
-                                        page.items.none { item ->
+                                        visiblePageItems.none { item ->
                                             val b = desktopCoords(item) ?: return@none false
                                             b.y == 0
                                         }
@@ -2646,7 +2789,7 @@ fun HomeScreen(
                                                 parallaxFractionProvider = effectiveParallaxProvider,
                                                 depthTiltXProvider = effectiveTiltXProvider,
                                                 depthTiltYProvider = effectiveTiltYProvider,
-                                                clockAndBattery = liveClockAndBattery,
+                                                clockAndBatteryState = sharedClockBatteryState,
                                                 showInlineSearchBar = !showBottomSearchPill,
                                                 onOpenSearch = { launchSpotlight() },
                                                 isEditMode = isEditMode,
@@ -2810,8 +2953,8 @@ fun HomeScreen(
                     }
                 }
             }
-            val dockOriginProvider: () -> Offset = remember(dockOriginInRootRef) {
-                { dockOriginInRootRef.value }
+            val dockOriginProvider: () -> Offset = remember(dockOriginInRootState) {
+                { dockOriginInRootState.value }
             }
 
             val dockBlurRadiusDp = if (
@@ -2875,7 +3018,6 @@ fun HomeScreen(
                 val dockItem = visibleDockItems.getOrNull(slotIdx)
                 key(dockItem?.id?.value ?: -(slotIdx + 1L)) {
                     val isDockBeingDragged = activeDrag?.draggedItemId == dockItem?.id
-                    val isDockHoverTarget = dockItem != null && hoveredItemId == dockItem.id && !isDockBeingDragged
                     val dockSlotCoordsRef = remember(dockItem?.id) { PlainRef<LayoutCoordinates?>(null) }
                     if (dockItem != null) {
                         DisposableEffect(dockItem.id) {
@@ -2934,10 +3076,13 @@ fun HomeScreen(
                                 }
                             }
                             .then(
-                                if (isEditMode || isDockBeingDragged || isDockHoverTarget) {
+                                if (isEditMode || isDockBeingDragged) {
                                     Modifier.graphicsLayer {
                                         alpha = if (isDockBeingDragged) 0.28f else 1f
-                                        val hoverScale = if (isDockHoverTarget) 1.12f else 1f
+                                        val isHover = dockItem != null &&
+                                            !isDockBeingDragged &&
+                                            dragOverlayState.hoveredItemId == dockItem.id
+                                        val hoverScale = if (isHover) 1.12f else 1f
                                         scaleX = hoverScale
                                         scaleY = hoverScale
                                     }
@@ -2946,22 +3091,10 @@ fun HomeScreen(
                                 },
                             ),
                     ) {
-                        if (isDockHoverTarget) {
-                            Box(
-                                modifier = Modifier
-                                    .size(dockIconDp + 10.dp)
-                                    .border(
-                                        width = 2.dp,
-                                        color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.94f else 0.72f),
-                                        shape = SquircleShape.Default,
-                                    )
-                                    .background(
-                                        color = palette.accent.copy(alpha = if (isHoverHaloActive) 0.22f else 0.12f),
-                                        shape = SquircleShape.Default,
-                                    ),
-                            )
-                        } else if (isEditMode) {
-                            DockSlotDropPreview(
+                        if (isEditMode) {
+                            DockSlotHoverOrPreviewOverlay(
+                                dockItemId = dockItem?.id,
+                                isBeingDragged = isDockBeingDragged,
                                 slotIdx = slotIdx,
                                 iconSize = dockIconDp,
                                 dragOverlayState = dragOverlayState,
@@ -3092,8 +3225,15 @@ fun HomeScreen(
                             }
 
                             is WorkspaceItem.Folder -> {
+                                val visibleDockFolder = remember(dockItem, state.catalogByKey) {
+                                    dockItem.copy(
+                                        children = dockItem.children.filter {
+                                            state.catalogByKey[it.component]?.isHidden != true
+                                        },
+                                    )
+                                }
                                 folderTileSlot(
-                                    dockItem,
+                                    visibleDockFolder,
                                     dockIconDp,
                                     showDockLabels,
                                     isEditMode,
@@ -3217,7 +3357,7 @@ fun HomeScreen(
                                 .onGloballyPositioned { coords ->
                                     dockCoordsRef.value = coords
                                     val rootCoords = homeRootCoordsRef.value
-                                    dockOriginInRootRef.value = if (rootCoords != null && rootCoords.isAttached && coords.isAttached) {
+                                    dockOriginInRootState.value = if (rootCoords != null && rootCoords.isAttached && coords.isAttached) {
                                         rootCoords.localPositionOf(coords, Offset.Zero)
                                     } else {
                                         coords.positionInWindow() - rootCoords.safePositionInWindow()
@@ -3332,7 +3472,7 @@ fun HomeScreen(
                                     .onGloballyPositioned { coords ->
                                         dockCoordsRef.value = coords
                                         val rootCoords = homeRootCoordsRef.value
-                                        dockOriginInRootRef.value = if (rootCoords != null && rootCoords.isAttached && coords.isAttached) {
+                                        dockOriginInRootState.value = if (rootCoords != null && rootCoords.isAttached && coords.isAttached) {
                                             rootCoords.localPositionOf(coords, Offset.Zero)
                                         } else {
                                             coords.positionInWindow() - rootCoords.safePositionInWindow()
@@ -3369,9 +3509,16 @@ fun HomeScreen(
 
         // Zero-layout-pass floating ghost preview + static edge gesture exclusion while dragging
         if (activeDrag != null) {
-            val draggedItem = remember(activeDrag.draggedItemId, state.workspace) {
-                state.workspace.pages.flatMap { it.items }.firstOrNull { it.id == activeDrag.draggedItemId }
+            val draggedItem = remember(activeDrag.draggedItemId, state.workspace, state.catalogByKey) {
+                val raw = state.workspace.pages.flatMap { it.items }.firstOrNull { it.id == activeDrag.draggedItemId }
                     ?: state.workspace.dockItems.firstOrNull { it.id == activeDrag.draggedItemId }
+                if (raw is WorkspaceItem.Folder) {
+                    raw.copy(
+                        children = raw.children.filter { state.catalogByKey[it.component]?.isHidden != true },
+                    )
+                } else {
+                    raw
+                }
             }
             val draggedAppEntry = activeDrag.sourceComponent?.let { state.catalogByKey[it] }
             FloatingDragGhostOverlay(
@@ -3477,21 +3624,38 @@ fun HomeScreen(
                 val cardWidthDp = minOf(296.dp, (configuration.screenWidthDp - 24).coerceAtLeast(256).dp)
                 val cardWidthPx = with(density) { cardWidthDp.toPx() }
                 val marginPx = with(density) { 16.dp.toPx() }
-                val maxClampedX = (screenWidthPx - cardWidthPx - marginPx).coerceAtLeast(marginPx)
-                val clampedX = if (anchor != null) {
-                    (anchor.center.x - cardWidthPx / 2f).coerceIn(marginPx, maxClampedX)
+                val safeInsetsPaddingQa = safeAreaInsets.asPaddingValues()
+                val safeStartPx = with(density) { safeInsetsPaddingQa.calculateStartPadding(layoutDirection).toPx() }
+                val safeEndPx = with(density) { safeInsetsPaddingQa.calculateEndPadding(layoutDirection).toPx() }
+                val safeTopPx = with(density) { safeInsetsPaddingQa.calculateTopPadding().toPx() }
+                val safeBottomPx = with(density) { safeInsetsPaddingQa.calculateBottomPadding().toPx() }
+                val effectiveWindowWidthPx = if (rootWindowWidthPxRef.value > 0f) {
+                    rootWindowWidthPxRef.value
                 } else {
-                    (screenWidthPx - cardWidthPx) / 2f
+                    screenWidthPx
+                }
+                val minClampedX = safeStartPx + marginPx
+                val maxClampedX = (effectiveWindowWidthPx - safeEndPx - cardWidthPx - marginPx)
+                    .coerceAtLeast(minClampedX)
+                val clampedX = if (anchor != null) {
+                    (anchor.center.x - cardWidthPx / 2f).coerceIn(minClampedX, maxClampedX)
+                } else {
+                    (safeStartPx + ((effectiveWindowWidthPx - safeStartPx - safeEndPx - cardWidthPx) / 2f))
+                        .coerceIn(minClampedX, maxClampedX)
                 }
 
                 val isLowerHalf = anchor != null && anchor.center.y > effectiveWindowHeightPx * 0.52f
+                val maxSafeHeightPx = (effectiveWindowHeightPx - safeTopPx - safeBottomPx - marginPx * 2f)
+                    .coerceAtLeast(1f)
                 val maxPopupHeightDp = with(density) {
-                    val availablePx = when {
-                        anchor == null -> effectiveWindowHeightPx - marginPx * 4f
-                        isLowerHalf -> anchor.top - marginPx * 2f
-                        else -> effectiveWindowHeightPx - anchor.bottom - marginPx * 2f
-                    }.coerceIn(180.dp.toPx(), 496.dp.toPx())
-                    availablePx.toDp()
+                    val rawAvailablePx = when {
+                        anchor == null -> maxSafeHeightPx
+                        isLowerHalf -> anchor.top - safeTopPx - marginPx
+                        else -> effectiveWindowHeightPx - safeBottomPx - anchor.bottom - marginPx
+                    }
+                    val upperBoundPx = minOf(496.dp.toPx(), maxSafeHeightPx)
+                    val lowerBoundPx = minOf(180.dp.toPx(), upperBoundPx)
+                    rawAvailablePx.coerceIn(lowerBoundPx, upperBoundPx).toDp()
                 }
                 val popupShape = RoundedCornerShape(AuroraRadii.card)
                 val dividerColor = palette.outline.copy(alpha = 0.20f)
@@ -3510,7 +3674,7 @@ fun HomeScreen(
                                     .align(Alignment.BottomStart)
                                     .offset {
                                         val bottomDist = (effectiveWindowHeightPx - anchor.top + with(density) { 8.dp.toPx() })
-                                            .coerceAtLeast(marginPx)
+                                            .coerceAtLeast(safeBottomPx + marginPx)
                                             .roundToInt()
                                         IntOffset(clampedX.roundToInt(), -bottomDist)
                                     }
@@ -3519,7 +3683,7 @@ fun HomeScreen(
                                     .align(Alignment.TopStart)
                                     .offset {
                                         val topDist = (anchor.bottom + with(density) { 8.dp.toPx() })
-                                            .coerceAtLeast(marginPx)
+                                            .coerceAtLeast(safeTopPx + marginPx)
                                             .roundToInt()
                                         IntOffset(clampedX.roundToInt(), topDist)
                                     }
@@ -3857,19 +4021,21 @@ fun HomeScreen(
         }
     }
 
-    // Uninstall confirmation protected by filterTouchesWhenObscured (section 11.3)
+    // Uninstall confirmation protected by filterTouchesWhenObscured on the Dialog window itself (section 11.3)
     val uninstallPair = uninstallConfirmTarget
-    val hostView = LocalView.current
-    DisposableEffect(uninstallPair != null) {
-        val prev = hostView.filterTouchesWhenObscured
-        if (uninstallPair != null) hostView.filterTouchesWhenObscured = true
-        onDispose { hostView.filterTouchesWhenObscured = prev }
-    }
     if (uninstallPair != null) {
         AlertDialog(
             onDismissRequest = { uninstallConfirmTarget = null },
             title = { Text(stringResource(R.string.quick_action_uninstall_confirm_title, uninstallPair.second)) },
-            text = { Text(stringResource(R.string.quick_action_uninstall_confirm_body)) },
+            text = {
+                val dialogView = LocalView.current
+                DisposableEffect(dialogView) {
+                    val prev = dialogView.filterTouchesWhenObscured
+                    dialogView.filterTouchesWhenObscured = true
+                    onDispose { dialogView.filterTouchesWhenObscured = prev }
+                }
+                Text(stringResource(R.string.quick_action_uninstall_confirm_body))
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -3950,19 +4116,29 @@ fun HomeScreen(
                     }
 
                     if (selectedMovePage != null) {
+                        val moveMinRow = if (
+                            selectedMovePage.id == smartHeaderPageId &&
+                            state.settings.showSmartHeaderOnPage1 &&
+                            state.workspace.gridSpec.rows > 1
+                        ) {
+                            1
+                        } else {
+                            0
+                        }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                         ) {
-                            for (r in 0 until state.workspace.gridSpec.rows) {
+                            for (r in moveMinRow until state.workspace.gridSpec.rows) {
                                 for (c in 0 until state.workspace.gridSpec.columns) {
                                     val cellCd = stringResource(R.string.a11y_move_cell_cd, c + 1, r + 1)
                                     OutlinedButton(
                                         onClick = {
                                             viewModel.moveItemToExplicitDestination(
-                                                movingItem.id,
-                                                DropTarget.DesktopCell(selectedMovePage.id, c, r),
-                                                defaultFolderTitle,
+                                                itemId = movingItem.id,
+                                                target = DropTarget.DesktopCell(selectedMovePage.id, c, r),
+                                                defaultFolderTitle = defaultFolderTitle,
+                                                smartHeaderPageId = smartHeaderPageId,
                                             )
                                             moveDialogTarget = null
                                         },
@@ -3980,13 +4156,26 @@ fun HomeScreen(
                         }
                     }
 
-                    if (showDock && movingItem !is WorkspaceItem.Widget && movingItem !is WorkspaceItem.WidgetStack) {
+                    val isMovingItemInDock = state.workspace.dockItems.any { it.id == movingItem.id }
+                    val isDockAtCapacity = state.workspace.dockItems.size >= state.workspace.gridSpec.dockSlots
+                    if (
+                        showDock &&
+                        !isMovingItemInDock &&
+                        movingItem !is WorkspaceItem.Widget &&
+                        movingItem !is WorkspaceItem.WidgetStack
+                    ) {
                         Button(
                             onClick = {
+                                val targetRank = if (isDockAtCapacity) {
+                                    (state.workspace.dockItems.size - 1).coerceAtLeast(0)
+                                } else {
+                                    state.workspace.dockItems.size
+                                }
                                 viewModel.moveItemToExplicitDestination(
-                                    movingItem.id,
-                                    DropTarget.DockSlot(state.workspace.dockItems.size),
-                                    defaultFolderTitle,
+                                    itemId = movingItem.id,
+                                    target = DropTarget.DockSlot(targetRank),
+                                    defaultFolderTitle = defaultFolderTitle,
+                                    smartHeaderPageId = smartHeaderPageId,
                                 )
                                 moveDialogTarget = null
                             },
@@ -4000,7 +4189,13 @@ fun HomeScreen(
                                 .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
                                 .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
-                            Text(stringResource(R.string.a11y_move_to_dock))
+                            Text(
+                                if (isDockAtCapacity) {
+                                    "Move / Swap to Dock"
+                                } else {
+                                    stringResource(R.string.a11y_move_to_dock)
+                                },
+                            )
                         }
                     }
                 }
@@ -4200,9 +4395,14 @@ fun HomeScreen(
                     onShowMessage(lockedNotice)
                 } else if (activeSortPage != null) {
                     lastDroppedItemIdRef.value = null
-                    viewModel.sortCurrentPage(activeSortPage.id, order) { changed ->
-                        onShowMessage(if (changed) sortAppliedNotice else sortUnchangedNotice)
-                    }
+                    viewModel.sortCurrentPage(
+                        pageId = activeSortPage.id,
+                        order = order,
+                        onResult = { changed ->
+                            onShowMessage(if (changed) sortAppliedNotice else sortUnchangedNotice)
+                        },
+                        smartHeaderPageId = smartHeaderPageId,
+                    )
                 }
             },
             onTidyAllPages = {
@@ -4211,11 +4411,84 @@ fun HomeScreen(
                     onShowMessage(lockedNotice)
                 } else {
                     lastDroppedItemIdRef.value = null
-                    viewModel.packWorkspace()
-                    onShowMessage(sortAppliedNotice)
+                    viewModel.packWorkspace(
+                        smartHeaderPageId = smartHeaderPageId,
+                        onResult = { changed ->
+                            onShowMessage(if (changed) sortAppliedNotice else sortUnchangedNotice)
+                        },
+                    )
                 }
             },
             onDismiss = { showSortSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun ItemHoverHaloOverlay(
+    itemId: ItemId,
+    isBeingDragged: Boolean,
+    dragOverlayState: HomeDragOverlayState,
+    haloSizeDp: Dp,
+    isWidget: Boolean,
+) {
+    if (!isBeingDragged && dragOverlayState.hoveredItemId == itemId) {
+        val palette = AuroraTheme.palette
+        val haloActive = dragOverlayState.isHoverHaloActive
+        val haloShape = if (isWidget) RoundedCornerShape(AuroraRadii.card) else SquircleShape.Default
+        val haloModifier = if (isWidget) {
+            Modifier
+                .zIndex(2f)
+                .fillMaxSize()
+                .padding(4.dp)
+        } else {
+            Modifier.size(haloSizeDp)
+        }
+        Box(
+            modifier = haloModifier
+                .border(
+                    width = 2.dp,
+                    color = palette.accent.copy(alpha = if (haloActive) 0.94f else 0.72f),
+                    shape = haloShape,
+                )
+                .background(
+                    color = palette.accent.copy(alpha = if (haloActive) 0.20f else 0.12f),
+                    shape = haloShape,
+                ),
+        )
+    }
+}
+
+@Composable
+private fun DockSlotHoverOrPreviewOverlay(
+    dockItemId: ItemId?,
+    isBeingDragged: Boolean,
+    slotIdx: Int,
+    iconSize: Dp,
+    dragOverlayState: HomeDragOverlayState,
+) {
+    val isDockHoverTarget = dockItemId != null && !isBeingDragged && dragOverlayState.hoveredItemId == dockItemId
+    if (isDockHoverTarget) {
+        val palette = AuroraTheme.palette
+        val haloActive = dragOverlayState.isHoverHaloActive
+        Box(
+            modifier = Modifier
+                .size(iconSize + 10.dp)
+                .border(
+                    width = 2.dp,
+                    color = palette.accent.copy(alpha = if (haloActive) 0.94f else 0.72f),
+                    shape = SquircleShape.Default,
+                )
+                .background(
+                    color = palette.accent.copy(alpha = if (haloActive) 0.22f else 0.12f),
+                    shape = SquircleShape.Default,
+                ),
+        )
+    } else {
+        DockSlotDropPreview(
+            slotIdx = slotIdx,
+            iconSize = iconSize,
+            dragOverlayState = dragOverlayState,
         )
     }
 }
@@ -4474,8 +4747,10 @@ private fun AnimatedVisibilityScope.EditModeSortSheet(
         if (state == EnterExitState.Visible) 0.28f else 0f
     }
 
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
     Box(
@@ -4491,7 +4766,7 @@ private fun AnimatedVisibilityScope.EditModeSortSheet(
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { ev ->
-                if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                if (isVisible && (ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
                     if (ev.type == KeyEventType.KeyDown) onDismiss()
                     true
                 } else {
@@ -4579,6 +4854,7 @@ private fun AnimatedVisibilityScope.EditModeSortSheet(
                     )
                 }
                 IconButton(
+                    enabled = isVisible,
                     onClick = onDismiss,
                     modifier = Modifier
                         .size(AuroraSpacing.minTouchTarget)
@@ -4597,24 +4873,28 @@ private fun AnimatedVisibilityScope.EditModeSortSheet(
                 icon = Icons.Outlined.SortByAlpha,
                 title = stringResource(R.string.edit_sort_az_title),
                 description = stringResource(R.string.edit_sort_az_desc),
+                enabled = isVisible,
                 onClick = { onSelectSortOrder(PageSortOrder.NAME_ASC) },
             )
             EditModeSortOptionRow(
                 icon = Icons.Outlined.SortByAlpha,
                 title = stringResource(R.string.edit_sort_za_title),
                 description = stringResource(R.string.edit_sort_za_desc),
+                enabled = isVisible,
                 onClick = { onSelectSortOrder(PageSortOrder.NAME_DESC) },
             )
             EditModeSortOptionRow(
                 icon = Icons.Outlined.Apps,
                 title = stringResource(R.string.edit_sort_category_title),
                 description = stringResource(R.string.edit_sort_category_desc),
+                enabled = isVisible,
                 onClick = { onSelectSortOrder(PageSortOrder.CATEGORY) },
             )
             EditModeSortOptionRow(
                 icon = Icons.Outlined.AutoAwesome,
                 title = stringResource(R.string.edit_sort_compact_title),
                 description = stringResource(R.string.edit_sort_compact_desc),
+                enabled = isVisible,
                 onClick = { onSelectSortOrder(PageSortOrder.COMPACT_GAPS) },
             )
 
@@ -4629,6 +4909,7 @@ private fun AnimatedVisibilityScope.EditModeSortSheet(
                 title = stringResource(R.string.edit_sort_tidy_all_title),
                 description = stringResource(R.string.edit_sort_tidy_all_desc),
                 emphasizeAccent = false,
+                enabled = isVisible,
                 onClick = onTidyAllPages,
             )
 
@@ -4643,6 +4924,7 @@ private fun EditModeSortOptionRow(
     title: String,
     description: String,
     emphasizeAccent: Boolean = true,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
@@ -4663,7 +4945,7 @@ private fun EditModeSortOptionRow(
             .background(palette.surfaceVariant)
             .border(0.75.dp, palette.outline.copy(alpha = 0.25f), rowShape)
             .auroraFocusRing(rowShape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = AuroraSpacing.sm, vertical = 10.dp),
     ) {
         Box(
@@ -5568,20 +5850,16 @@ private fun tryStartHomeUtilityIntent(context: Context, intent: Intent): Boolean
     }.getOrDefault(false)
 }
 
-private fun openClockApp(context: Context) {
-    if (tryStartHomeUtilityIntent(context, DefaultAppResolver(context).createClockLaunchIntent())) return
-    if (tryStartHomeUtilityIntent(context, Intent(AlarmClock.ACTION_SHOW_ALARMS))) return
-    if (tryStartHomeUtilityIntent(context, Intent(AlarmClock.ACTION_SHOW_TIMERS))) return
-
+private fun buildClockFallbackIntents(context: Context): List<Intent> {
     val pm = context.packageManager
+    val candidates = mutableListOf<Intent>()
     val alarmPkg = runCatching {
         pm.resolveActivity(Intent(AlarmClock.ACTION_SET_ALARM), PackageManager.MATCH_DEFAULT_ONLY)
             ?.activityInfo
             ?.packageName
     }.getOrNull()
     if (!alarmPkg.isNullOrBlank()) {
-        val launchIntent = runCatching { pm.getLaunchIntentForPackage(alarmPkg) }.getOrNull()
-        if (launchIntent != null && tryStartHomeUtilityIntent(context, launchIntent)) return
+        runCatching { pm.getLaunchIntentForPackage(alarmPkg) }.getOrNull()?.let { candidates.add(it) }
     }
 
     val knownClockPackages = listOf(
@@ -5598,47 +5876,52 @@ private fun openClockApp(context: Context) {
         "com.hihonor.deskclock",
     )
     for (pkg in knownClockPackages) {
-        val launchIntent = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()
-        if (launchIntent != null && tryStartHomeUtilityIntent(context, launchIntent)) return
+        runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()?.let { candidates.add(it) }
     }
 
-    val launcherActivities = runCatching {
-        pm.queryIntentActivities(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
-            0,
-        )
-    }.getOrDefault(emptyList())
-    val clockCandidate = launcherActivities.firstOrNull { info ->
-        val pkg = info.activityInfo?.packageName?.lowercase(Locale.US).orEmpty()
-        pkg.contains("deskclock") || pkg.contains("clockpackage") || pkg.contains("alarmclock") || pkg.endsWith(".clock")
+    if (candidates.isEmpty()) {
+        val launcherActivities = runCatching {
+            pm.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+                0,
+            )
+        }.getOrDefault(emptyList())
+        val clockCandidate = launcherActivities.firstOrNull { info ->
+            val pkg = info.activityInfo?.packageName?.lowercase(Locale.US).orEmpty()
+            pkg.contains("deskclock") || pkg.contains("clockpackage") || pkg.contains("alarmclock") || pkg.endsWith(".clock")
+        }
+        if (clockCandidate?.activityInfo != null) {
+            candidates.add(
+                Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setClassName(clockCandidate.activityInfo.packageName, clockCandidate.activityInfo.name),
+            )
+        }
     }
-    if (clockCandidate?.activityInfo != null) {
-        val directIntent = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-            .setClassName(clockCandidate.activityInfo.packageName, clockCandidate.activityInfo.name)
-        if (tryStartHomeUtilityIntent(context, directIntent)) return
+    return candidates
+}
+
+private suspend fun openClockApp(context: Context) {
+    val primaryIntent = withContext(Dispatchers.IO) {
+        DefaultAppResolver(context).createClockLaunchIntent()
+    }
+    if (tryStartHomeUtilityIntent(context, primaryIntent)) return
+    if (tryStartHomeUtilityIntent(context, Intent(AlarmClock.ACTION_SHOW_ALARMS))) return
+    if (tryStartHomeUtilityIntent(context, Intent(AlarmClock.ACTION_SHOW_TIMERS))) return
+
+    val fallbackCandidates = withContext(Dispatchers.IO) {
+        buildClockFallbackIntents(context)
+    }
+    for (candidate in fallbackCandidates) {
+        if (tryStartHomeUtilityIntent(context, candidate)) return
     }
 
     tryStartHomeUtilityIntent(context, Intent(Settings.ACTION_DATE_SETTINGS))
 }
 
-private fun openCalendarApp(context: Context) {
-    if (tryStartHomeUtilityIntent(context, DefaultAppResolver(context).createCalendarLaunchIntent())) return
-    val selectorIntent = Intent.makeMainSelectorActivity(
-        Intent.ACTION_MAIN,
-        Intent.CATEGORY_APP_CALENDAR,
-    )
-    if (tryStartHomeUtilityIntent(context, selectorIntent)) return
-
-    val timeUriIntent = Intent(
-        Intent.ACTION_VIEW,
-        Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}"),
-    )
-    if (tryStartHomeUtilityIntent(context, timeUriIntent)) return
-
-    if (tryStartHomeUtilityIntent(context, Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI))) return
-
+private fun buildCalendarFallbackIntents(context: Context): List<Intent> {
     val pm = context.packageManager
+    val candidates = mutableListOf<Intent>()
     val resolvedPkg = runCatching {
         pm.resolveActivity(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALENDAR),
@@ -5646,8 +5929,7 @@ private fun openCalendarApp(context: Context) {
         )?.activityInfo?.packageName
     }.getOrNull()
     if (!resolvedPkg.isNullOrBlank()) {
-        val launchIntent = runCatching { pm.getLaunchIntentForPackage(resolvedPkg) }.getOrNull()
-        if (launchIntent != null && tryStartHomeUtilityIntent(context, launchIntent)) return
+        runCatching { pm.getLaunchIntentForPackage(resolvedPkg) }.getOrNull()?.let { candidates.add(it) }
     }
 
     val knownCalendarPackages = listOf(
@@ -5665,25 +5947,55 @@ private fun openCalendarApp(context: Context) {
         "com.hihonor.calendar",
     )
     for (pkg in knownCalendarPackages) {
-        val launchIntent = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()
-        if (launchIntent != null && tryStartHomeUtilityIntent(context, launchIntent)) return
+        runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()?.let { candidates.add(it) }
     }
 
-    val launcherActivities = runCatching {
-        pm.queryIntentActivities(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
-            0,
-        )
-    }.getOrDefault(emptyList())
-    val calendarCandidate = launcherActivities.firstOrNull { info ->
-        val pkg = info.activityInfo?.packageName?.lowercase(Locale.US).orEmpty()
-        pkg.contains("calendar")
+    if (candidates.isEmpty()) {
+        val launcherActivities = runCatching {
+            pm.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+                0,
+            )
+        }.getOrDefault(emptyList())
+        val calendarCandidate = launcherActivities.firstOrNull { info ->
+            val pkg = info.activityInfo?.packageName?.lowercase(Locale.US).orEmpty()
+            pkg.contains("calendar")
+        }
+        if (calendarCandidate?.activityInfo != null) {
+            candidates.add(
+                Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setClassName(calendarCandidate.activityInfo.packageName, calendarCandidate.activityInfo.name),
+            )
+        }
     }
-    if (calendarCandidate?.activityInfo != null) {
-        val directIntent = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-            .setClassName(calendarCandidate.activityInfo.packageName, calendarCandidate.activityInfo.name)
-        tryStartHomeUtilityIntent(context, directIntent)
+    return candidates
+}
+
+private suspend fun openCalendarApp(context: Context) {
+    val primaryIntent = withContext(Dispatchers.IO) {
+        DefaultAppResolver(context).createCalendarLaunchIntent()
+    }
+    if (tryStartHomeUtilityIntent(context, primaryIntent)) return
+    val selectorIntent = Intent.makeMainSelectorActivity(
+        Intent.ACTION_MAIN,
+        Intent.CATEGORY_APP_CALENDAR,
+    )
+    if (tryStartHomeUtilityIntent(context, selectorIntent)) return
+
+    val timeUriIntent = Intent(
+        Intent.ACTION_VIEW,
+        Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}"),
+    )
+    if (tryStartHomeUtilityIntent(context, timeUriIntent)) return
+
+    if (tryStartHomeUtilityIntent(context, Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI))) return
+
+    val fallbackCandidates = withContext(Dispatchers.IO) {
+        buildCalendarFallbackIntents(context)
+    }
+    for (candidate in fallbackCandidates) {
+        if (tryStartHomeUtilityIntent(context, candidate)) return
     }
 }
 
@@ -5785,10 +6097,11 @@ private fun SmartGlanceHeader(
     parallaxFractionProvider: (() -> Float)? = null,
     depthTiltXProvider: (() -> Float)? = null,
     depthTiltYProvider: (() -> Float)? = null,
-    clockAndBattery: HomeClockBatteryState? = null,
+    clockAndBatteryState: State<AuroraSystemClockBatteryState>? = null,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val headerScope = rememberCoroutineScope()
     val isCompact = layoutMode == SmartGlanceLayoutMode.COMPACT_ROW
     val isLandscapeViewport = configuration.screenWidthDp > configuration.screenHeightDp
     val dateSkeleton = remember(availableWidthDp, isCompact, showInlineSearchBar) {
@@ -5801,9 +6114,11 @@ private fun SmartGlanceHeader(
             )
         }
     }
-    val resolvedClockAndBattery = clockAndBattery ?: rememberLiveClockAndBattery(context)
+    val resolvedClockAndBattery = (
+        clockAndBatteryState ?: LocalAuroraSystemClockBattery.current ?: rememberLiveClockAndBattery(context)
+        ).value
     val locale = remember(configuration) { Locale.getDefault() }
-    val is24Hour = remember(configuration, resolvedClockAndBattery.epochMinute) {
+    val is24Hour = remember(configuration, resolvedClockAndBattery.epochMinute, resolvedClockAndBattery.refreshNonce) {
         AndroidDateFormat.is24HourFormat(context)
     }
     val timeFormatter = remember(locale, is24Hour) {
@@ -5813,7 +6128,12 @@ private fun SmartGlanceHeader(
         val pattern = AndroidDateFormat.getBestDateTimePattern(locale, dateSkeleton)
         DateTimeFormatter.ofPattern(pattern, locale)
     }
-    val (timeText, dateText) = remember(resolvedClockAndBattery.epochMinute, timeFormatter, dateFormatter) {
+    val (timeText, dateText) = remember(
+        resolvedClockAndBattery.epochMinute,
+        resolvedClockAndBattery.refreshNonce,
+        timeFormatter,
+        dateFormatter,
+    ) {
         val now = ZonedDateTime.now()
         timeFormatter.format(now) to dateFormatter.format(now)
     }
@@ -5828,12 +6148,12 @@ private fun SmartGlanceHeader(
 
     val openAlarms: () -> Unit = {
         if (!isEditMode) {
-            openClockApp(context)
+            headerScope.launch { openClockApp(context) }
         }
     }
     val openCalendar: () -> Unit = {
         if (!isEditMode) {
-            openCalendarApp(context)
+            headerScope.launch { openCalendarApp(context) }
         }
     }
 
@@ -6006,7 +6326,7 @@ private fun SmartGlanceHeader(
                     onClick = onDelete,
                     modifier = Modifier
                         .align(if (isCompact) Alignment.CenterStart else Alignment.TopStart)
-                        .offset(x = if (isCompact) (-4).dp else (-10).dp, y = if (isCompact) 0.dp else (-10).dp),
+                        .offset(x = if (isCompact) (-2).dp else (-4).dp, y = if (isCompact) 0.dp else (-4).dp),
                 )
             }
         }
@@ -6329,7 +6649,7 @@ private fun SmartGlanceHeader(
                 onClick = onDelete,
                 modifier = Modifier
                     .align(if (isCompact) Alignment.CenterStart else Alignment.TopStart)
-                    .offset(x = if (isCompact) (-4).dp else (-10).dp, y = if (isCompact) 0.dp else (-10).dp),
+                    .offset(x = if (isCompact) (-2).dp else (-4).dp, y = if (isCompact) 0.dp else (-4).dp),
             )
         }
     }
@@ -6419,6 +6739,7 @@ private fun PageManagementOverlay(
                 }
                 Spacer(Modifier.width(8.dp))
                 Button(
+                    enabled = isVisible,
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.accent,
@@ -6910,20 +7231,23 @@ private fun EditorialDepthClockHeader(
     parallaxFractionProvider: (() -> Float)? = null,
     depthTiltXProvider: (() -> Float)? = null,
     depthTiltYProvider: (() -> Float)? = null,
-    clockAndBattery: HomeClockBatteryState? = null,
+    clockAndBatteryState: State<AuroraSystemClockBatteryState>? = null,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
+    val headerScope = rememberCoroutineScope()
     val palette = AuroraTheme.palette
     val clampedFontScale = density.fontScale.coerceIn(1f, 2f)
     val baseClockSp = if (compact) 44f else 56f
     val adaptiveClockSp = (baseClockSp / (1f + (clampedFontScale - 1f) * 0.65f)).sp
     val adaptiveLineHeightSp = (adaptiveClockSp.value * 1.06f).sp
 
-    val resolvedClockAndBattery = clockAndBattery ?: rememberLiveClockAndBattery(context)
+    val resolvedClockAndBattery = (
+        clockAndBatteryState ?: LocalAuroraSystemClockBattery.current ?: rememberLiveClockAndBattery(context)
+        ).value
     val locale = remember(configuration) { Locale.getDefault() }
-    val is24Hour = remember(configuration, resolvedClockAndBattery.epochMinute) {
+    val is24Hour = remember(configuration, resolvedClockAndBattery.epochMinute, resolvedClockAndBattery.refreshNonce) {
         AndroidDateFormat.is24HourFormat(context)
     }
     val timeFormatter = remember(locale, is24Hour) {
@@ -6933,17 +7257,22 @@ private fun EditorialDepthClockHeader(
         val pattern = AndroidDateFormat.getBestDateTimePattern(locale, "EEEEMMMd")
         DateTimeFormatter.ofPattern(pattern, locale)
     }
-    val (timeText, dateText) = remember(resolvedClockAndBattery.epochMinute, timeFormatter, dateFormatter) {
+    val (timeText, dateText) = remember(
+        resolvedClockAndBattery.epochMinute,
+        resolvedClockAndBattery.refreshNonce,
+        timeFormatter,
+        dateFormatter,
+    ) {
         val now = ZonedDateTime.now()
         timeFormatter.format(now) to dateFormatter.format(now)
     }
     val batteryPercent = resolvedClockAndBattery.batteryPercent
 
     val openClockAppAction: () -> Unit = {
-        openClockApp(context)
+        headerScope.launch { openClockApp(context) }
     }
     val openCalendar: () -> Unit = {
-        openCalendarApp(context)
+        headerScope.launch { openCalendarApp(context) }
     }
 
     val isScrimMode = wallpaperLabelBackdropMode == WallpaperLabelBackdropMode.SCRIM_PILL
@@ -7166,7 +7495,7 @@ private fun FocusListPageContent(
     depthTiltXProvider: () -> Float,
     depthTiltYProvider: () -> Float,
     compactHeader: Boolean,
-    clockAndBattery: HomeClockBatteryState? = null,
+    clockAndBatteryState: State<AuroraSystemClockBatteryState>? = null,
     homeButtonSignal: Int = 0,
     onLaunchApp: (WorkspaceItem.App, Rect) -> Unit,
     onLaunchAppEntry: (AppEntry, Rect) -> Unit,
@@ -7269,7 +7598,7 @@ private fun FocusListPageContent(
             parallaxFractionProvider = parallaxFractionProvider,
             depthTiltXProvider = depthTiltXProvider,
             depthTiltYProvider = depthTiltYProvider,
-            clockAndBattery = clockAndBattery,
+            clockAndBatteryState = clockAndBatteryState,
             compact = compactHeader,
             modifier = Modifier
                 .fillMaxWidth()
@@ -7356,6 +7685,7 @@ private fun FocusListPageContent(
                                 letter = section.letter,
                                 backdropMode = wallpaperLabelBackdropMode,
                                 accentColor = chromeAccent,
+                                isLightHomeChrome = isLightHomeChrome,
                             )
                         }
                         items(
@@ -7706,8 +8036,11 @@ private fun FocusListPageContent(
                                             )
                                             .padding(horizontal = 10.dp, vertical = 4.dp),
                                     ) {
+                                        val visibleFolder = remember(item, visibleChildren) {
+                                            item.copy(children = visibleChildren)
+                                        }
                                         folderTileSlot(
-                                            item,
+                                            visibleFolder,
                                             44.dp,
                                             false,
                                             false,
@@ -7853,6 +8186,7 @@ private fun FocusListSectionLetterHeader(
     letter: String,
     backdropMode: WallpaperLabelBackdropMode,
     accentColor: Color,
+    isLightHomeChrome: Boolean = false,
 ) {
     when (backdropMode) {
         WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW -> {
@@ -7879,12 +8213,14 @@ private fun FocusListSectionLetterHeader(
         }
         WallpaperLabelBackdropMode.SCRIM_PILL -> {
             val pillShape = CircleShape
+            val pillBackground = if (isLightHomeChrome) Color(0xCCF6F5F0) else Color(0xB3141A24)
+            val pillBorder = if (isLightHomeChrome) Color(0x2E11161F) else Color.White.copy(alpha = 0.22f)
             Box(
                 modifier = Modifier
                     .padding(start = 10.dp, top = 10.dp, bottom = 2.dp)
                     .clip(pillShape)
-                    .background(Color(0xB3141A24))
-                    .border(0.75.dp, Color.White.copy(alpha = 0.22f), pillShape)
+                    .background(pillBackground)
+                    .border(0.75.dp, pillBorder, pillShape)
                     .padding(horizontal = 10.dp, vertical = 2.dp),
             ) {
                 Text(
@@ -8340,8 +8676,10 @@ private fun AnimatedVisibilityScope.HomeQuickCustomizeSheet(
         if (state == EnterExitState.Visible) 0.28f else 0f
     }
 
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
     Box(
@@ -8357,7 +8695,7 @@ private fun AnimatedVisibilityScope.HomeQuickCustomizeSheet(
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { ev ->
-                if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                if (isVisible && (ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
                     if (ev.type == KeyEventType.KeyDown) onDismiss()
                     true
                 } else {
@@ -8434,6 +8772,7 @@ private fun AnimatedVisibilityScope.HomeQuickCustomizeSheet(
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
+                    enabled = isVisible,
                     onClick = onDismiss,
                     modifier = Modifier
                         .size(44.dp)
@@ -8451,21 +8790,25 @@ private fun AnimatedVisibilityScope.HomeQuickCustomizeSheet(
             HomeQuickCustomizeActionRow(
                 icon = Icons.Outlined.Wallpaper,
                 label = stringResource(R.string.home_quick_wallpapers),
+                enabled = isVisible,
                 onClick = onOpenWallpapers,
             )
             HomeQuickCustomizeActionRow(
                 icon = Icons.Outlined.Widgets,
                 label = stringResource(R.string.home_quick_widgets),
+                enabled = isVisible,
                 onClick = onAddWidgets,
             )
             HomeQuickCustomizeActionRow(
                 icon = Icons.Outlined.Edit,
                 label = stringResource(R.string.home_quick_edit_layout),
+                enabled = isVisible,
                 onClick = onEnterEditMode,
             )
             HomeQuickCustomizeActionRow(
                 icon = Icons.Outlined.Settings,
                 label = stringResource(R.string.home_quick_settings),
+                enabled = isVisible,
                 onClick = onOpenSettings,
             )
 
@@ -8478,6 +8821,7 @@ private fun AnimatedVisibilityScope.HomeQuickCustomizeSheet(
 private fun HomeQuickCustomizeActionRow(
     icon: ImageVector,
     label: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
@@ -8492,7 +8836,7 @@ private fun HomeQuickCustomizeActionRow(
             .background(palette.surfaceVariant)
             .border(0.75.dp, palette.outline.copy(alpha = 0.25f), rowShape)
             .auroraFocusRing(rowShape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = AuroraSpacing.sm, vertical = 8.dp),
     ) {
         Box(
@@ -8567,7 +8911,8 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
         if (state == EnterExitState.Visible) 0.08f else 0f
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isVisible) {
+        if (!isVisible) return@LaunchedEffect
         runCatching { focusRequester.requestFocus() }
         val activeIdx = galleryItems.indexOf(settings.wallpaperStyle)
         if (activeIdx >= 0) {
@@ -8588,7 +8933,7 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { ev ->
-                if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                if (isVisible && (ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
                     if (ev.type == KeyEventType.KeyDown) onDismiss()
                     true
                 } else {
@@ -8666,6 +9011,7 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
                 )
                 Spacer(modifier = Modifier.width(AuroraSpacing.sm))
                 Button(
+                    enabled = isVisible,
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.accent,
@@ -8716,6 +9062,7 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
                         swatchColors = homeStylePresetSwatchColors(preset),
                         isLightSwatch = preset == LauncherStylePreset.DAYLIGHT_SILK,
                         selected = activeStylePreset == preset,
+                        enabled = isVisible,
                         onClick = {
                             onApplyStylePreset(preset, appliedNotice)
                             val wpIdx = galleryItems.indexOf(homeStylePresetWallpaper(preset))
@@ -8747,6 +9094,7 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
                             },
                         ),
                         selected = settings.wallpaperStyle == style,
+                        enabled = isVisible,
                         onClick = { onSelectWallpaperStyle(style) },
                     ) {
                         ProceduralWallpaperCanvas(
@@ -8790,6 +9138,7 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
                         label = stringResource(R.string.settings_wallpaper_system),
                         toneTag = liveBadgeLabel,
                         selected = settings.wallpaperStyle == WallpaperStyle.SYSTEM_WALLPAPER,
+                        enabled = isVisible,
                         onClick = { onSelectWallpaperStyle(WallpaperStyle.SYSTEM_WALLPAPER) },
                     ) {
                         Box(
@@ -8832,6 +9181,7 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 OutlinedButton(
+                    enabled = isVisible,
                     onClick = {
                         onSelectWallpaperStyle(WallpaperStyle.SYSTEM_WALLPAPER)
                         if (onOpenSystemWallpaperPicker != null) {
@@ -8858,6 +9208,7 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
                     )
                 }
                 OutlinedButton(
+                    enabled = isVisible,
                     onClick = {
                         onSelectWallpaperStyle(WallpaperStyle.SYSTEM_WALLPAPER)
                         if (onOpenLiveWallpaperPicker != null) {
@@ -8908,6 +9259,7 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
                     QuickStyleChip(
                         label = stringResource(resId),
                         selected = settings.homeLayoutStyle == layoutOption,
+                        enabled = isVisible,
                         onClick = { onSelectHomeLayoutStyle(layoutOption) },
                     )
                 }
@@ -8930,6 +9282,7 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
                     QuickStyleChip(
                         label = stringResource(resId),
                         selected = activeIconStyle == visualOption,
+                        enabled = isVisible,
                         onClick = { onSelectIconVisualStyle(visualOption) },
                     )
                 }
@@ -8945,6 +9298,7 @@ private fun QuickWallpaperPreviewCard(
     label: String,
     toneTag: String?,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     previewContent: @Composable () -> Unit,
 ) {
@@ -8960,6 +9314,7 @@ private fun QuickWallpaperPreviewCard(
             .auroraFocusRing(cardShape)
             .selectable(
                 selected = selected,
+                enabled = enabled,
                 role = Role.RadioButton,
                 onClick = onClick,
             )
@@ -9038,6 +9393,7 @@ private fun QuickWallpaperPreviewCard(
 private fun QuickStyleChip(
     label: String,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
@@ -9056,6 +9412,7 @@ private fun QuickStyleChip(
             .auroraFocusRing(chipShape)
             .selectable(
                 selected = selected,
+                enabled = enabled,
                 role = Role.RadioButton,
                 onClick = onClick,
             )
@@ -9102,6 +9459,7 @@ private fun QuickStylePresetChip(
     swatchColors: Pair<Color, Color>,
     isLightSwatch: Boolean,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
@@ -9145,6 +9503,7 @@ private fun QuickStylePresetChip(
             .auroraFocusRing(chipShape)
             .selectable(
                 selected = selected,
+                enabled = enabled,
                 role = Role.RadioButton,
                 onClick = onClick,
             )

@@ -172,4 +172,23 @@ class AppLibraryLayoutMetricsTest {
         assertEquals(5, resolveScrubberScrollIndex("M", indexMap))
         assertEquals(3, resolveScrubberScrollIndex("B", indexMap))
     }
+
+    @Test
+    fun `resolveCompactHeaderPlan guarantees at least 180dp for search pill across widths and font scales`() {
+        // Wide compact landscape phone (e.g. 800x360 minus insets = ~720dp): single row with title + >=180dp search pill
+        val wide = resolveCompactHeaderPlan(availableWidthDp = 720, hasCloseButton = true, fontScale = 1.0f)
+        assertFalse(wide.useTwoRowFallback)
+        assertTrue(wide.showTitle)
+        assertTrue(wide.maxTitleWidthDp >= 96)
+
+        // Medium compact landscape with localized title & 1.15x font scale: drops title to keep search pill >= 180dp
+        val medium = resolveCompactHeaderPlan(availableWidthDp = 450, hasCloseButton = true, fontScale = 1.15f)
+        assertFalse(medium.useTwoRowFallback)
+        assertFalse(medium.showTitle)
+
+        // Very narrow landscape / split screen with large font scale: falls back to 2-row compact header
+        val narrow = resolveCompactHeaderPlan(availableWidthDp = 380, hasCloseButton = true, fontScale = 1.3f)
+        assertTrue(narrow.useTwoRowFallback)
+        assertTrue(narrow.showTitle)
+    }
 }

@@ -9,6 +9,7 @@ import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.WorkspaceItem
+import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.LauncherAppsGateway
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -55,26 +56,38 @@ sealed interface LaunchAppResult {
 }
 
 @Singleton
-class LaunchAppUseCase @Inject constructor(
+class LaunchAppUseCase(
     private val appCatalogRepository: AppCatalogRepository,
     private val settingsRepository: LauncherSettingsRepository,
     private val launcherAppsGateway: LauncherAppsGateway,
     private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
+    private val isBiometricAvailable: (() -> Boolean)? = null,
 ) {
+    @Inject
+    constructor(
+        appCatalogRepository: AppCatalogRepository,
+        settingsRepository: LauncherSettingsRepository,
+        launcherAppsGateway: LauncherAppsGateway,
+        dispatchers: AuroraDispatchers,
+        biometricAuthGateway: BiometricAuthGateway,
+    ) : this(
+        appCatalogRepository = appCatalogRepository,
+        settingsRepository = settingsRepository,
+        launcherAppsGateway = launcherAppsGateway,
+        dispatchers = dispatchers,
+        isBiometricAvailable = { biometricAuthGateway.isAuthenticationAvailable() },
+    )
+
     private val recordScope = CoroutineScope(SupervisorJob() + dispatchers.io)
 
-    suspend fun prepareLaunch(
-        target: LaunchTarget,
-        bypassBiometric: Boolean = false,
-    ): LaunchAppResult {
-        val settings = settingsRepository.currentSettingsOrNull() ?: settingsRepository.settings.first()
+    private suspend fun resolveAppEntry(target: LaunchTarget): AppEntry? {
         val allApps = appCatalogRepository.cachedAppsOrNull() ?: appCatalogRepository.allApps.first()
         val targetSerial = when (target) {
             is LaunchTarget.Component -> target.key.userSerial
             is LaunchTarget.Pinned -> target.item.userSerial
             is LaunchTarget.Dynamic -> target.shortcut.userSerial
         }
-        val entry = when (target) {
+        return when (target) {
             is LaunchTarget.Component -> allApps.firstOrNull { it.key == target.key }
             is LaunchTarget.Pinned, is LaunchTarget.Dynamic -> {
                 val sameUser = allApps.filter {
@@ -84,14 +97,26 @@ class LaunchAppUseCase @Inject constructor(
                 pool.firstOrNull { it.isLocked || it.isSuspended } ?: pool.firstOrNull()
             }
         }
+    }
+
+    suspend fun prepareLaunch(
+        target: LaunchTarget,
+        bypassBiometric: Boolean = false,
+        isBiometricAvailable: (() -> Boolean)? = null,
+    ): LaunchAppResult {
+        val settings = settingsRepository.currentSettingsOrNull() ?: settingsRepository.settings.first()
+        val entry = resolveAppEntry(target)
 
         if (entry != null && entry.isSuspended) {
             return LaunchAppResult.Suspended(target.packageName)
         }
 
         if (!bypassBiometric && settings.biometricAppLockEnabled && entry?.isLocked == true) {
-            val label = entry.label.ifBlank { target.packageName }
-            return LaunchAppResult.BiometricRequired(target, label)
+            val authAvailable = (isBiometricAvailable ?: this.isBiometricAvailable)?.invoke() ?: true
+            if (authAvailable) {
+                val label = entry.label.ifBlank { target.packageName }
+                return LaunchAppResult.BiometricRequired(target, label)
+            }
         }
 
         return executeLaunch(target, entry)
@@ -101,6 +126,10 @@ class LaunchAppUseCase @Inject constructor(
         target: LaunchTarget,
         cachedEntry: AppEntry? = null,
     ): LaunchAppResult {
+        val resolvedEntry = cachedEntry ?: when (target) {
+            is LaunchTarget.Component -> null
+            is LaunchTarget.Pinned, is LaunchTarget.Dynamic -> resolveAppEntry(target)
+        }
         val result = when (target) {
             is LaunchTarget.Component -> launcherAppsGateway.launchActivity(target.key, target.sourceBounds)
             is LaunchTarget.Pinned -> launcherAppsGateway.launchShortcut(
@@ -121,13 +150,13 @@ class LaunchAppUseCase @Inject constructor(
             is SystemResult.Success -> {
                 val compKey = when (target) {
                     is LaunchTarget.Component -> target.key
-                    is LaunchTarget.Pinned -> cachedEntry?.key
-                        ?: ComponentKey(target.item.packageName, "", target.item.userSerial)
-                    is LaunchTarget.Dynamic -> cachedEntry?.key
-                        ?: ComponentKey(target.shortcut.packageName, "", target.shortcut.userSerial)
+                    is LaunchTarget.Pinned -> resolvedEntry?.key
+                    is LaunchTarget.Dynamic -> resolvedEntry?.key
                 }
-                recordScope.launch {
-                    runCatching { appCatalogRepository.recordAppLaunch(compKey) }
+                if (compKey != null && compKey.activityClass.isNotBlank()) {
+                    recordScope.launch {
+                        runCatching { appCatalogRepository.recordAppLaunch(compKey) }
+                    }
                 }
                 LaunchAppResult.Success
             }

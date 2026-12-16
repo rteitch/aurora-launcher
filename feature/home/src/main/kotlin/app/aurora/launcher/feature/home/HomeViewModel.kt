@@ -49,6 +49,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
@@ -94,6 +96,42 @@ class HomeViewModel @Inject constructor(
     private val undoStack = ArrayDeque<WorkspaceSnapshot>()
     private val redoStack = ArrayDeque<WorkspaceSnapshot>()
 
+    /**
+     * Serializes every workspace mutation (and the undo/redo bookkeeping tied to it) so two rapid
+     * gestures can never interleave their read-snapshot / write-repository / push-undo steps.
+     */
+    private val mutationMutex = Mutex()
+
+    /** Mirrors the UI rule: Smart Glance lives on the first visible page and only while the setting is on. */
+    private fun resolveSmartHeaderPageId(snapshot: WorkspaceSnapshot, settings: LauncherSettings): PageId? {
+        if (!settings.showSmartHeaderOnPage1) return null
+        val visible = snapshot.pages.filter { it.id.value !in settings.hiddenPageIds }
+        return (visible.firstOrNull() ?: snapshot.pages.firstOrNull())?.id
+    }
+
+    private fun snapshotReferencesAppWidgetId(snapshot: WorkspaceSnapshot, ids: Set<Int>): Boolean {
+        fun itemRefs(item: WorkspaceItem): Boolean = when (item) {
+            is WorkspaceItem.Widget -> item.appWidgetId.value in ids
+            is WorkspaceItem.WidgetStack -> item.widgets.any { it.appWidgetId.value in ids }
+            else -> false
+        }
+        return snapshot.pages.any { page -> page.items.any(::itemRefs) } || snapshot.dockItems.any(::itemRefs)
+    }
+
+    private fun purgeHistoryReferencingWidgetIds(ids: Set<Int>) {
+        if (ids.isEmpty()) return
+        undoStack.removeAll { snapshotReferencesAppWidgetId(it, ids) }
+        redoStack.removeAll { snapshotReferencesAppWidgetId(it, ids) }
+        updateHistoryFlags()
+    }
+
+    private fun findLiveItem(snapshot: WorkspaceSnapshot, itemId: ItemId): WorkspaceItem? {
+        for (page in snapshot.pages) {
+            page.items.firstOrNull { it.id == itemId }?.let { return it }
+        }
+        return snapshot.dockItems.firstOrNull { it.id == itemId }
+    }
+
     private val _canUndo = MutableStateFlow(false)
     val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
 
@@ -116,23 +154,29 @@ class HomeViewModel @Inject constructor(
 
     fun undo() {
         if (uiState.value.settings.desktopLocked || undoStack.isEmpty()) return
-        val current = uiState.value.workspace
-        val target = undoStack.removeLast()
-        redoStack.addLast(current)
-        updateHistoryFlags()
         viewModelScope.launch {
-            workspaceRepository.restoreSnapshot(target)
+            mutationMutex.withLock {
+                if (undoStack.isEmpty()) return@withLock
+                val current = uiState.value.workspace
+                val target = undoStack.removeLast()
+                redoStack.addLast(current)
+                updateHistoryFlags()
+                workspaceRepository.restoreSnapshot(target)
+            }
         }
     }
 
     fun redo() {
         if (uiState.value.settings.desktopLocked || redoStack.isEmpty()) return
-        val current = uiState.value.workspace
-        val target = redoStack.removeLast()
-        undoStack.addLast(current)
-        updateHistoryFlags()
         viewModelScope.launch {
-            workspaceRepository.restoreSnapshot(target)
+            mutationMutex.withLock {
+                if (redoStack.isEmpty()) return@withLock
+                val current = uiState.value.workspace
+                val target = redoStack.removeLast()
+                undoStack.addLast(current)
+                updateHistoryFlags()
+                workspaceRepository.restoreSnapshot(target)
+            }
         }
     }
 
@@ -149,19 +193,22 @@ class HomeViewModel @Inject constructor(
         onLimitReached: (() -> Unit)? = null,
     ) {
         if (uiState.value.settings.desktopLocked) return
-        val currentSnap = uiState.value.workspace
         viewModelScope.launch {
-            val spec = currentSnap.gridSpec
-            val newPageId = workspaceRepository.addPageIfBelowLimit(spec)
-            if (newPageId == null) {
-                onLimitReached?.invoke()
-            } else {
-                pushUndo(currentSnap)
-                onCreatedPageId?.invoke(newPageId)
-                onCreated?.invoke(currentSnap.pages.size)
+            mutationMutex.withLock {
+                val currentSnap = uiState.value.workspace
+                val spec = currentSnap.gridSpec
+                val newPageId = workspaceRepository.addPageIfBelowLimit(spec)
+                if (newPageId == null) {
+                    onLimitReached?.invoke()
+                } else {
+                    pushUndo(currentSnap)
+                    onCreatedPageId?.invoke(newPageId)
+                    onCreated?.invoke(currentSnap.pages.size)
+                }
             }
         }
     }
+
     private var activeDragLease: AutoCloseable? = null
 
     private val gridSpecFlow = combine(
@@ -277,6 +324,7 @@ class HomeViewModel @Inject constructor(
         target: DropTarget,
         defaultFolderTitle: String,
         onRejected: () -> Unit,
+        smartHeaderPageId: PageId? = null,
     ) {
         if (uiState.value.settings.desktopLocked) {
             releaseDragLease()
@@ -284,31 +332,93 @@ class HomeViewModel @Inject constructor(
             onRejected()
             return
         }
-        val snapshot = uiState.value.workspace
-        val resolution = GridOccupancyEngine.resolveDrop(
-            snapshot = snapshot,
-            draggedItemId = draggedItemId,
-            target = target,
-            defaultFolderTitle = defaultFolderTitle,
-        )
         releaseDragLease()
         modeFlow.value = HomeUiMode.EditMode(dragSession = null)
 
-        if (resolution is DropResolution.Reject) {
-            onRejected()
-            return
-        }
-
-        pushUndo(snapshot)
-
-        val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
         viewModelScope.launch {
-            workspaceRepository.applyDropAndPack(
-                snapshot = snapshot,
-                resolution = resolution,
-                autoReflow = uiState.value.settings.autoReflowGrid,
-                reservePage0TopRow = reserveTopRow,
-            )
+            mutationMutex.withLock {
+                val snapshot = uiState.value.workspace
+                val settings = uiState.value.settings
+                val headerId = smartHeaderPageId ?: resolveSmartHeaderPageId(snapshot, settings)
+                val resolution = GridOccupancyEngine.resolveDrop(
+                    snapshot = snapshot,
+                    draggedItemId = draggedItemId,
+                    target = target,
+                    defaultFolderTitle = defaultFolderTitle,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    smartHeaderPageId = headerId,
+                )
+                if (resolution is DropResolution.Reject) {
+                    onRejected()
+                    return@withLock
+                }
+                pushUndo(snapshot)
+                workspaceRepository.applyDropAndPack(
+                    snapshot = snapshot,
+                    resolution = resolution,
+                    autoReflow = settings.autoReflowGrid,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    smartHeaderPageId = headerId,
+                )
+            }
+        }
+    }
+
+    private data class DesktopPosition(val pageId: PageId, val cellX: Int, val cellY: Int)
+
+    private fun desktopPositionOf(item: WorkspaceItem): DesktopPosition? = when (item) {
+        is WorkspaceItem.App -> (item.placement as? LeafPlacement.Desktop)
+            ?.let { DesktopPosition(it.pageId, it.cellX, it.cellY) }
+        is WorkspaceItem.PinnedShortcut -> (item.placement as? LeafPlacement.Desktop)
+            ?.let { DesktopPosition(it.pageId, it.cellX, it.cellY) }
+        is WorkspaceItem.Folder -> (item.placement as? app.aurora.launcher.core.model.ContainerPlacement.Desktop)
+            ?.let { DesktopPosition(it.pageId, it.cellX, it.cellY) }
+        is WorkspaceItem.Widget -> DesktopPosition(item.pageId, item.cellX, item.cellY)
+        is WorkspaceItem.WidgetStack -> DesktopPosition(item.pageId, item.cellX, item.cellY)
+    }
+
+    /**
+     * Moves by a relative delta from the item's LIVE position, so repeated TalkBack steps compose
+     * correctly even when the caller still holds a stale [WorkspaceItem] snapshot.
+     */
+    fun moveItemByAccessibility(
+        itemId: ItemId,
+        dx: Int,
+        dy: Int,
+        defaultFolderTitle: String,
+        smartHeaderPageId: PageId? = null,
+    ) {
+        if (uiState.value.settings.desktopLocked) return
+        viewModelScope.launch {
+            mutationMutex.withLock {
+                val snapshot = uiState.value.workspace
+                val settings = uiState.value.settings
+                val item = findLiveItem(snapshot, itemId) ?: return@withLock
+                val pos = desktopPositionOf(item) ?: return@withLock
+                val headerId = smartHeaderPageId ?: resolveSmartHeaderPageId(snapshot, settings)
+                val (spanX, spanY) = GridOccupancyEngine.itemSpan(item)
+                val minRow = if (pos.pageId == headerId && snapshot.gridSpec.rows > 1) 1 else 0
+                val targetX = (pos.cellX + dx).coerceIn(0, (snapshot.gridSpec.columns - spanX).coerceAtLeast(0))
+                val targetY = (pos.cellY + dy).coerceIn(minRow, (snapshot.gridSpec.rows - spanY).coerceAtLeast(minRow))
+                val target = DropTarget.DesktopCell(pageId = pos.pageId, cellX = targetX, cellY = targetY)
+                val resolution = GridOccupancyEngine.resolveDrop(
+                    snapshot = snapshot,
+                    draggedItemId = item.id,
+                    target = target,
+                    defaultFolderTitle = defaultFolderTitle,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    smartHeaderPageId = headerId,
+                )
+                if (resolution is DropResolution.Reject) return@withLock
+                pushUndo(snapshot)
+                workspaceRepository.applyDropAndPack(
+                    snapshot = snapshot,
+                    resolution = resolution,
+                    autoReflow = settings.autoReflowGrid,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    smartHeaderPageId = headerId,
+                )
+            }
         }
     }
 
@@ -318,40 +428,85 @@ class HomeViewModel @Inject constructor(
         dy: Int,
         defaultFolderTitle: String,
     ) {
+        moveItemByAccessibility(item.id, dx, dy, defaultFolderTitle)
+    }
+
+    fun moveItemToNextPageByAccessibility(
+        itemId: ItemId,
+        defaultFolderTitle: String,
+        onLimitReached: (() -> Unit)? = null,
+        smartHeaderPageId: PageId? = null,
+    ) {
         if (uiState.value.settings.desktopLocked) return
-        val snapshot = uiState.value.workspace
-        val (pageId, curX, curY) = when (item) {
-            is WorkspaceItem.App -> {
-                val p = item.placement as? LeafPlacement.Desktop ?: return
-                Triple(p.pageId, p.cellX, p.cellY)
-            }
-            is WorkspaceItem.PinnedShortcut -> {
-                val p = item.placement as? LeafPlacement.Desktop ?: return
-                Triple(p.pageId, p.cellX, p.cellY)
-            }
-            is WorkspaceItem.Folder -> {
-                val p = item.placement as? app.aurora.launcher.core.model.ContainerPlacement.Desktop ?: return
-                Triple(p.pageId, p.cellX, p.cellY)
-            }
-            is WorkspaceItem.Widget -> Triple(item.pageId, item.cellX, item.cellY)
-            is WorkspaceItem.WidgetStack -> Triple(item.pageId, item.cellX, item.cellY)
-        }
-        val (spanX, spanY) = GridOccupancyEngine.itemSpan(item)
-        val targetX = (curX + dx).coerceIn(0, (snapshot.gridSpec.columns - spanX).coerceAtLeast(0))
-        val targetY = (curY + dy).coerceIn(0, (snapshot.gridSpec.rows - spanY).coerceAtLeast(0))
-        val target = DropTarget.DesktopCell(pageId = pageId, cellX = targetX, cellY = targetY)
-        val resolution = GridOccupancyEngine.resolveDrop(snapshot, item.id, target, defaultFolderTitle)
-        if (resolution !is DropResolution.Reject) {
-            pushUndo(snapshot)
-            val autoReflow = uiState.value.settings.autoReflowGrid
-            val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
-            viewModelScope.launch {
-                workspaceRepository.applyDropAndPack(
-                    snapshot = snapshot,
-                    resolution = resolution,
-                    autoReflow = autoReflow,
-                    reservePage0TopRow = reserveTopRow,
+        viewModelScope.launch {
+            mutationMutex.withLock {
+                val snapshot = uiState.value.workspace
+                val settings = uiState.value.settings
+                val item = findLiveItem(snapshot, itemId) ?: return@withLock
+                val currentPageId = desktopPositionOf(item)?.pageId ?: return@withLock
+                val headerId = smartHeaderPageId ?: resolveSmartHeaderPageId(snapshot, settings)
+
+                val visiblePages = snapshot.pages.filter { it.id.value !in settings.hiddenPageIds }.ifEmpty { snapshot.pages }
+                val curIdx = visiblePages.indexOfFirst { it.id == currentPageId }
+                if (curIdx < 0) return@withLock
+
+                val (spanX, spanY) = GridOccupancyEngine.itemSpan(item)
+                val nextPage = visiblePages.getOrNull(curIdx + 1)
+                val targetPageId: PageId
+                val targetCell: Pair<Int, Int>
+                val effectiveSnapshot: WorkspaceSnapshot
+                if (nextPage != null) {
+                    val minRow = if (nextPage.id == headerId && snapshot.gridSpec.rows > 1) 1 else 0
+                    val free = GridOccupancyEngine.findFirstFreeSpan(
+                        items = nextPage.items,
+                        columns = snapshot.gridSpec.columns,
+                        rows = snapshot.gridSpec.rows,
+                        spanX = spanX,
+                        spanY = spanY,
+                        minRow = minRow,
+                    ) ?: (0 to minRow)
+                    targetPageId = nextPage.id
+                    targetCell = free
+                    effectiveSnapshot = snapshot
+                } else {
+                    val createdPageId = workspaceRepository.addPageIfBelowLimit(snapshot.gridSpec)
+                    if (createdPageId == null) {
+                        onLimitReached?.invoke()
+                        return@withLock
+                    }
+                    targetPageId = createdPageId
+                    targetCell = 0 to 0
+                    val updatedPages = if (snapshot.pages.any { it.id == createdPageId }) {
+                        snapshot.pages
+                    } else {
+                        snapshot.pages + WorkspacePage(createdPageId, snapshot.pages.size, emptyList())
+                    }
+                    effectiveSnapshot = snapshot.copy(pages = updatedPages)
+                }
+
+                val target = DropTarget.DesktopCell(
+                    pageId = targetPageId,
+                    cellX = targetCell.first,
+                    cellY = targetCell.second,
                 )
+                val resolution = GridOccupancyEngine.resolveDrop(
+                    snapshot = effectiveSnapshot,
+                    draggedItemId = item.id,
+                    target = target,
+                    defaultFolderTitle = defaultFolderTitle,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    smartHeaderPageId = headerId,
+                )
+                if (resolution !is DropResolution.Reject) {
+                    pushUndo(snapshot)
+                    workspaceRepository.applyDropAndPack(
+                        snapshot = effectiveSnapshot,
+                        resolution = resolution,
+                        autoReflow = settings.autoReflowGrid,
+                        reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                        smartHeaderPageId = headerId,
+                    )
+                }
             }
         }
     }
@@ -361,92 +516,37 @@ class HomeViewModel @Inject constructor(
         defaultFolderTitle: String,
         onLimitReached: (() -> Unit)? = null,
     ) {
-        if (uiState.value.settings.desktopLocked) return
-        val snapshot = uiState.value.workspace
-        val settings = uiState.value.settings
-        val currentPageId = when (item) {
-            is WorkspaceItem.App -> (item.placement as? LeafPlacement.Desktop)?.pageId
-            is WorkspaceItem.PinnedShortcut -> (item.placement as? LeafPlacement.Desktop)?.pageId
-            is WorkspaceItem.Folder -> (item.placement as? app.aurora.launcher.core.model.ContainerPlacement.Desktop)?.pageId
-            is WorkspaceItem.Widget -> item.pageId
-            is WorkspaceItem.WidgetStack -> item.pageId
-        } ?: return
-
-        val visiblePages = snapshot.pages.filter { it.id.value !in settings.hiddenPageIds }.ifEmpty { snapshot.pages }
-        val curIdx = visiblePages.indexOfFirst { it.id == currentPageId }
-        if (curIdx < 0) return
-
-        val (spanX, spanY) = GridOccupancyEngine.itemSpan(item)
-        viewModelScope.launch {
-            val nextPage = visiblePages.getOrNull(curIdx + 1)
-            val targetPageId: PageId
-            val targetCell: Pair<Int, Int>
-            val effectiveSnapshot: WorkspaceSnapshot
-            if (nextPage != null) {
-                val minRow = if (nextPage.position == 0 && settings.showSmartHeaderOnPage1 && snapshot.gridSpec.rows > 1) 1 else 0
-                val free = GridOccupancyEngine.findFirstFreeSpan(
-                    items = nextPage.items,
-                    columns = snapshot.gridSpec.columns,
-                    rows = snapshot.gridSpec.rows,
-                    spanX = spanX,
-                    spanY = spanY,
-                    minRow = minRow,
-                ) ?: (0 to minRow)
-                targetPageId = nextPage.id
-                targetCell = free
-                effectiveSnapshot = snapshot
-            } else {
-                val createdPageId = workspaceRepository.addPageIfBelowLimit(snapshot.gridSpec)
-                if (createdPageId == null) {
-                    onLimitReached?.invoke()
-                    return@launch
-                }
-                targetPageId = createdPageId
-                targetCell = 0 to 0
-                val updatedPages = if (snapshot.pages.any { it.id == createdPageId }) {
-                    snapshot.pages
-                } else {
-                    snapshot.pages + WorkspacePage(createdPageId, snapshot.pages.size, emptyList())
-                }
-                effectiveSnapshot = snapshot.copy(pages = updatedPages)
-            }
-
-            val target = DropTarget.DesktopCell(
-                pageId = targetPageId,
-                cellX = targetCell.first,
-                cellY = targetCell.second,
-            )
-            val resolution = GridOccupancyEngine.resolveDrop(effectiveSnapshot, item.id, target, defaultFolderTitle)
-            if (resolution !is DropResolution.Reject) {
-                pushUndo(snapshot)
-                workspaceRepository.applyDropAndPack(
-                    snapshot = effectiveSnapshot,
-                    resolution = resolution,
-                    autoReflow = settings.autoReflowGrid,
-                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
-                )
-            }
-        }
+        moveItemToNextPageByAccessibility(item.id, defaultFolderTitle, onLimitReached)
     }
 
     fun moveItemToExplicitDestination(
         itemId: ItemId,
         target: DropTarget,
         defaultFolderTitle: String,
+        smartHeaderPageId: PageId? = null,
     ) {
         if (uiState.value.settings.desktopLocked) return
-        val snapshot = uiState.value.workspace
-        val resolution = GridOccupancyEngine.resolveDrop(snapshot, itemId, target, defaultFolderTitle)
-        if (resolution !is DropResolution.Reject) {
-            pushUndo(snapshot)
-            val autoReflow = uiState.value.settings.autoReflowGrid
-            val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
-            viewModelScope.launch {
+        viewModelScope.launch {
+            mutationMutex.withLock {
+                val snapshot = uiState.value.workspace
+                val settings = uiState.value.settings
+                val headerId = smartHeaderPageId ?: resolveSmartHeaderPageId(snapshot, settings)
+                val resolution = GridOccupancyEngine.resolveDrop(
+                    snapshot = snapshot,
+                    draggedItemId = itemId,
+                    target = target,
+                    defaultFolderTitle = defaultFolderTitle,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    smartHeaderPageId = headerId,
+                )
+                if (resolution is DropResolution.Reject) return@withLock
+                pushUndo(snapshot)
                 workspaceRepository.applyDropAndPack(
                     snapshot = snapshot,
                     resolution = resolution,
-                    autoReflow = autoReflow,
-                    reservePage0TopRow = reserveTopRow,
+                    autoReflow = settings.autoReflowGrid,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    smartHeaderPageId = headerId,
                 )
             }
         }
@@ -481,16 +581,29 @@ class HomeViewModel @Inject constructor(
     fun removeItemFromHome(itemId: ItemId) {
         if (uiState.value.settings.desktopLocked) return
         dismissQuickActions()
-        pushUndo(uiState.value.workspace)
-        val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
         viewModelScope.launch {
-            val removedWidgetIds = workspaceRepository.removeItemFromHome(itemId)
-            removedWidgetIds.forEach { widgetHostManager.deleteWidgetId(it.value) }
-            if (uiState.value.settings.autoReflowGrid) {
-                workspaceRepository.packWorkspace(
-                    gridSpec = uiState.value.workspace.gridSpec,
-                    reservePage0TopRow = reserveTopRow,
+            mutationMutex.withLock {
+                val snapshot = uiState.value.workspace
+                val settings = uiState.value.settings
+                val removedWidgetIds = workspaceRepository.removeItemFromHome(
+                    itemId = itemId,
+                    gridSpec = snapshot.gridSpec,
                 )
+                val removedSystemWidgetIds = removedWidgetIds.filter { it.value > 0 }
+                if (removedSystemWidgetIds.isEmpty()) {
+                    pushUndo(snapshot)
+                } else {
+                    // A deleted system AppWidgetId can never be rebound, so no history entry may bring it back.
+                    removedSystemWidgetIds.forEach { widgetHostManager.deleteWidgetId(it.value) }
+                    purgeHistoryReferencingWidgetIds(removedSystemWidgetIds.map { it.value }.toSet())
+                }
+                if (settings.autoReflowGrid) {
+                    workspaceRepository.packWorkspace(
+                        gridSpec = snapshot.gridSpec,
+                        reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                        smartHeaderPageId = resolveSmartHeaderPageId(snapshot, settings),
+                    )
+                }
             }
         }
     }
@@ -686,82 +799,107 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun packWorkspace() {
-        if (uiState.value.settings.desktopLocked) return
-        val spec = uiState.value.workspace.gridSpec
-        val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
-        pushUndo(uiState.value.workspace)
-        viewModelScope.launch {
-            workspaceRepository.packWorkspace(spec, reservePage0TopRow = reserveTopRow)
-        }
-    }
-
-    fun sortCurrentPage(
-        pageId: PageId,
-        order: PageSortOrder,
+    /**
+     * Compacts every page. Undo is recorded only when the repository reports that something
+     * actually moved, so a no-op pack never leaves a dead undo entry behind.
+     */
+    fun packWorkspace(
+        smartHeaderPageId: PageId? = null,
         onResult: ((Boolean) -> Unit)? = null,
     ) {
         if (uiState.value.settings.desktopLocked) {
             onResult?.invoke(false)
             return
         }
-        val currentSnap = uiState.value.workspace
-        val settings = uiState.value.settings
-        val catalog = uiState.value.catalogByKey
-        val targetPage = currentSnap.pages.firstOrNull { it.id == pageId }
-        if (targetPage == null) {
+        viewModelScope.launch {
+            mutationMutex.withLock {
+                val snapshot = uiState.value.workspace
+                val settings = uiState.value.settings
+                val headerId = smartHeaderPageId ?: resolveSmartHeaderPageId(snapshot, settings)
+                val changed = workspaceRepository.packWorkspace(
+                    gridSpec = snapshot.gridSpec,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    smartHeaderPageId = headerId,
+                )
+                if (changed) {
+                    pushUndo(snapshot)
+                }
+                onResult?.invoke(changed)
+            }
+        }
+    }
+
+    fun sortCurrentPage(
+        pageId: PageId,
+        order: PageSortOrder,
+        smartHeaderPageId: PageId? = null,
+        onResult: ((Boolean) -> Unit)? = null,
+    ) {
+        if (uiState.value.settings.desktopLocked) {
             onResult?.invoke(false)
             return
         }
-
-        val labelByItemId = HashMap<ItemId, String>(targetPage.items.size)
-        val categoryByItemId = HashMap<ItemId, String>(targetPage.items.size)
-        for (item in targetPage.items) {
-            when (item) {
-                is WorkspaceItem.App -> {
-                    val entry = catalog[item.component]
-                    val fallbackLabel = entry?.label ?: item.component.packageName.substringAfterLast('.')
-                    labelByItemId[item.id] = settings.effectiveAppLabel(item.component, fallbackLabel)
-                    val userOverride = entry?.userGroupOverride
-                    val group = when {
-                        entry == null -> AppLibraryClassifier.classify(packageName = item.component.packageName)
-                        userOverride != null -> userOverride
-                        entry.libraryGroup != LibraryGroup.OTHER -> entry.libraryGroup
-                        else -> AppLibraryClassifier.classify(
-                            packageName = item.component.packageName,
-                            userOverride = null,
-                            systemCategory = entry.systemCategory,
-                        )
-                    }
-                    categoryByItemId[item.id] = group.name
-                }
-                is WorkspaceItem.Folder -> {
-                    labelByItemId[item.id] = item.title
-                    categoryByItemId[item.id] = "0_FOLDERS"
-                }
-                is WorkspaceItem.PinnedShortcut -> {
-                    labelByItemId[item.id] = item.label
-                    categoryByItemId[item.id] = "SHORTCUTS"
-                }
-                is WorkspaceItem.Widget,
-                is WorkspaceItem.WidgetStack,
-                -> Unit
-            }
-        }
-
-        val reserveTopRow = settings.showSmartHeaderOnPage1
         viewModelScope.launch {
-            val changed = workspaceRepository.sortPage(
-                pageId = pageId,
-                order = order,
-                labelByItemId = labelByItemId,
-                categoryByItemId = categoryByItemId,
-                reservePage0TopRow = reserveTopRow,
-            )
-            if (changed) {
-                pushUndo(currentSnap)
+            mutationMutex.withLock {
+                val currentSnap = uiState.value.workspace
+                val settings = uiState.value.settings
+                val catalog = uiState.value.catalogByKey
+                val targetPage = currentSnap.pages.firstOrNull { it.id == pageId }
+                if (targetPage == null) {
+                    onResult?.invoke(false)
+                    return@withLock
+                }
+
+                val labelByItemId = HashMap<ItemId, String>(targetPage.items.size)
+                val categoryByItemId = HashMap<ItemId, String>(targetPage.items.size)
+                for (item in targetPage.items) {
+                    when (item) {
+                        is WorkspaceItem.App -> {
+                            val entry = catalog[item.component]
+                            val fallbackLabel = entry?.label ?: item.component.packageName.substringAfterLast('.')
+                            labelByItemId[item.id] = settings.effectiveAppLabel(item.component, fallbackLabel)
+                            val userOverride = entry?.userGroupOverride
+                            val group = when {
+                                entry == null -> AppLibraryClassifier.classify(packageName = item.component.packageName)
+                                userOverride != null -> userOverride
+                                entry.libraryGroup != LibraryGroup.OTHER -> entry.libraryGroup
+                                else -> AppLibraryClassifier.classify(
+                                    packageName = item.component.packageName,
+                                    userOverride = null,
+                                    systemCategory = entry.systemCategory,
+                                )
+                            }
+                            categoryByItemId[item.id] = group.name
+                        }
+                        is WorkspaceItem.Folder -> {
+                            labelByItemId[item.id] = item.title
+                            categoryByItemId[item.id] = "0_FOLDERS"
+                        }
+                        is WorkspaceItem.PinnedShortcut -> {
+                            labelByItemId[item.id] = item.label
+                            categoryByItemId[item.id] = "SHORTCUTS"
+                        }
+                        is WorkspaceItem.Widget,
+                        is WorkspaceItem.WidgetStack,
+                        -> Unit
+                    }
+                }
+
+                val headerId = smartHeaderPageId ?: resolveSmartHeaderPageId(currentSnap, settings)
+                val changed = workspaceRepository.sortPage(
+                    pageId = pageId,
+                    order = order,
+                    labelByItemId = labelByItemId,
+                    categoryByItemId = categoryByItemId,
+                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                    gridSpec = currentSnap.gridSpec,
+                    smartHeaderPageId = headerId,
+                )
+                if (changed) {
+                    pushUndo(currentSnap)
+                }
+                onResult?.invoke(changed)
             }
-            onResult?.invoke(changed)
         }
     }
 
@@ -785,11 +923,17 @@ class HomeViewModel @Inject constructor(
 
     fun reorderPage(pageId: PageId, targetIndex: Int) {
         if (uiState.value.settings.desktopLocked) return
-        val prevSnap = uiState.value.workspace
         viewModelScope.launch {
-            val reordered = workspaceRepository.reorderPage(pageId, targetIndex)
-            if (reordered) {
-                pushUndo(prevSnap)
+            mutationMutex.withLock {
+                val prevSnap = uiState.value.workspace
+                val reordered = workspaceRepository.reorderPage(
+                    pageId = pageId,
+                    targetIndex = targetIndex,
+                    gridSpec = prevSnap.gridSpec,
+                )
+                if (reordered) {
+                    pushUndo(prevSnap)
+                }
             }
         }
     }
@@ -810,17 +954,21 @@ class HomeViewModel @Inject constructor(
             onResult(false)
             return
         }
-        val prevSnap = uiState.value.workspace
-        val spec = prevSnap.gridSpec
-        val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
         viewModelScope.launch {
-            val ok = workspaceRepository.deletePage(
-                pageId = pageId,
-                gridSpec = spec,
-                reservePage0TopRow = reserveTopRow,
-            )
+            val ok = mutationMutex.withLock {
+                val prevSnap = uiState.value.workspace
+                val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
+                val deleted = workspaceRepository.deletePage(
+                    pageId = pageId,
+                    gridSpec = prevSnap.gridSpec,
+                    reservePage0TopRow = reserveTopRow,
+                )
+                if (deleted) {
+                    pushUndo(prevSnap)
+                }
+                deleted
+            }
             if (ok) {
-                pushUndo(prevSnap)
                 settingsRepository.updateSettings { cur ->
                     val updatedHidden = if (pageId.value in cur.hiddenPageIds) {
                         cur.hiddenPageIds - setOf(pageId.value)

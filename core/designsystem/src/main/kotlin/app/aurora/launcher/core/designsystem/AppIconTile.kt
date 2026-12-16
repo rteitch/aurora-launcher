@@ -40,12 +40,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -81,7 +81,7 @@ enum class WallpaperLabelBackdropMode {
     SCRIM_PILL,
 }
 
-val LocalEditJiggleAngle = staticCompositionLocalOf<State<Float>?> { null }
+val LocalEditJiggleAngle = compositionLocalOf<State<Float>?> { null }
 
 internal const val APP_ICON_PRESSED_SCALE = 0.93f
 

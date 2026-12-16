@@ -14,6 +14,7 @@ import app.aurora.launcher.core.data.db.WidgetInstanceEntity
 import app.aurora.launcher.core.data.db.WorkspaceItemEntity
 import app.aurora.launcher.core.data.db.WorkspacePageEntity
 import app.aurora.launcher.core.model.AppEntry
+import app.aurora.launcher.core.model.AppLibraryClassifier
 import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.ComponentKey
@@ -25,6 +26,8 @@ import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.PageSortOrder
+import app.aurora.launcher.core.model.ProfileBadge
+import app.aurora.launcher.core.model.RemovedPackage
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WidgetStatus
 import app.aurora.launcher.core.model.WorkspaceItem
@@ -53,7 +56,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -91,12 +96,13 @@ class WorkspaceRepositoryImpl internal constructor(
     }
 
     private val repoScope = CoroutineScope(SupervisorJob() + dispatchers.io)
-    private val dragMutex = Mutex()
+    private val reconciliationFlushMutex = Mutex()
     private val cloudSyncMutex = Mutex()
     private val cloudMirrorScheduleLock = Any()
     private var pendingCloudMirrorJob: Job? = null
-    @Volatile private var activeGridSpec: GridSpec = GridSpec(4, 6, 4)
-    private var activeDragLease: ActiveDragLease? = null
+    @Volatile private var lastPersistedGridSpec: GridSpec = GridSpec(4, 6, 4)
+    private val activeDragLease = AtomicReference<ActiveDragLease?>(null)
+    private val pendingReconciliationLock = Any()
     private var pendingReconciliation: PendingReconciliation? = null
     private val syntheticIdCounter = AtomicLong(System.currentTimeMillis())
 
@@ -132,12 +138,15 @@ class WorkspaceRepositoryImpl internal constructor(
         val id: Long,
         val draggedKey: ComponentKey?,
         val onDraggedSourceRemoved: () -> Unit,
+        val onDeferredOrphanedWidgetIds: ((List<AppWidgetId>) -> Unit)?,
     )
 
     private data class PendingReconciliation(
         val presentKeys: Set<ComponentKey>,
         val uninstalledPackages: Set<String>,
+        val removedPackages: Set<RemovedPackage>,
         val nowEpochMs: Long,
+        val gridSpec: GridSpec?,
     )
 
     override val snapshots: Flow<List<SnapshotSummary>> = dao.observeSnapshots()
@@ -152,7 +161,6 @@ class WorkspaceRepositoryImpl internal constructor(
         return gridSpecFlow
             .distinctUntilChanged()
             .flatMapLatest { spec ->
-                activeGridSpec = spec
                 sharedSnapshotsBySpec.computeIfAbsent(spec) { targetSpec ->
                     rawWorkspaceData
                         .map { raw ->
@@ -171,12 +179,15 @@ class WorkspaceRepositoryImpl internal constructor(
             .distinctUntilChanged()
     }
 
-    private fun scheduleCloudLayoutMirror(snapshot: WorkspaceSnapshot? = null) {
+    private fun scheduleCloudLayoutMirror(
+        snapshot: WorkspaceSnapshot? = null,
+        gridSpec: GridSpec? = null,
+    ) {
         synchronized(cloudMirrorScheduleLock) {
             pendingCloudMirrorJob?.cancel()
             pendingCloudMirrorJob = repoScope.launch {
                 delay(CLOUD_MIRROR_DEBOUNCE_MS)
-                val target = snapshot ?: loadCurrentSnapshot(activeGridSpec)
+                val target = snapshot ?: loadCurrentSnapshotWithFallback(gridSpec)
                 if (target.pages.any { it.items.isNotEmpty() } || target.dockItems.isNotEmpty()) {
                     cloudSyncMutex.withLock {
                         syncCloudLayoutMirror(target)
@@ -215,9 +226,13 @@ class WorkspaceRepositoryImpl internal constructor(
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean,
         preferredDockKeys: List<ComponentKey>,
+        preferredDockKeysProvider: (suspend () -> List<ComponentKey>)?,
     ): Boolean {
+        if (dao.getPages().isNotEmpty()) {
+            return false
+        }
         val cloudJson = withContext(dispatchers.io) {
-            if (dao.getPages().isEmpty() && cloudBackupFile.exists()) {
+            if (cloudBackupFile.exists()) {
                 runCatching { cloudBackupFile.readText(Charsets.UTF_8) }.getOrNull()
             } else {
                 null
@@ -228,19 +243,23 @@ class WorkspaceRepositoryImpl internal constructor(
                 .getOrDefault(false)
             if (restored) return false
         }
+        val effectivePreferredDockKeys = preferredDockKeys.ifEmpty {
+            preferredDockKeysProvider?.invoke().orEmpty()
+        }
         var seeded = false
         withTransaction {
-            if (dao.getPages().isNotEmpty() && dao.getWorkspaceItems().isNotEmpty()) {
+            if (dao.getPages().isNotEmpty()) {
                 return@withTransaction
             }
             seeded = true
+            lastPersistedGridSpec = gridSpec
             val now = System.currentTimeMillis()
-            val visible = installedApps.filter { !it.isHidden }
+            val visible = installedApps.filter { !it.isHidden && it.profileBadge != ProfileBadge.PRIVATE }
 
             val dockCandidates = selectInitialDockApps(
                 visibleApps = visible,
                 dockSlots = gridSpec.dockSlots,
-                preferredDockKeys = preferredDockKeys,
+                preferredDockKeys = effectivePreferredDockKeys,
             )
             val dockKeys = dockCandidates.mapTo(HashSet(dockCandidates.size * 2)) { it.key }
             val desktopApps = visible.filter { it.key !in dockKeys }
@@ -310,7 +329,7 @@ class WorkspaceRepositoryImpl internal constructor(
             }
         }
         if (seeded) {
-            scheduleCloudLayoutMirror()
+            scheduleCloudLayoutMirror(gridSpec = gridSpec)
         }
         return seeded
     }
@@ -329,6 +348,7 @@ class WorkspaceRepositoryImpl internal constructor(
         resolution: DropResolution,
         autoReflow: Boolean,
         reservePage0TopRow: Boolean,
+        smartHeaderPageId: PageId?,
     ) {
         if (resolution is DropResolution.Reject) return
         withTransaction {
@@ -340,6 +360,7 @@ class WorkspaceRepositoryImpl internal constructor(
                     snapshot = normalized,
                     reservePage0TopRow = reservePage0TopRow,
                     nextPageIdGenerator = { PageId(nextItemId().value) },
+                    smartHeaderPageId = smartHeaderPageId,
                 )
             } else {
                 normalized
@@ -353,8 +374,17 @@ class WorkspaceRepositoryImpl internal constructor(
         gridSpec: GridSpec,
         reservePage0TopRow: Boolean,
         allowDuplicate: Boolean,
+        isPrivateSpace: Boolean,
     ): Boolean {
+        if (isPrivateSpace) return false
         return withTransaction {
+            val isPrivateInDb = dao.getApps().any {
+                it.packageName == component.packageName &&
+                    it.activityClass == component.activityClass &&
+                    it.userSerial == component.userSerial &&
+                    it.profileBadge == ProfileBadge.PRIVATE.name
+            }
+            if (isPrivateInDb) return@withTransaction false
             val current = loadCurrentSnapshot(gridSpec)
             val updated = computeAddAppToHome(
                 current = current,
@@ -369,9 +399,12 @@ class WorkspaceRepositoryImpl internal constructor(
         }
     }
 
-    override suspend fun removeItemFromHome(itemId: ItemId): List<AppWidgetId> {
+    override suspend fun removeItemFromHome(
+        itemId: ItemId,
+        gridSpec: GridSpec?,
+    ): List<AppWidgetId> {
         return withTransaction {
-            val current = loadCurrentSnapshot(activeGridSpec)
+            val current = loadCurrentSnapshotWithFallback(gridSpec)
             saveSnapshotInternal(current, reason = "Before item removal")
             val (normalized, removedSystemWidgetIds) = computeItemRemoval(current, itemId)
             persistSnapshotInternal(normalized)
@@ -382,9 +415,10 @@ class WorkspaceRepositoryImpl internal constructor(
     override suspend fun extractChildFromFolder(
         childItemId: ItemId,
         reservePage0TopRow: Boolean,
+        gridSpec: GridSpec?,
     ): Boolean {
         return withTransaction {
-            val current = loadCurrentSnapshot(activeGridSpec)
+            val current = loadCurrentSnapshotWithFallback(gridSpec)
             var parentFolder: WorkspaceItem.Folder? = null
             var targetChild: WorkspaceItem.App? = null
             for (p in current.pages) {
@@ -478,8 +512,13 @@ class WorkspaceRepositoryImpl internal constructor(
         scheduleCloudLayoutMirror()
     }
 
-    override suspend fun sortFolderAlphabetically(folderId: ItemId) {
+    override suspend fun sortFolderAlphabetically(
+        folderId: ItemId,
+        customAppLabels: Map<String, String>,
+        gridSpec: GridSpec?,
+    ) {
         var changed = false
+        var effectiveSpec: GridSpec? = gridSpec
         withTransaction {
             val allItems = dao.getWorkspaceItems()
             val folderChildren = selectFolderChildrenForSort(allItems, folderId.value)
@@ -487,26 +526,48 @@ class WorkspaceRepositoryImpl internal constructor(
 
             val apps = dao.getApps().associateBy { "${it.packageName}|${it.activityClass}|${it.userSerial}" }
             val sorted = folderChildren.sortedWith(
-                compareBy(String.CASE_INSENSITIVE_ORDER) { item ->
-                    val appKey = "${item.packageName.orEmpty()}|${item.activityClass.orEmpty()}|${item.userSerial}"
-                    apps[appKey]?.label ?: item.title ?: item.packageName.orEmpty()
-                }
+                compareBy<WorkspaceItemEntity>(
+                    { item ->
+                        val pkg = item.packageName.orEmpty()
+                        val cls = item.activityClass.orEmpty()
+                        val compactKey = ComponentKey(pkg, cls, item.userSerial).asCompactKey()
+                        val appKey = "$pkg|$cls|${item.userSerial}"
+                        val effectiveLabel = customAppLabels[compactKey]?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: apps[appKey]?.label
+                            ?: item.title
+                            ?: pkg
+                        AppLibraryClassifier.buildSortKey(effectiveLabel)
+                    },
+                    { it.id },
+                ),
             )
 
+            val anyRankChanges = sorted.withIndex().any { (index, child) -> child.rank != index }
+            if (!anyRankChanges) return@withTransaction
+
+            val current = loadCurrentSnapshotWithFallback(gridSpec)
+            effectiveSpec = current.gridSpec
+            saveSnapshotInternal(current, reason = "Before folder sort")
+            val now = System.currentTimeMillis()
             sorted.forEachIndexed { index, child ->
                 if (child.rank != index) {
                     changed = true
-                    dao.updateWorkspaceItem(child.copy(rank = index, updatedAt = System.currentTimeMillis()))
+                    dao.updateWorkspaceItem(child.copy(rank = index, updatedAt = now))
                 }
             }
         }
         if (changed) {
-            scheduleCloudLayoutMirror()
+            scheduleCloudLayoutMirror(gridSpec = effectiveSpec)
         }
     }
 
-    override suspend fun addAppsToFolder(folderId: ItemId, components: List<ComponentKey>): Int {
+    override suspend fun addAppsToFolder(
+        folderId: ItemId,
+        components: List<ComponentKey>,
+        gridSpec: GridSpec?,
+    ): Int {
         if (components.isEmpty()) return 0
+        var effectiveSpec: GridSpec? = gridSpec
         val addedCount = withTransaction {
             val allItems = dao.getWorkspaceItems()
             val folderExists = allItems.any { it.id == folderId.value && it.type == "FOLDER" }
@@ -522,14 +583,16 @@ class WorkspaceRepositoryImpl internal constructor(
             )
             if (newEntities.isEmpty()) return@withTransaction 0
 
-            saveSnapshotInternal(loadCurrentSnapshot(activeGridSpec), reason = "Add apps to folder ${folderId.value}")
+            val current = loadCurrentSnapshotWithFallback(gridSpec)
+            effectiveSpec = current.gridSpec
+            saveSnapshotInternal(current, reason = "Add apps to folder ${folderId.value}")
             newEntities.forEach { entity ->
                 dao.insertWorkspaceItem(entity)
             }
             newEntities.size
         }
         if (addedCount > 0) {
-            scheduleCloudLayoutMirror()
+            scheduleCloudLayoutMirror(gridSpec = effectiveSpec)
         }
         return addedCount
     }
@@ -642,13 +705,37 @@ class WorkspaceRepositoryImpl internal constructor(
             val current = loadCurrentSnapshot(gridSpec)
             val page = current.pages.firstOrNull { p -> p.items.any { it.id == itemId } } ?: return@withTransaction false
             val target = page.items.first { it.id == itemId }
-            val (cellX, cellY) = when (target) {
-                is WorkspaceItem.Widget -> target.cellX to target.cellY
-                is WorkspaceItem.WidgetStack -> target.cellX to target.cellY
+            val (cellX, cellY, sx, sy) = when (target) {
+                is WorkspaceItem.Widget -> {
+                    val minW = target.minSpanX.coerceIn(1, gridSpec.columns)
+                    val maxW = target.maxSpanX.coerceIn(minW, gridSpec.columns)
+                    val minH = target.minSpanY.coerceIn(1, gridSpec.rows)
+                    val maxH = target.maxSpanY.coerceIn(minH, gridSpec.rows)
+                    GridOccupancyEngine.Quadruple(
+                        target.cellX,
+                        target.cellY,
+                        newSpanX.coerceIn(minW, maxW),
+                        newSpanY.coerceIn(minH, maxH),
+                    )
+                }
+                is WorkspaceItem.WidgetStack -> {
+                    val (widthRange, heightRange) = GridOccupancyEngine.intersectWidgetStackResizeBounds(
+                        widgets = target.widgets,
+                        gridSpec = gridSpec,
+                    )
+                    GridOccupancyEngine.Quadruple(
+                        target.cellX,
+                        target.cellY,
+                        newSpanX.coerceIn(widthRange),
+                        newSpanY.coerceIn(heightRange),
+                    )
+                }
                 else -> return@withTransaction false
             }
-            val sx = newSpanX.coerceIn(1, gridSpec.columns)
-            val sy = newSpanY.coerceIn(1, gridSpec.rows)
+            val currentSpan = GridOccupancyEngine.itemSpan(target)
+            if (sx == currentSpan.first && sy == currentSpan.second) {
+                return@withTransaction true
+            }
             if (!GridOccupancyEngine.canFit(page.items, gridSpec.columns, gridSpec.rows, cellX, cellY, sx, sy, itemId)) {
                 return@withTransaction false
             }
@@ -678,9 +765,14 @@ class WorkspaceRepositoryImpl internal constructor(
         scheduleCloudLayoutMirror()
     }
 
-    override suspend fun reorderWidgetStack(stackId: ItemId, fromIndex: Int, toIndex: Int): Boolean {
+    override suspend fun reorderWidgetStack(
+        stackId: ItemId,
+        fromIndex: Int,
+        toIndex: Int,
+        gridSpec: GridSpec?,
+    ): Boolean {
         return withTransaction {
-            val current = loadCurrentSnapshot(activeGridSpec)
+            val current = loadCurrentSnapshotWithFallback(gridSpec)
             val updated = GridOccupancyEngine.reorderWidgetStack(
                 snapshot = current,
                 stackId = stackId,
@@ -740,16 +832,23 @@ class WorkspaceRepositoryImpl internal constructor(
         }
     }
 
-    override suspend fun packWorkspace(gridSpec: GridSpec, reservePage0TopRow: Boolean) {
-        withTransaction {
+    override suspend fun packWorkspace(
+        gridSpec: GridSpec,
+        reservePage0TopRow: Boolean,
+        smartHeaderPageId: PageId?,
+    ): Boolean {
+        return withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
-            saveSnapshotInternal(current, reason = "Before workspace tidy")
             val packed = GridOccupancyEngine.packWorkspace(
                 snapshot = current,
                 reservePage0TopRow = reservePage0TopRow,
                 nextPageIdGenerator = { PageId(nextItemId().value) },
+                smartHeaderPageId = smartHeaderPageId,
             )
+            if (packed == current) return@withTransaction false
+            saveSnapshotInternal(current, reason = "Before workspace tidy")
             persistSnapshotInternal(packed)
+            true
         }
     }
 
@@ -759,9 +858,11 @@ class WorkspaceRepositoryImpl internal constructor(
         labelByItemId: Map<ItemId, String>,
         categoryByItemId: Map<ItemId, String>,
         reservePage0TopRow: Boolean,
+        gridSpec: GridSpec?,
+        smartHeaderPageId: PageId?,
     ): Boolean {
         return withTransaction {
-            val current = loadCurrentSnapshot(activeGridSpec)
+            val current = loadCurrentSnapshotWithFallback(gridSpec)
             val sorted = GridOccupancyEngine.sortPageItems(
                 snapshot = current,
                 pageId = pageId,
@@ -769,6 +870,7 @@ class WorkspaceRepositoryImpl internal constructor(
                 labelByItemId = labelByItemId,
                 categoryByItemId = categoryByItemId,
                 reservePage0TopRow = reservePage0TopRow,
+                smartHeaderPageId = smartHeaderPageId,
             )
             if (sorted == current) return@withTransaction false
             saveSnapshotInternal(current, reason = "Before page sort")
@@ -834,9 +936,13 @@ class WorkspaceRepositoryImpl internal constructor(
         }
     }
 
-    override suspend fun reorderPage(pageId: PageId, targetIndex: Int): Boolean {
+    override suspend fun reorderPage(
+        pageId: PageId,
+        targetIndex: Int,
+        gridSpec: GridSpec?,
+    ): Boolean {
         return withTransaction {
-            val current = loadCurrentSnapshot(activeGridSpec)
+            val current = loadCurrentSnapshotWithFallback(gridSpec)
             val updated = computeReorderedSnapshot(current, pageId, targetIndex)
                 ?: return@withTransaction false
             saveSnapshotInternal(current, reason = "Before page reorder")
@@ -925,25 +1031,42 @@ class WorkspaceRepositoryImpl internal constructor(
     override fun acquireDragLease(
         draggedKey: ComponentKey?,
         onDraggedSourceRemoved: () -> Unit,
+        onDeferredOrphanedWidgetIds: ((List<AppWidgetId>) -> Unit)?,
     ): AutoCloseable {
-        val leaseId = syntheticIdCounter.incrementAndGet()
-        repoScope.launch {
-            dragMutex.withLock {
-                activeDragLease = ActiveDragLease(leaseId, draggedKey, onDraggedSourceRemoved)
-            }
-        }
+        val lease = ActiveDragLease(
+            id = syntheticIdCounter.incrementAndGet(),
+            draggedKey = draggedKey,
+            onDraggedSourceRemoved = onDraggedSourceRemoved,
+            onDeferredOrphanedWidgetIds = onDeferredOrphanedWidgetIds,
+        )
+        activeDragLease.set(lease)
+        val closed = AtomicBoolean(false)
         return AutoCloseable {
-            repoScope.launch {
-                val pending = dragMutex.withLock {
-                    if (activeDragLease?.id == leaseId) {
-                        activeDragLease = null
-                    }
+            if (!closed.compareAndSet(false, true)) return@AutoCloseable
+            val wasCurrent = activeDragLease.compareAndSet(lease, null)
+            val pending = synchronized(pendingReconciliationLock) {
+                if (wasCurrent || activeDragLease.get() == null) {
                     val p = pendingReconciliation
                     pendingReconciliation = null
                     p
+                } else {
+                    null
                 }
-                if (pending != null) {
-                    executeReconciliationNow(pending.presentKeys, pending.uninstalledPackages, pending.nowEpochMs)
+            }
+            if (pending != null) {
+                repoScope.launch {
+                    val orphaned = reconciliationFlushMutex.withLock {
+                        executeReconciliationNow(
+                            presentKeys = pending.presentKeys,
+                            uninstalledPackages = pending.uninstalledPackages,
+                            nowEpochMs = pending.nowEpochMs,
+                            removedPackages = pending.removedPackages,
+                            gridSpec = pending.gridSpec,
+                        )
+                    }
+                    if (orphaned.isNotEmpty()) {
+                        lease.onDeferredOrphanedWidgetIds?.invoke(orphaned)
+                    }
                 }
             }
         }
@@ -953,22 +1076,32 @@ class WorkspaceRepositoryImpl internal constructor(
         presentKeys: Set<ComponentKey>,
         uninstalledPackages: Set<String>,
         nowEpochMs: Long,
+        removedPackages: Set<RemovedPackage>,
+        gridSpec: GridSpec?,
     ): List<AppWidgetId> {
-        val shouldDefer = dragMutex.withLock {
-            val lease = activeDragLease
+        var removedSourceCallback: (() -> Unit)? = null
+        val shouldDefer = synchronized(pendingReconciliationLock) {
+            val lease = activeDragLease.get()
             if (lease != null) {
-                val draggedPkg = lease.draggedKey?.packageName
-                if ((draggedPkg != null && draggedPkg in uninstalledPackages) ||
-                    (lease.draggedKey != null && lease.draggedKey !in presentKeys)
-                ) {
-                    lease.onDraggedSourceRemoved()
-                    activeDragLease = null
+                val draggedKey = lease.draggedKey
+                val draggedRemoved = draggedKey != null && (
+                    draggedKey !in presentKeys ||
+                        RemovedPackage(draggedKey.packageName, draggedKey.userSerial) in removedPackages ||
+                        (removedPackages.isEmpty() && draggedKey.packageName in uninstalledPackages)
+                    )
+                if (draggedRemoved) {
+                    if (activeDragLease.compareAndSet(lease, null)) {
+                        removedSourceCallback = lease.onDraggedSourceRemoved
+                    }
                     false
                 } else {
+                    val prev = pendingReconciliation
                     pendingReconciliation = PendingReconciliation(
                         presentKeys = presentKeys,
-                        uninstalledPackages = (pendingReconciliation?.uninstalledPackages ?: emptySet()) + uninstalledPackages,
+                        uninstalledPackages = (prev?.uninstalledPackages ?: emptySet()) + uninstalledPackages,
+                        removedPackages = (prev?.removedPackages ?: emptySet()) + removedPackages,
                         nowEpochMs = nowEpochMs,
+                        gridSpec = gridSpec ?: prev?.gridSpec,
                     )
                     true
                 }
@@ -977,33 +1110,61 @@ class WorkspaceRepositoryImpl internal constructor(
             }
         }
 
+        removedSourceCallback?.let { callback ->
+            withContext(dispatchers.main) {
+                callback()
+            }
+        }
+
         if (shouldDefer) return emptyList()
-        return executeReconciliationNow(presentKeys, uninstalledPackages, nowEpochMs)
+
+        val mergedPending = synchronized(pendingReconciliationLock) {
+            val p = pendingReconciliation
+            pendingReconciliation = null
+            p
+        }
+        val effectiveUninstalled = (mergedPending?.uninstalledPackages ?: emptySet()) + uninstalledPackages
+        val effectiveRemoved = (mergedPending?.removedPackages ?: emptySet()) + removedPackages
+        val effectiveGridSpec = gridSpec ?: mergedPending?.gridSpec
+
+        return reconciliationFlushMutex.withLock {
+            executeReconciliationNow(
+                presentKeys = presentKeys,
+                uninstalledPackages = effectiveUninstalled,
+                nowEpochMs = nowEpochMs,
+                removedPackages = effectiveRemoved,
+                gridSpec = effectiveGridSpec,
+            )
+        }
     }
 
     private suspend fun executeReconciliationNow(
         presentKeys: Set<ComponentKey>,
         uninstalledPackages: Set<String>,
         nowEpochMs: Long,
+        removedPackages: Set<RemovedPackage>,
+        gridSpec: GridSpec?,
     ): List<AppWidgetId> {
         // Compute diff with read-only queries first so normal cold starts with zero changes never acquire a SQLite write lock.
-        val readSnapshot = loadCurrentSnapshot(activeGridSpec)
+        val readSnapshot = loadCurrentSnapshotWithFallback(gridSpec)
         val (readNormalized, readOrphaned) = computeReconciliation(
             current = readSnapshot,
             presentKeys = presentKeys,
             uninstalledPackages = uninstalledPackages,
             nowEpochMs = nowEpochMs,
+            removedPackages = removedPackages,
         )
         if (readNormalized == readSnapshot) {
             return readOrphaned
         }
         return withTransaction {
-            val current = loadCurrentSnapshot(activeGridSpec)
+            val current = loadCurrentSnapshotWithFallback(gridSpec)
             val (normalized, orphanedWidgetIds) = computeReconciliation(
                 current = current,
                 presentKeys = presentKeys,
                 uninstalledPackages = uninstalledPackages,
                 nowEpochMs = nowEpochMs,
+                removedPackages = removedPackages,
             )
             if (normalized != current) {
                 persistSnapshotInternal(normalized)
@@ -1058,6 +1219,34 @@ class WorkspaceRepositoryImpl internal constructor(
         )
     }
 
+    private suspend fun loadCurrentSnapshotWithFallback(explicitGridSpec: GridSpec?): WorkspaceSnapshot {
+        val pages = dao.getPages()
+        val items = dao.getWorkspaceItems()
+        val widgets = dao.getWidgetInstances()
+        val shortcuts = dao.getShortcutPins()
+        val resolvedSpec = explicitGridSpec ?: inferGridSpecFromEntities(items)
+        return assembleSnapshot(
+            pages = pages,
+            items = items,
+            widgets = widgets,
+            shortcuts = shortcuts,
+            gridSpec = resolvedSpec,
+        )
+    }
+
+    private fun inferGridSpecFromEntities(items: List<WorkspaceItemEntity>): GridSpec {
+        val base = lastPersistedGridSpec
+        val desktopItems = items.filter { it.container == "DESKTOP" }
+        val maxCols = (desktopItems.maxOfOrNull { it.cellX + it.spanX } ?: base.columns).coerceIn(3, 8)
+        val maxRows = (desktopItems.maxOfOrNull { it.cellY + it.spanY } ?: base.rows).coerceIn(3, 8)
+        val dockCount = items.count { it.container == "DOCK" }.coerceIn(3, 7)
+        return GridSpec(
+            columns = maxOf(base.columns, maxCols),
+            rows = maxOf(base.rows, maxRows),
+            dockSlots = maxOf(base.dockSlots, dockCount),
+        )
+    }
+
     private class PersistenceTracker {
         val itemIds = mutableListOf<Long>()
         val widgetIds = mutableListOf<Int>()
@@ -1065,6 +1254,7 @@ class WorkspaceRepositoryImpl internal constructor(
     }
 
     internal suspend fun persistSnapshotInternal(snapshot: WorkspaceSnapshot) {
+        lastPersistedGridSpec = snapshot.gridSpec
         val now = System.currentTimeMillis()
         val tracker = PersistenceTracker()
 
@@ -1453,8 +1643,54 @@ class WorkspaceRepositoryImpl internal constructor(
                 )
             }
 
+            is DropResolution.SwapDesktopAndDock -> {
+                val movedToDock = when (draggedItem) {
+                    is WorkspaceItem.App -> draggedItem.copy(placement = LeafPlacement.Dock(resolution.targetDockRank))
+                    is WorkspaceItem.PinnedShortcut -> draggedItem.copy(placement = LeafPlacement.Dock(resolution.targetDockRank))
+                    is WorkspaceItem.Folder -> draggedItem.copy(placement = ContainerPlacement.Dock(resolution.targetDockRank))
+                    else -> return snapshot
+                }
+                val displacedDockItem = withoutDragged.dockItems.firstOrNull { it.id == resolution.displacedDockItemId }
+                    ?: return snapshot
+                val displacedToDesktop = GridOccupancyEngine.rebindDesktopPosition(
+                    item = displacedDockItem,
+                    pageId = resolution.displacedPageId,
+                    cellX = resolution.displacedCellX,
+                    cellY = resolution.displacedCellY,
+                )
+                val updatedDock = withoutDragged.dockItems
+                    .sortedBy { dockItemRank(it) }
+                    .map { item -> if (item.id == displacedDockItem.id) movedToDock else item }
+                    .mapIndexed { idx, item -> rebindDockItemRank(item, idx) }
+                val updatedPages = withoutDragged.pages.map { page ->
+                    if (page.id == resolution.displacedPageId) {
+                        page.copy(items = page.items + displacedToDesktop)
+                    } else {
+                        page
+                    }
+                }
+                withoutDragged.copy(
+                    pages = updatedPages,
+                    dockItems = updatedDock,
+                )
+            }
+
             is DropResolution.Reject -> snapshot
         }
+    }
+
+    private fun dockItemRank(item: WorkspaceItem): Int = when (item) {
+        is WorkspaceItem.App -> (item.placement as? LeafPlacement.Dock)?.rank ?: 0
+        is WorkspaceItem.PinnedShortcut -> (item.placement as? LeafPlacement.Dock)?.rank ?: 0
+        is WorkspaceItem.Folder -> (item.placement as? ContainerPlacement.Dock)?.rank ?: 0
+        is WorkspaceItem.Widget, is WorkspaceItem.WidgetStack -> Int.MAX_VALUE
+    }
+
+    private fun rebindDockItemRank(item: WorkspaceItem, rank: Int): WorkspaceItem = when (item) {
+        is WorkspaceItem.App -> item.copy(placement = LeafPlacement.Dock(rank))
+        is WorkspaceItem.PinnedShortcut -> item.copy(placement = LeafPlacement.Dock(rank))
+        is WorkspaceItem.Folder -> item.copy(placement = ContainerPlacement.Dock(rank))
+        is WorkspaceItem.Widget, is WorkspaceItem.WidgetStack -> item
     }
 
     private fun extractItemFromSnapshot(
@@ -1497,6 +1733,7 @@ class WorkspaceRepositoryImpl internal constructor(
         is DropResolution.AddToFolder -> resolution.draggedAppId
         is DropResolution.MergeIntoWidgetStack -> resolution.draggedWidgetId
         is DropResolution.SwapItems -> resolution.movedItemId
+        is DropResolution.SwapDesktopAndDock -> resolution.draggedItemId
         is DropResolution.Reject -> ItemId(-1L)
     }
 
@@ -1533,15 +1770,18 @@ class WorkspaceRepositoryImpl internal constructor(
             dockSlots: Int,
             preferredDockKeys: List<ComponentKey> = emptyList(),
         ): List<AppEntry> {
-            val visible = visibleApps.filter { !it.isHidden }
+            val visible = visibleApps.filter { !it.isHidden && it.profileBadge != ProfileBadge.PRIVATE }
             if (dockSlots <= 0 || visible.isEmpty()) return emptyList()
 
             val dockCandidates = ArrayList<AppEntry>(minOf(dockSlots, visible.size))
             val usedKeys = HashSet<ComponentKey>()
+            val usedPackages = HashSet<String>()
 
-            fun tryAdd(app: AppEntry?): Boolean {
+            fun tryAdd(app: AppEntry?, allowDuplicatePackage: Boolean = false): Boolean {
                 if (app == null || dockCandidates.size >= dockSlots) return false
+                if (!allowDuplicatePackage && app.key.packageName in usedPackages) return false
                 if (!usedKeys.add(app.key)) return false
+                usedPackages.add(app.key.packageName)
                 dockCandidates.add(app)
                 return true
             }
@@ -1569,7 +1809,9 @@ class WorkspaceRepositoryImpl internal constructor(
                 if (roleAlreadyCovered) continue
                 for (keyword in bucket) {
                     val match = visible.firstOrNull { app ->
-                        app.key !in usedKeys && app.key.packageName.lowercase(Locale.ROOT).contains(keyword)
+                        app.key !in usedKeys &&
+                            app.key.packageName !in usedPackages &&
+                            app.key.packageName.lowercase(Locale.ROOT).contains(keyword)
                     }
                     if (tryAdd(match)) break
                 }
@@ -1579,7 +1821,9 @@ class WorkspaceRepositoryImpl internal constructor(
             for (keyword in DOCK_PRIORITY_KEYWORDS) {
                 if (dockCandidates.size >= dockSlots) break
                 val match = visible.firstOrNull { app ->
-                    app.key !in usedKeys && app.key.packageName.lowercase(Locale.ROOT).contains(keyword)
+                    app.key !in usedKeys &&
+                        app.key.packageName !in usedPackages &&
+                        app.key.packageName.lowercase(Locale.ROOT).contains(keyword)
                 }
                 tryAdd(match)
             }
@@ -1805,14 +2049,32 @@ class WorkspaceRepositoryImpl internal constructor(
             presentKeys: Set<ComponentKey>,
             uninstalledPackages: Set<String>,
             nowEpochMs: Long,
+            removedPackages: Set<RemovedPackage> = emptySet(),
         ): Pair<WorkspaceSnapshot, List<AppWidgetId>> {
-            val presentPackages = presentKeys.mapTo(HashSet(presentKeys.size * 2)) { it.packageName }
+            val presentPackagesByUser = presentKeys.mapTo(HashSet(presentKeys.size * 2)) {
+                RemovedPackage(it.packageName, it.userSerial)
+            }
+            val removedByPkgName = removedPackages.mapTo(HashSet(removedPackages.size * 2)) { it.packageName }
             val orphanedWidgetIds = mutableListOf<AppWidgetId>()
 
+            fun isPackageRemovedForUser(packageName: String, userSerial: Long): Boolean {
+                val target = RemovedPackage(packageName, userSerial)
+                if (target in presentPackagesByUser) return false
+                if (removedPackages.isNotEmpty()) {
+                    if (packageName in removedByPkgName) {
+                        return target in removedPackages
+                    }
+                    return packageName in uninstalledPackages
+                }
+                return packageName in uninstalledPackages
+            }
+
             fun reconcileApp(app: WorkspaceItem.App): WorkspaceItem.App? {
-                if (app.component.packageName in uninstalledPackages) return null
                 if (app.component in presentKeys) {
                     return if (app.orphanSinceEpochMs != null) app.copy(orphanSinceEpochMs = null) else app
+                }
+                if (isPackageRemovedForUser(app.component.packageName, app.component.userSerial)) {
+                    return null
                 }
                 val since = app.orphanSinceEpochMs ?: nowEpochMs
                 return if (nowEpochMs - since > GridOccupancyEngine.ORPHAN_RETENTION_MS) {
@@ -1830,13 +2092,11 @@ class WorkspaceRepositoryImpl internal constructor(
                         widget.copy(status = WidgetStatus.ACTIVE)
                     }
                 }
-                return if (widget.provider.packageName in uninstalledPackages) {
-                    if (!AuroraBuiltInWidget.isBuiltInId(widget.appWidgetId)) {
+                return if (isPackageRemovedForUser(widget.provider.packageName, widget.provider.userSerial)) {
+                    if (widget.status != WidgetStatus.PROVIDER_MISSING && !AuroraBuiltInWidget.isBuiltInId(widget.appWidgetId)) {
                         orphanedWidgetIds.add(widget.appWidgetId)
                     }
                     widget.copy(status = WidgetStatus.PROVIDER_MISSING)
-                } else if (widget.provider.packageName in presentPackages && widget.status == WidgetStatus.PROVIDER_MISSING) {
-                    widget.copy(status = WidgetStatus.ACTIVE)
                 } else {
                     widget
                 }
@@ -1845,7 +2105,7 @@ class WorkspaceRepositoryImpl internal constructor(
             fun reconcileItem(item: WorkspaceItem): WorkspaceItem? = when (item) {
                 is WorkspaceItem.App -> reconcileApp(item)
                 is WorkspaceItem.PinnedShortcut -> {
-                    if (item.packageName in uninstalledPackages) null else item
+                    if (isPackageRemovedForUser(item.packageName, item.userSerial)) null else item
                 }
                 is WorkspaceItem.Folder -> {
                     item.copy(children = item.children.mapNotNull { reconcileApp(it) })

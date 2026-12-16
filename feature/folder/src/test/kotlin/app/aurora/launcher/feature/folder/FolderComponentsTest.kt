@@ -77,9 +77,9 @@ class FolderComponentsTest {
         assertEquals("Productivity", resolvedNormal)
 
         val overlyLongTitle = "A".repeat(50)
-        val clampedTitle = overlyLongTitle.take(36)
-        assertEquals(36, clampedTitle.length)
-        assertEquals("A".repeat(36), clampedTitle)
+        val clampedTitle = overlyLongTitle.take(MAX_FOLDER_TITLE_LENGTH)
+        assertEquals(32, clampedTitle.length)
+        assertEquals("A".repeat(32), clampedTitle)
     }
 
     @Test
@@ -232,13 +232,16 @@ class FolderComponentsTest {
         val normal = TextFieldValue(text = "Social", selection = TextRange(6), composition = TextRange(0, 6))
         assertEquals(normal, clampFolderTitleDraft(normal))
 
+        val exactMax = TextFieldValue(text = "B".repeat(32), selection = TextRange(32))
+        assertEquals(exactMax, clampFolderTitleDraft(exactMax))
+
         val tooLongText = "A".repeat(42)
         val clamped = clampFolderTitleDraft(
             TextFieldValue(text = tooLongText, selection = TextRange(42), composition = TextRange(30, 42)),
         )
-        assertEquals(36, clamped.text.length)
-        assertEquals(TextRange(36), clamped.selection)
-        assertEquals(TextRange(30, 36), clamped.composition)
+        assertEquals(32, clamped.text.length)
+        assertEquals(TextRange(32), clamped.selection)
+        assertEquals(TextRange(30, 32), clamped.composition)
     }
 
     @Test
@@ -385,5 +388,95 @@ class FolderComponentsTest {
         assertFalse(shouldDismissFolderSwipeDown(dragOffsetPx = 71.9f, thresholdPx = 72f))
         assertTrue(shouldDismissFolderSwipeDown(dragOffsetPx = 72f, thresholdPx = 72f))
         assertTrue(shouldDismissFolderSwipeDown(dragOffsetPx = 140f, thresholdPx = 72f))
+    }
+
+    @Test
+    fun runFolderLayoutMutationBlocksAllMutationsAndShowsLockedNoticeWhenDesktopLocked() {
+        val messages = mutableListOf<String>()
+        var sorted = false
+        var renamed = false
+        var addedApps = false
+        var removedChild = false
+
+        assertFalse(
+            runFolderLayoutMutation(
+                desktopLocked = true,
+                lockedNotice = "Home screen layout is locked in Settings.",
+                onShowMessage = { messages += it },
+            ) {
+                sorted = true
+                messages += "Folder sorted alphabetically"
+            },
+        )
+        assertFalse(
+            runFolderLayoutMutation(
+                desktopLocked = true,
+                lockedNotice = "Home screen layout is locked in Settings.",
+                onShowMessage = { messages += it },
+            ) {
+                renamed = true
+            },
+        )
+        assertFalse(
+            runFolderLayoutMutation(
+                desktopLocked = true,
+                lockedNotice = "Home screen layout is locked in Settings.",
+                onShowMessage = { messages += it },
+            ) {
+                addedApps = true
+            },
+        )
+        assertFalse(
+            runFolderLayoutMutation(
+                desktopLocked = true,
+                lockedNotice = "Home screen layout is locked in Settings.",
+                onShowMessage = { messages += it },
+            ) {
+                removedChild = true
+            },
+        )
+
+        assertFalse(sorted)
+        assertFalse(renamed)
+        assertFalse(addedApps)
+        assertFalse(removedChild)
+        assertEquals(4, messages.size)
+        assertTrue(messages.all { it == "Home screen layout is locked in Settings." })
+
+        // Unlocked desktop executes mutation cleanly without emitting locked notice.
+        messages.clear()
+        assertTrue(
+            runFolderLayoutMutation(
+                desktopLocked = false,
+                lockedNotice = "Home screen layout is locked in Settings.",
+                onShowMessage = { messages += it },
+            ) {
+                sorted = true
+            },
+        )
+        assertTrue(sorted)
+        assertTrue(messages.isEmpty())
+    }
+
+    @Test
+    fun canLockFolderAppWithBiometricPreventsLockoutWhenUnavailableAndAllowsUnlock() {
+        assertFalse(canLockFolderAppWithBiometric(currentlyLocked = false, isBiometricAvailable = false))
+        assertTrue(canLockFolderAppWithBiometric(currentlyLocked = false, isBiometricAvailable = true))
+        assertTrue(canLockFolderAppWithBiometric(currentlyLocked = true, isBiometricAvailable = false))
+        assertTrue(canLockFolderAppWithBiometric(currentlyLocked = true, isBiometricAvailable = true))
+    }
+
+    @Test
+    fun resolveFolderRemoveBadgeOffsetYDpAlignsFlushWithCoverFirstAppTopCard() {
+        assertEquals(-8f, resolveFolderRemoveBadgeOffsetYDp(FolderCoverStyle.GRID_3X3, iconSizeDp = 56f), 0.001f)
+        assertEquals(-8f, resolveFolderRemoveBadgeOffsetYDp(FolderCoverStyle.LARGE_2X2, iconSizeDp = 56f), 0.001f)
+
+        val topOffset56 = resolveFolderCoverTopCardOffsetDp(56f)
+        assertEquals(4.48f, topOffset56, 0.001f)
+        assertEquals(-8f + topOffset56, resolveFolderRemoveBadgeOffsetYDp(FolderCoverStyle.COVER_FIRST_APP, iconSizeDp = 56f), 0.001f)
+
+        // Clamped extremes: 3dp min at small icon sizes, 5dp max at large icon sizes
+        assertEquals(-5f, resolveFolderRemoveBadgeOffsetYDp(FolderCoverStyle.COVER_FIRST_APP, iconSizeDp = 32f), 0.001f)
+        assertEquals(-3f, resolveFolderRemoveBadgeOffsetYDp(FolderCoverStyle.COVER_FIRST_APP, iconSizeDp = 72f), 0.001f)
     }
 }

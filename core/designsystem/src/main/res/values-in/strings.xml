@@ -638,4 +638,17 @@
     <string name="ios_widget_shortcut_display">Layar</string>
     <string name="ios_widget_shortcut_alarm">Alarm</string>
     <string name="ios_widget_shortcut_settings">Setelan</string>
+    <string name="ios_widget_shortcut_torch_unavailable">Senter tidak tersedia di perangkat ini</string>
+    <string name="ios_widget_photos_picker_unavailable">Pemilih foto tidak tersedia di perangkat ini</string>
+
+    <!-- Penyempurnaan & Keandalan v2.11 -->
+    <string name="control_panel_adaptive_brightness">Adaptif</string>
+    <string name="control_panel_adaptive_brightness_on">Kecerahan adaptif aktif</string>
+    <string name="control_panel_adaptive_brightness_off">Kecerahan manual</string>
+    <string name="control_panel_torch_unavailable">Senter sedang tidak tersedia</string>
+    <string name="biometric_unavailable_lock_notice">Atur kunci layar (PIN, pola, atau biometrik) di Setelan Android terlebih dahulu</string>
+    <string name="settings_default_home_active">Launcher default aktif</string>
+    <string name="settings_default_home_inactive">Ketuk untuk jadikan Aurora default</string>
+    <string name="settings_grid_undo_dismiss_cd">Tutup banner batalkan</string>
+    <string name="spotlight_search_web">Cari di web untuk \"%1$s\"</string>
 </resources>

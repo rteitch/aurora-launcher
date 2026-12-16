@@ -232,3 +232,14 @@ data class IconOverrideSpec(
     val isIconPackDrawable: Boolean
         get() = !iconPackPackage.isNullOrBlank() && !drawableName.isNullOrBlank()
 }
+
+data class RemovedPackage(
+    val packageName: String,
+    val userSerial: Long,
+)
+
+data class CatalogInvalidationEvent(
+    val removed: Set<RemovedPackage> = emptySet(),
+    val changedPackages: Set<String> = emptySet(),
+    val fullInvalidation: Boolean = false,
+)

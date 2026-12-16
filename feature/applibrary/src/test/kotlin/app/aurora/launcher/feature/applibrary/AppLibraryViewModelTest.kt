@@ -9,6 +9,7 @@ import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.IconVisualStyle
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LibraryGroup
+import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.IconCacheAndLoader
@@ -20,11 +21,14 @@ import app.aurora.launcher.core.testing.FakeWorkspaceRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -312,18 +316,21 @@ class AppLibraryViewModelTest {
         val gateway = FakeLauncherAppsGateway()
         val iconLoader = IconCacheAndLoader()
 
+        val availableBiometric = object : BiometricAuthGateway() {
+            override fun isAuthenticationAvailable(): Boolean = true
+        }
         val viewModel = AppLibraryViewModel(
             appCatalogRepository = appCatalog,
             workspaceRepository = workspaceRepo,
             settingsRepository = settingsRepo,
             launcherAppsGateway = gateway,
             iconLoader = iconLoader,
-            biometricAuthGateway = BiometricAuthGateway(),
+            biometricAuthGateway = availableBiometric,
             iconPackGateway = IconPackGateway(),
             dispatchers = testDispatchers,
         )
 
-        viewModel.setAppLocked(appA.key, true)
+        assertTrue(viewModel.setAppLocked(appA.key, true))
         advanceUntilIdle()
 
         assertTrue(settingsRepo.currentSettings.biometricAppLockEnabled)
@@ -553,6 +560,208 @@ class AppLibraryViewModelTest {
         assertTrue(viewModel.uiState.value.hasPrivateSpace)
         assertTrue(viewModel.uiState.value.isPrivateSpaceLocked)
         assertTrue(viewModel.uiState.value.privateSpaceApps.isEmpty())
+    }
+
+    @Test
+    fun `privateSpaceApps follow active sortOrder across alphabetical, newest, and most used`() = runTest(testDispatcher) {
+        val privateZeta = AppEntry(
+            key = ComponentKey("com.private.zeta", "Main", 20L),
+            label = "Zeta Vault",
+            sortKey = "zeta vault",
+            libraryGroup = LibraryGroup.UTILITIES,
+            profileBadge = ProfileBadge.PRIVATE,
+            installTimeEpochMs = 1_000L,
+            launchCount = 40,
+        )
+        val privateBeta = AppEntry(
+            key = ComponentKey("com.private.beta", "Main", 20L),
+            label = "Beta Bank",
+            sortKey = "beta bank",
+            libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE,
+            profileBadge = ProfileBadge.PRIVATE,
+            installTimeEpochMs = 9_000L,
+            launchCount = 3,
+        )
+        val privateAlpha = AppEntry(
+            key = ComponentKey("com.private.alpha", "Main", 20L),
+            label = "Alpha Docs",
+            sortKey = "alpha docs",
+            libraryGroup = LibraryGroup.PRODUCTIVITY_FINANCE,
+            profileBadge = ProfileBadge.PRIVATE,
+            installTimeEpochMs = 5_000L,
+            launchCount = 40,
+        )
+        val appCatalog = FakeAppCatalogRepository(listOf(appA, privateZeta, privateBeta, privateAlpha))
+        val viewModel = AppLibraryViewModel(
+            appCatalogRepository = appCatalog,
+            workspaceRepository = FakeWorkspaceRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            iconLoader = IconCacheAndLoader(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(privateAlpha.key, privateBeta.key, privateZeta.key),
+            viewModel.uiState.value.privateSpaceApps.map { it.key },
+        )
+
+        viewModel.setSortOrder(AppLibrarySortOrder.NEWEST)
+        advanceUntilIdle()
+        assertEquals(
+            listOf(privateBeta.key, privateAlpha.key, privateZeta.key),
+            viewModel.uiState.value.privateSpaceApps.map { it.key },
+        )
+
+        viewModel.setSortOrder(AppLibrarySortOrder.MOST_USED)
+        advanceUntilIdle()
+        assertEquals(
+            listOf(privateAlpha.key, privateZeta.key, privateBeta.key),
+            viewModel.uiState.value.privateSpaceApps.map { it.key },
+        )
+    }
+
+    @Test
+    fun `private space apps are rejected when attempting to add to Home`() = runTest(testDispatcher) {
+        val privateApp = AppEntry(
+            key = ComponentKey("com.private.vault", "Main", 20L),
+            label = "Private Vault",
+            sortKey = "private vault",
+            profileBadge = ProfileBadge.PRIVATE,
+        )
+        val workspaceRepo = FakeWorkspaceRepository()
+        val viewModel = AppLibraryViewModel(
+            appCatalogRepository = FakeAppCatalogRepository(listOf(appA, privateApp)),
+            workspaceRepository = workspaceRepo,
+            settingsRepository = FakeSettingsRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            iconLoader = IconCacheAndLoader(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var homeResult: Boolean? = null
+        viewModel.addAppToWorkspace(privateApp, isTablet = false) { homeResult = it }
+        var pageResult: Boolean? = null
+        viewModel.addAppToSpecificPage(privateApp, PageId(1L), isTablet = false) { pageResult = it }
+        var newPageResult: Boolean? = null
+        viewModel.addAppToNewPage(privateApp, isTablet = false) { newPageResult = it }
+        advanceUntilIdle()
+
+        assertEquals(false, homeResult)
+        assertEquals(false, pageResult)
+        assertEquals(false, newPageResult)
+        assertTrue(workspaceRepo.addedAppsToHome.isEmpty())
+    }
+
+    @Test
+    fun `setAppLocked prevents locking when biometric authentication is unavailable while permitting unlock`() = runTest(testDispatcher) {
+        val preLocked = appB.copy(isLocked = true)
+        val appCatalog = FakeAppCatalogRepository(listOf(appA, preLocked))
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(biometricAppLockEnabled = false))
+        val unavailableBiometric = object : BiometricAuthGateway() {
+            override fun isAuthenticationAvailable(): Boolean = false
+        }
+        val viewModel = AppLibraryViewModel(
+            appCatalogRepository = appCatalog,
+            workspaceRepository = FakeWorkspaceRepository(),
+            settingsRepository = settingsRepo,
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            iconLoader = IconCacheAndLoader(),
+            biometricAuthGateway = unavailableBiometric,
+            iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
+        )
+
+        assertFalse(viewModel.setAppLocked(appA.key, true))
+        advanceUntilIdle()
+        assertFalse(appCatalog.allApps.first().first { it.key == appA.key }.isLocked)
+        assertFalse(settingsRepo.currentSettings.biometricAppLockEnabled)
+
+        assertTrue(viewModel.setAppLocked(preLocked.key, false))
+        advanceUntilIdle()
+        assertFalse(appCatalog.allApps.first().first { it.key == preLocked.key }.isLocked)
+    }
+
+    @Test
+    fun `non-ASCII app labels bucket cleanly into # section for fast scrubber and filter debounces 60ms`() = runTest(testDispatcher) {
+        val cjkApp = AppEntry(
+            key = ComponentKey("com.tencent.mm", "Main", 0L),
+            label = "微信",
+            sortKey = "微信",
+            libraryGroup = LibraryGroup.SOCIAL,
+        )
+        val cyrillicApp = AppEntry(
+            key = ComponentKey("ru.yandex.search", "Main", 0L),
+            label = "Яндекс",
+            sortKey = "яндекс",
+            libraryGroup = LibraryGroup.UTILITIES,
+        )
+        val numericApp = AppEntry(
+            key = ComponentKey("com.agilebits.onepassword", "Main", 0L),
+            label = "1Password",
+            sortKey = "1password",
+            libraryGroup = LibraryGroup.UTILITIES,
+        )
+        val accentedApp = AppEntry(
+            key = ComponentKey("fr.ecole.app", "Main", 0L),
+            label = "✨ École",
+            sortKey = "ecole",
+            libraryGroup = LibraryGroup.OTHER,
+        )
+        val viewModel = AppLibraryViewModel(
+            appCatalogRepository = FakeAppCatalogRepository(listOf(cjkApp, cyrillicApp, numericApp, accentedApp, appA)),
+            workspaceRepository = FakeWorkspaceRepository(),
+            settingsRepository = FakeSettingsRepository(),
+            launcherAppsGateway = FakeLauncherAppsGateway(),
+            iconLoader = IconCacheAndLoader(),
+            biometricAuthGateway = BiometricAuthGateway(),
+            iconPackGateway = IconPackGateway(),
+            dispatchers = testDispatchers,
+        )
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val sectionKeys = viewModel.uiState.value.alphabeticalSections.map { it.first }
+        assertEquals(listOf("A", "E", "#"), sectionKeys)
+        val hashBucket = viewModel.uiState.value.alphabeticalSections.first { it.first == "#" }.second
+        assertEquals(setOf(cjkApp.key, cyrillicApp.key, numericApp.key), hashBucket.map { it.key }.toSet())
+
+        val sectionIndexMap = buildAlphabeticalSectionIndexMap(viewModel.uiState.value.alphabeticalSections)
+        assertEquals(sectionIndexMap["#"], resolveScrubberScrollIndex("#", sectionIndexMap))
+
+        // Typing debounces 60ms before updating filtered apps; clearing to blank updates immediately.
+        viewModel.updateFilter("Alpha")
+        advanceTimeBy(30L)
+        runCurrent()
+        assertEquals("", viewModel.uiState.value.filterQuery)
+
+        advanceTimeBy(40L)
+        runCurrent()
+        assertEquals("Alpha", viewModel.uiState.value.filterQuery)
+        assertEquals(listOf(appA.key), viewModel.uiState.value.visibleApps.map { it.key })
+
+        viewModel.updateFilter("")
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals("", viewModel.uiState.value.filterQuery)
+        assertEquals(5, viewModel.uiState.value.visibleApps.size)
     }
 }
 

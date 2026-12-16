@@ -58,6 +58,49 @@ fun computeAppLibraryLayoutMetrics(
 internal val ALPHABET_SCRUBBER_LETTERS: List<String> =
     ('A'..'Z').map { it.toString() } + "#"
 
+internal data class CompactHeaderPlan(
+    val useTwoRowFallback: Boolean,
+    val showTitle: Boolean,
+    val maxTitleWidthDp: Int,
+)
+
+/**
+ * Ensures [AuroraSearchPill] always receives at least 180dp width in compact landscape headers,
+ * even with longer localized titles (e.g. "Pustaka Aplikasi"), mode tabs, close button, and larger font scale.
+ */
+internal fun resolveCompactHeaderPlan(
+    availableWidthDp: Int,
+    hasCloseButton: Boolean,
+    fontScale: Float = 1f,
+): CompactHeaderPlan {
+    val scale = fontScale.coerceIn(1f, 2f)
+    val tabsWidthDp = (144f * scale).toInt()
+    val closeWidthDp = if (hasCloseButton) 50 else 0
+    val minSearchPillWidthDp = 180
+    val baseRowWithoutTitleDp = tabsWidthDp + closeWidthDp + minSearchPillWidthDp + 16
+    if (availableWidthDp < baseRowWithoutTitleDp) {
+        return CompactHeaderPlan(
+            useTwoRowFallback = true,
+            showTitle = true,
+            maxTitleWidthDp = availableWidthDp.coerceAtLeast(120),
+        )
+    }
+    val remainingForTitleDp = availableWidthDp - baseRowWithoutTitleDp - 8
+    return if (remainingForTitleDp >= 96) {
+        CompactHeaderPlan(
+            useTwoRowFallback = false,
+            showTitle = true,
+            maxTitleWidthDp = remainingForTitleDp.coerceAtMost((156f * scale).toInt()),
+        )
+    } else {
+        CompactHeaderPlan(
+            useTwoRowFallback = false,
+            showTitle = false,
+            maxTitleWidthDp = 0,
+        )
+    }
+}
+
 private val COMPACT_SCRUBBER_LETTERS: List<String> = listOf(
     "A", "C", "E", "G", "I", "K", "M", "O", "Q", "S", "U", "W", "Y", "#",
 )

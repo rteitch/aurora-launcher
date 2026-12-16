@@ -296,8 +296,8 @@ class DataV21RepositoryTest {
             assertNull(malformedImport.defaultHomePageId)
             assertTrue(malformedImport.hiddenPageIds.isEmpty())
             assertEquals(0.55f, malformedImport.wallpaperDimAlpha, 0.0001f)
-            assertEquals(6, malformedImport.dockSlots)
-            assertEquals(40, malformedImport.iconSizeDp)
+            assertEquals(5, malformedImport.dockSlots)
+            assertEquals(52, malformedImport.iconSizeDp)
             assertTrue(malformedImport.monochromeIcons)
         } finally {
             scope.cancel()

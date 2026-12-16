@@ -17,7 +17,9 @@ import app.aurora.launcher.core.designsystem.clearProceduralWallpaperCaches
 import app.aurora.launcher.core.designsystem.evictWallpaperBitmapCache
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppShortcutItem
+import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.AuroraBuiltInWidget
+import app.aurora.launcher.core.model.CatalogInvalidationEvent
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.CountdownWidgetConfig
 import app.aurora.launcher.core.model.GlassTier
@@ -30,11 +32,13 @@ import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.PhotoWidgetConfig
 import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.QuickNoteItem
+import app.aurora.launcher.core.model.RemovedPackage
 import app.aurora.launcher.core.model.ShellOverlay
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
+import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.ControlPanelGateway
 import app.aurora.launcher.core.platform.DefaultAppResolver
 import app.aurora.launcher.core.platform.HardwareEnvironmentSignals
@@ -53,6 +57,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,16 +65,19 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 
@@ -96,10 +104,14 @@ data class ShellUiState(
     val systemWallpaperIsLight: Boolean? = null,
     val systemWallpaperPreview: SystemWallpaperPreviewInfo = SystemWallpaperPreviewInfo(),
     val isCustomWallpaperAvailable: Boolean = false,
+    val isBiometricAvailable: Boolean = true,
     val iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
     val settingsInitialSection: SettingsSection? = null,
     val suggestedApps: List<AppEntry> = emptyList(),
 ) {
+    val hasSystemAppWidgets: Boolean
+        get() = workspaceHasSystemAppWidgets(workspace)
+
     fun folderUnreadCount(folder: WorkspaceItem.Folder): Int {
         if (!settings.notificationBadgesEnabled) return 0
         return folder.children
@@ -129,6 +141,11 @@ class LauncherShellViewModel @Inject constructor(
     private val iconPackGatewayProvider: Lazy<IconPackGateway>,
     private val controlPanelGatewayProvider: Lazy<ControlPanelGateway>,
     private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
+    private val biometricAuthGatewayProvider: Lazy<BiometricAuthGateway> = Lazy {
+        object : BiometricAuthGateway() {
+            override fun isAuthenticationAvailable(): Boolean = true
+        }
+    },
 ) : ViewModel() {
 
     @Volatile
@@ -156,11 +173,15 @@ class LauncherShellViewModel @Inject constructor(
         val systemWallpaperPreview: SystemWallpaperPreviewInfo,
         val isDefaultHome: Boolean,
         val isCustomWallpaperAvailable: Boolean,
+        val isBiometricAvailable: Boolean,
     )
 
     internal var monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+    private val cachedIsLowRamDevice: Boolean = iconLoader.isLowRamDevice
     private var lastResumeProbeMs: Long = Long.MIN_VALUE
     private var resumeProbeJob: Job? = null
+    private var wallpaperColorSubscription: AutoCloseable? = null
+    private var privateSpacePurgedSinceUnlock: Boolean = false
 
     private val isTabletFlow = MutableStateFlow(false)
     private val overlayFlow = MutableStateFlow<ShellOverlay>(ShellOverlay.None)
@@ -168,7 +189,7 @@ class LauncherShellViewModel @Inject constructor(
     private val envSignalsFlow = MutableStateFlow(
         HardwareEnvironmentSignals(
             sdkInt = Build.VERSION.SDK_INT,
-            isLowRamDevice = false,
+            isLowRamDevice = cachedIsLowRamDevice,
             isPowerSaveMode = false,
             isLiveWallpaperActive = false,
             systemReduceMotionEnabled = false,
@@ -178,11 +199,11 @@ class LauncherShellViewModel @Inject constructor(
     private val systemWallpaperPreviewFlow = MutableStateFlow(SystemWallpaperPreviewInfo())
     private val defaultHomeStateFlow = MutableStateFlow(false to false)
     private val customWallpaperAvailableFlow = MutableStateFlow(false)
+    private val biometricAvailableFlow = MutableStateFlow(true)
     private val homeSignalFlow = MutableStateFlow(0)
     private val snackbarFlow = MutableStateFlow<String?>(null)
     private val settingsInitialSectionFlow = MutableStateFlow<SettingsSection?>(null)
-    private val reflowMutex = Mutex()
-    private val catalogSyncMutex = Mutex()
+    private val workspaceSyncMutex = Mutex()
     private val _biometricPromptFlow = MutableStateFlow<BiometricPromptRequest?>(null)
     val biometricPromptFlow: StateFlow<BiometricPromptRequest?> = _biometricPromptFlow.asStateFlow()
 
@@ -202,8 +223,15 @@ class LauncherShellViewModel @Inject constructor(
         .distinctUntilChanged()
         .flowOn(dispatchers.default)
 
+    private val sharedContextualRecommendedApps = appCatalogRepository.contextualRecommendedApps
+        .shareIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            replay = 1,
+        )
+
     private val suggestedAppsFlow = combine(
-        appCatalogRepository.contextualRecommendedApps,
+        sharedContextualRecommendedApps,
         appCatalogRepository.frequentlyUsedApps,
         appCatalogRepository.allApps,
     ) { recommended, frequent, all ->
@@ -236,7 +264,7 @@ class LauncherShellViewModel @Inject constructor(
                 appendEligible(fallback)
             }
         }
-    }.distinctUntilChanged().flowOn(dispatchers.default)
+    }.conflate().distinctUntilChanged().flowOn(dispatchers.default)
 
     private data class CoreSlice(
         val settings: LauncherSettings,
@@ -283,6 +311,7 @@ class LauncherShellViewModel @Inject constructor(
         val badgeRevoked: Boolean,
         val homeSignal: Int,
         val settingsInitialSection: SettingsSection?,
+        val isBiometricAvailable: Boolean,
     )
 
     private val uiSliceFlow = combine(
@@ -292,6 +321,7 @@ class LauncherShellViewModel @Inject constructor(
         badgeStore.listenerRevokedNoticePending,
         homeSignalFlow,
         settingsInitialSectionFlow,
+        biometricAvailableFlow,
     ) { args: Array<Any?> ->
         @Suppress("UNCHECKED_CAST")
         UiSlice(
@@ -301,6 +331,7 @@ class LauncherShellViewModel @Inject constructor(
             badgeRevoked = args[3] as Boolean,
             homeSignal = args[4] as Int,
             settingsInitialSection = args[5] as SettingsSection?,
+            isBiometricAvailable = args[6] as Boolean,
         )
     }
 
@@ -334,6 +365,7 @@ class LauncherShellViewModel @Inject constructor(
             systemWallpaperIsLight = sysWallLight,
             systemWallpaperPreview = core.systemWallpaperPreview,
             isCustomWallpaperAvailable = core.isCustomWallpaperAvailable,
+            isBiometricAvailable = ui.isBiometricAvailable,
             iconOverrides = overrides,
             settingsInitialSection = ui.settingsInitialSection,
             suggestedApps = core.suggestedApps,
@@ -346,6 +378,19 @@ class LauncherShellViewModel @Inject constructor(
 
     init {
         refreshPlatformProbesAsync(force = true)
+        wallpaperColorSubscription = wallpaperGateway.observeSystemWallpaperColors { preview, isLight ->
+            val resolvedIsLight = isLight ?: preview.isLight
+            val updatedPreview = if (preview.isLight == null && resolvedIsLight != null) {
+                preview.copy(isLight = resolvedIsLight)
+            } else {
+                preview
+            }
+            systemWallpaperPreviewFlow.value = updatedPreview
+            systemWallpaperIsLightFlow.value = resolvedIsLight
+            envSignalsFlow.value = envSignalsFlow.value.copy(
+                isLiveWallpaperActive = updatedPreview.isLiveWallpaper,
+            )
+        }
         viewModelScope.launch {
             val settings = settingsRepository.settings.first()
             val initialSpec = settings.effectiveGridSpec(isTabletFlow.value)
@@ -385,15 +430,74 @@ class LauncherShellViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            launcherAppsGateway.catalogInvalidations.collect { removedPackages ->
-                if (removedPackages.isNotEmpty()) {
-                    removedPackages.forEach { pkg -> iconLoader.evictPackage(pkg) }
-                } else {
-                    iconLoader.invalidateAll()
+            val pendingLock = Any()
+            val pendingRemoved = LinkedHashSet<RemovedPackage>()
+            val pendingChanged = LinkedHashSet<String>()
+            var pendingFullInvalidation = false
+            val syncTrigger = Channel<Unit>(Channel.CONFLATED)
+
+            launch {
+                while (true) {
+                    syncTrigger.receive()
+                    val event = synchronized(pendingLock) {
+                        val removed = if (pendingRemoved.isEmpty()) {
+                            emptySet()
+                        } else {
+                            LinkedHashSet(pendingRemoved).also { pendingRemoved.clear() }
+                        }
+                        val changed = if (pendingChanged.isEmpty()) {
+                            emptySet()
+                        } else {
+                            LinkedHashSet(pendingChanged).also { pendingChanged.clear() }
+                        }
+                        val full = pendingFullInvalidation
+                        pendingFullInvalidation = false
+                        CatalogInvalidationEvent(
+                            removed = removed,
+                            changedPackages = changed,
+                            fullInvalidation = full,
+                        )
+                    }
+                    val activeIconPack = (settingsRepository.currentSettingsOrNull()
+                        ?: settingsRepository.settings.first()).selectedIconPackPackage
+                    val affectedPackages = LinkedHashSet<String>(
+                        event.removed.size + event.changedPackages.size,
+                    ).apply {
+                        event.removed.forEach { add(it.packageName) }
+                        addAll(event.changedPackages)
+                    }
+                    val iconPackAffected = !activeIconPack.isNullOrBlank() &&
+                        activeIconPack in affectedPackages
+                    if (event.fullInvalidation || iconPackAffected) {
+                        iconLoader.invalidateAll()
+                    } else {
+                        affectedPackages.forEach { pkg -> iconLoader.evictPackage(pkg) }
+                    }
+                    val removedPkgNames = event.removed.mapTo(LinkedHashSet()) { it.packageName }
+                    syncCatalogAndWorkspaceNow(
+                        uninstalledPackages = removedPkgNames,
+                        removedPackages = event.removed,
+                    )
                 }
-                syncCatalogAndWorkspace(uninstalledPackages = removedPackages)
+            }
+
+            launcherAppsGateway.catalogInvalidationEvents.collect { event ->
+                synchronized(pendingLock) {
+                    pendingRemoved.addAll(event.removed)
+                    pendingChanged.addAll(event.changedPackages)
+                    if (event.fullInvalidation) {
+                        pendingFullInvalidation = true
+                    }
+                }
+                syncTrigger.trySend(Unit)
             }
         }
+    }
+
+    override fun onCleared() {
+        wallpaperColorSubscription?.close()
+        wallpaperColorSubscription = null
+        super.onCleared()
     }
 
     private fun computeRequiredBoundingSpec(
@@ -447,7 +551,7 @@ class LauncherShellViewModel @Inject constructor(
         reservePage0TopRow: Boolean,
         desktopLocked: Boolean,
     ) {
-        reflowMutex.withLock {
+        workspaceSyncMutex.withLock {
             val existing = workspaceRepository.observeWorkspace(MutableStateFlow(targetSpec)).first()
             val requiredSpec = computeRequiredBoundingSpec(existing, targetSpec)
             if (requiredSpec != targetSpec) {
@@ -470,31 +574,31 @@ class LauncherShellViewModel @Inject constructor(
         }
     }
 
-    private suspend fun reflowIfOutOfBounds(
+    private suspend fun reflowIfOutOfBoundsLocked(
         targetSpec: GridSpec,
         reservePage0TopRow: Boolean,
     ) {
-        reflowMutex.withLock {
-            val existing = workspaceRepository.observeWorkspace(MutableStateFlow(targetSpec)).first()
-            val requiredSpec = computeRequiredBoundingSpec(existing, targetSpec)
-            if (requiredSpec != targetSpec) {
-                workspaceRepository.reflowToGrid(
-                    currentSpec = requiredSpec,
-                    targetSpec = targetSpec,
-                    reservePage0TopRow = reservePage0TopRow,
-                )
-            }
+        val existing = workspaceRepository.observeWorkspace(MutableStateFlow(targetSpec)).first()
+        val requiredSpec = computeRequiredBoundingSpec(existing, targetSpec)
+        if (requiredSpec != targetSpec) {
+            workspaceRepository.reflowToGrid(
+                currentSpec = requiredSpec,
+                targetSpec = targetSpec,
+                reservePage0TopRow = reservePage0TopRow,
+            )
         }
     }
 
     private fun syncCatalogAndWorkspace(
         uninstalledPackages: Set<String>,
+        removedPackages: Set<RemovedPackage> = emptySet(),
         overrideSpec: GridSpec? = null,
         reflowIfMismatch: Boolean = false,
     ) {
         viewModelScope.launch {
             syncCatalogAndWorkspaceNow(
                 uninstalledPackages = uninstalledPackages,
+                removedPackages = removedPackages,
                 overrideSpec = overrideSpec,
                 reflowIfMismatch = reflowIfMismatch,
             )
@@ -503,9 +607,10 @@ class LauncherShellViewModel @Inject constructor(
 
     private suspend fun syncCatalogAndWorkspaceNow(
         uninstalledPackages: Set<String>,
+        removedPackages: Set<RemovedPackage> = emptySet(),
         overrideSpec: GridSpec? = null,
         reflowIfMismatch: Boolean = false,
-    ) = catalogSyncMutex.withLock {
+    ) = workspaceSyncMutex.withLock {
         val settings = settingsRepository.settings.first()
         val catalog = launcherAppsGateway.queryInstalledCatalog()
         val currentTargetSpec = overrideSpec ?: settings.effectiveGridSpec(isTabletFlow.value)
@@ -522,23 +627,31 @@ class LauncherShellViewModel @Inject constructor(
             isPrivateSpaceLocked = catalog.isPrivateSpaceLocked,
             profileEnvironment = profileEnv,
         )
-        if (catalog.isPrivateSpaceLocked) {
-            appCatalogRepository.purgePrivateSpaceApps()
-        }
-        val preferredDockKeys = withContext(dispatchers.io) {
-            defaultAppResolver.resolvePreferredDockKeys(
-                installedApps = catalog.apps,
-                maxSlots = currentTargetSpec.dockSlots,
+        val shouldPurgePrivate = catalog.isPrivateSpaceLocked && (
+            !privateSpacePurgedSinceUnlock ||
+                appCatalogRepository.cachedAppsOrNull()?.any { it.profileBadge == ProfileBadge.PRIVATE } == true
             )
+        if (shouldPurgePrivate) {
+            appCatalogRepository.purgePrivateSpaceApps()
+            privateSpacePurgedSinceUnlock = true
+        } else if (!catalog.isPrivateSpaceLocked) {
+            privateSpacePurgedSinceUnlock = false
         }
         val freshlySeeded = workspaceRepository.seedInitialWorkspaceIfEmpty(
             installedApps = catalog.apps,
             gridSpec = currentTargetSpec,
             reservePage0TopRow = settings.showSmartHeaderOnPage1,
-            preferredDockKeys = preferredDockKeys,
+            preferredDockKeysProvider = {
+                withContext(dispatchers.io) {
+                    defaultAppResolver.resolvePreferredDockKeys(
+                        installedApps = catalog.apps,
+                        maxSlots = currentTargetSpec.dockSlots,
+                    )
+                }
+            },
         )
         if (reflowIfMismatch) {
-            reflowIfOutOfBounds(
+            reflowIfOutOfBoundsLocked(
                 targetSpec = currentTargetSpec,
                 reservePage0TopRow = settings.showSmartHeaderOnPage1,
             )
@@ -546,6 +659,8 @@ class LauncherShellViewModel @Inject constructor(
         val removedWidgetIds = workspaceRepository.reconcileInstalledPackages(
             presentKeys = catalog.apps.mapTo(HashSet()) { it.key },
             uninstalledPackages = uninstalledPackages,
+            removedPackages = removedPackages,
+            gridSpec = currentTargetSpec,
         )
         removedWidgetIds
             .filterNot(AuroraBuiltInWidget::isBuiltInId)
@@ -629,12 +744,22 @@ class LauncherShellViewModel @Inject constructor(
                 settingsRepository.settings.first()
             }
             val probe = withContext(dispatchers.io) {
-                val env = wallpaperGateway.readEnvironmentSignals()
-                val sysLight = wallpaperGateway.readSystemWallpaperIsLight()
+                val rawEnv = wallpaperGateway.readEnvironmentSignals()
+                val env = if (rawEnv.isLowRamDevice == cachedIsLowRamDevice) {
+                    rawEnv
+                } else {
+                    rawEnv.copy(isLowRamDevice = cachedIsLowRamDevice || rawEnv.isLowRamDevice)
+                }
                 val sysPreview = wallpaperGateway.readSystemWallpaperPreviewInfo()
+                val sysLight = sysPreview.isLight
                 val isDefault = roleGateway.isDefaultHomeLauncher()
                 val customAvail = wallpaperGateway.isCustomWallpaperPresent(currentSettings.customWallpaperPath)
-                if (currentSettings.notificationBadgesEnabled && badgeGateway.isNotificationAccessGranted()) {
+                val biometricAvail = biometricAuthGatewayProvider.get().isAuthenticationAvailable()
+                if (
+                    currentSettings.notificationBadgesEnabled &&
+                    !badgeStore.listenerConnected.value &&
+                    badgeGateway.isNotificationAccessGranted()
+                ) {
                     badgeGateway.requestRebindService()
                 }
                 PlatformProbeSnapshot(
@@ -643,6 +768,7 @@ class LauncherShellViewModel @Inject constructor(
                     systemWallpaperPreview = sysPreview,
                     isDefaultHome = isDefault,
                     isCustomWallpaperAvailable = customAvail,
+                    isBiometricAvailable = biometricAvail,
                 )
             }
             envSignalsFlow.value = probe.envSignals
@@ -650,16 +776,16 @@ class LauncherShellViewModel @Inject constructor(
             systemWallpaperPreviewFlow.value = probe.systemWallpaperPreview
             defaultHomeStateFlow.value = probe.isDefaultHome to true
             customWallpaperAvailableFlow.value = probe.isCustomWallpaperAvailable
+            biometricAvailableFlow.value = probe.isBiometricAvailable
         }
     }
 
     fun refreshSystemWallpaperPolarity() {
         viewModelScope.launch {
-            val (isLight, preview) = withContext(dispatchers.io) {
-                wallpaperGateway.readSystemWallpaperIsLight() to
-                    wallpaperGateway.readSystemWallpaperPreviewInfo()
+            val preview = withContext(dispatchers.io) {
+                wallpaperGateway.readSystemWallpaperPreviewInfo()
             }
-            systemWallpaperIsLightFlow.value = isLight
+            systemWallpaperIsLightFlow.value = preview.isLight
             systemWallpaperPreviewFlow.value = preview
         }
     }
@@ -699,15 +825,7 @@ class LauncherShellViewModel @Inject constructor(
 
     fun onTrimMemory(level: Int) {
         iconLoader.trimMemory(level)
-        if (
-            widgetHostInitialized && (
-                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-            )
-        ) {
-            widgetHostManagerProvider.get().clearPreviewCache()
-        }
+        widgetHostManagerProvider.get().onTrimMemory(level)
         if (
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
@@ -805,6 +923,15 @@ class LauncherShellViewModel @Inject constructor(
         snackbarFlow.value = message
     }
 
+    private fun currentGridSpec(): GridSpec =
+        uiState.value.workspace?.gridSpec ?: uiState.value.settings.effectiveGridSpec(isTabletFlow.value)
+
+    fun markWidgetConfigured(appWidgetId: AppWidgetId) {
+        viewModelScope.launch {
+            workspaceRepository.markWidgetConfigured(appWidgetId)
+        }
+    }
+
     fun renameFolder(folderId: ItemId, title: String) {
         if (uiState.value.settings.desktopLocked) return
         viewModelScope.launch {
@@ -814,8 +941,14 @@ class LauncherShellViewModel @Inject constructor(
 
     fun sortFolderAlphabetically(folderId: ItemId) {
         if (uiState.value.settings.desktopLocked) return
+        val customLabels = uiState.value.settings.customAppLabels
+        val spec = currentGridSpec()
         viewModelScope.launch {
-            workspaceRepository.sortFolderAlphabetically(folderId)
+            workspaceRepository.sortFolderAlphabetically(
+                folderId = folderId,
+                customAppLabels = customLabels,
+                gridSpec = spec,
+            )
         }
     }
 
@@ -828,8 +961,13 @@ class LauncherShellViewModel @Inject constructor(
             onResult(0)
             return
         }
+        val spec = currentGridSpec()
         viewModelScope.launch {
-            val added = workspaceRepository.addAppsToFolder(folderId, components)
+            val added = workspaceRepository.addAppsToFolder(
+                folderId = folderId,
+                components = components,
+                gridSpec = spec,
+            )
             onResult(added)
         }
     }
@@ -837,10 +975,12 @@ class LauncherShellViewModel @Inject constructor(
     fun removeChildFromFolder(childItemId: ItemId) {
         if (uiState.value.settings.desktopLocked) return
         val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
+        val spec = currentGridSpec()
         viewModelScope.launch {
             workspaceRepository.extractChildFromFolder(
                 childItemId = childItemId,
                 reservePage0TopRow = reserveTopRow,
+                gridSpec = spec,
             )
         }
     }
@@ -858,8 +998,12 @@ class LauncherShellViewModel @Inject constructor(
 
     fun removeWidgetItem(itemId: ItemId) {
         if (uiState.value.settings.desktopLocked) return
+        val spec = currentGridSpec()
         viewModelScope.launch {
-            val ids = workspaceRepository.removeItemFromHome(itemId)
+            val ids = workspaceRepository.removeItemFromHome(
+                itemId = itemId,
+                gridSpec = spec,
+            )
             ids
                 .filterNot(AuroraBuiltInWidget::isBuiltInId)
                 .forEach { widgetHostManager.deleteWidgetId(it.value) }
@@ -942,14 +1086,35 @@ class LauncherShellViewModel @Inject constructor(
         }
     }
 
+    internal fun deleteManagedWidgetPhotoFile(path: String): Boolean = runCatching {
+        val file = File(path)
+        if (file.parentFile?.name == "widget_photos" && file.isFile) {
+            file.delete()
+        } else {
+            false
+        }
+    }.getOrDefault(false)
+
     fun updatePhotoWidget(config: PhotoWidgetConfig) {
         val cleaned = PhotoWidgetConfig(
             imagePath = config.imagePath?.trim()?.takeIf { it.isNotEmpty() },
             caption = config.caption.trim().take(60),
+            updatedAtEpochMs = config.updatedAtEpochMs.coerceAtLeast(0L),
         )
         viewModelScope.launch {
+            var supersededPath: String? = null
             settingsRepository.updateSettings { cur ->
+                val prevPath = cur.photoWidget.imagePath?.trim()?.takeIf { it.isNotEmpty() }
+                if (prevPath != null && prevPath != cleaned.imagePath) {
+                    supersededPath = prevPath
+                }
                 if (cur.photoWidget == cleaned) cur else cur.copy(photoWidget = cleaned)
+            }
+            val oldPath = supersededPath
+            if (oldPath != null) {
+                withContext(dispatchers.io) {
+                    deleteManagedWidgetPhotoFile(oldPath)
+                }
             }
         }
     }
@@ -962,8 +1127,14 @@ class LauncherShellViewModel @Inject constructor(
 
     fun reorderWidgetStack(stackId: ItemId, fromIndex: Int, toIndex: Int) {
         if (uiState.value.settings.desktopLocked) return
+        val spec = currentGridSpec()
         viewModelScope.launch {
-            workspaceRepository.reorderWidgetStack(stackId, fromIndex, toIndex)
+            workspaceRepository.reorderWidgetStack(
+                stackId = stackId,
+                fromIndex = fromIndex,
+                toIndex = toIndex,
+                gridSpec = spec,
+            )
         }
     }
 
@@ -974,7 +1145,7 @@ class LauncherShellViewModel @Inject constructor(
         noSpaceNotice: String,
     ) {
         if (uiState.value.settings.desktopLocked) return
-        val spec = uiState.value.workspace?.gridSpec ?: return
+        val spec = currentGridSpec()
         val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
         viewModelScope.launch {
             val ok = workspaceRepository.unstackWidget(
@@ -1033,8 +1204,23 @@ class LauncherShellViewModel @Inject constructor(
         }
     }
 
-    fun setAppLocked(key: ComponentKey, locked: Boolean) {
+    fun setAppLocked(
+        key: ComponentKey,
+        locked: Boolean,
+        unavailableNotice: String? = null,
+    ) {
         viewModelScope.launch {
+            if (locked) {
+                val canAuth = withContext(dispatchers.io) {
+                    biometricAuthGatewayProvider.get().isAuthenticationAvailable()
+                }
+                if (!canAuth) {
+                    if (!unavailableNotice.isNullOrBlank()) {
+                        snackbarFlow.value = unavailableNotice
+                    }
+                    return@launch
+                }
+            }
             appCatalogRepository.setAppLocked(key, locked)
             if (locked && !uiState.value.settings.biometricAppLockEnabled) {
                 settingsRepository.updateSettings { it.copy(biometricAppLockEnabled = true) }
@@ -1054,7 +1240,11 @@ class LauncherShellViewModel @Inject constructor(
         failedNotice: String,
     ) {
         viewModelScope.launch {
-            when (val result = launchAppUseCaseProvider.get().prepareLaunch(target)) {
+            val result = launchAppUseCaseProvider.get().prepareLaunch(
+                target = target,
+                isBiometricAvailable = { biometricAuthGatewayProvider.get().isAuthenticationAvailable() },
+            )
+            when (result) {
                 is LaunchAppResult.Success -> {
                     if (overlayFlow.value != ShellOverlay.None) {
                         overlayFlow.value = ShellOverlay.None

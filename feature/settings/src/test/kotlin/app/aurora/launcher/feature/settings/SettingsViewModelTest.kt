@@ -87,6 +87,8 @@ class SettingsViewModelTest {
         dispatchers: AuroraDispatchers? = null,
     ) : WallpaperGateway(context = null, dispatchers = dispatchers) {
         var deleteCalls: Int = 0
+        var colorListener: ((SystemWallpaperPreviewInfo, Boolean?) -> Unit)? = null
+        var colorListenerClosed: Boolean = false
 
         override suspend fun importCustomWallpaperFromUri(uri: Uri): SystemResult<CustomWallpaperImportResult> = importResult
 
@@ -98,6 +100,22 @@ class SettingsViewModelTest {
         override fun isCustomWallpaperPresent(path: String?): Boolean = path != null && path in presentPaths
 
         override fun readSystemWallpaperPreviewInfo(): SystemWallpaperPreviewInfo = previewInfo
+
+        override fun observeSystemWallpaperColors(
+            onChanged: (SystemWallpaperPreviewInfo, Boolean?) -> Unit,
+        ): AutoCloseable {
+            colorListener = onChanged
+            return AutoCloseable {
+                colorListenerClosed = true
+                colorListener = null
+            }
+        }
+    }
+
+    private class TestRoleGateway(
+        var defaultHome: Boolean = false,
+    ) : RoleGateway() {
+        override fun isDefaultHomeLauncher(): Boolean = defaultHome
     }
 
     private class TestBiometricGateway(
@@ -112,6 +130,7 @@ class SettingsViewModelTest {
         workspaceRepo: FakeWorkspaceRepository = FakeWorkspaceRepository(),
         backupRepo: FakeBackupRepository = FakeBackupRepository(),
         wallpaperGateway: WallpaperGateway = WallpaperGateway(null, auroraDispatchers),
+        roleGateway: RoleGateway = RoleGateway(),
         biometricGateway: BiometricAuthGateway = BiometricAuthGateway(),
     ): SettingsViewModel {
         return SettingsViewModel(
@@ -121,7 +140,7 @@ class SettingsViewModelTest {
             workspaceRepository = workspaceRepo,
             backupRepository = backupRepo,
             wallpaperGateway = wallpaperGateway,
-            roleGateway = RoleGateway(),
+            roleGateway = roleGateway,
             iconPackGateway = IconPackGateway(null, auroraDispatchers),
             iconLoader = IconCacheAndLoader(null, null, auroraDispatchers),
             badgeGateway = NotificationBadgeGateway(),
@@ -769,6 +788,136 @@ class SettingsViewModelTest {
         advanceUntilIdle()
 
         assertEquals(updatedPreview, viewModel.uiState.value.systemWallpaperPreview)
+    }
+
+    @Test
+    fun `desktopLocked blocks grid, dock, tablet grid, snapshot restore, undo, and backup import`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository(
+            LauncherSettings(
+                desktopLocked = true,
+                gridPreset = GridPreset.GRID_4X6,
+                dockSlots = 4,
+                adaptiveTabletGrid = true,
+            ),
+        )
+        val workspaceRepo = FakeWorkspaceRepository(
+            WorkspaceSnapshot(
+                pages = listOf(WorkspacePage(PageId(1L), 0, emptyList())),
+                dockItems = emptyList(),
+                gridSpec = GridSpec(columns = 5, rows = 5, dockSlots = 5),
+            ),
+        )
+        val backupRepo = FakeBackupRepository()
+        val viewModel = createViewModel(
+            settingsRepo = settingsRepo,
+            workspaceRepo = workspaceRepo,
+            backupRepo = backupRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.changeGridPreset(
+            newPreset = GridPreset.GRID_5X5,
+            isTablet = false,
+            noticeMessage = "Updated",
+            lockedNotice = "Layout locked",
+        )
+        advanceUntilIdle()
+        assertEquals(GridPreset.GRID_4X6, viewModel.uiState.value.settings.gridPreset)
+        assertEquals("Layout locked", viewModel.uiState.value.statusBanner)
+        assertFalse(viewModel.uiState.value.canUndoLastGridChange)
+
+        viewModel.dismissBanner()
+        viewModel.changeDockSlots(newSlots = 5, isTablet = false, lockedNotice = "Layout locked")
+        advanceUntilIdle()
+        assertEquals(4, viewModel.uiState.value.settings.dockSlots)
+        assertEquals("Layout locked", viewModel.uiState.value.statusBanner)
+
+        viewModel.dismissBanner()
+        viewModel.changeAdaptiveTabletGrid(enabled = false, isTablet = true, lockedNotice = "Layout locked")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.settings.adaptiveTabletGrid)
+        assertEquals("Layout locked", viewModel.uiState.value.statusBanner)
+
+        viewModel.dismissBanner()
+        viewModel.restoreSnapshot(snapshotId = 1L, restoredNotice = "Restored", lockedNotice = "Layout locked")
+        advanceUntilIdle()
+        assertEquals(GridPreset.GRID_4X6, viewModel.uiState.value.settings.gridPreset)
+        assertEquals("Layout locked", viewModel.uiState.value.statusBanner)
+
+        viewModel.dismissBanner()
+        viewModel.undoLatestSnapshot(restoredNotice = "Undone", lockedNotice = "Layout locked")
+        advanceUntilIdle()
+        assertEquals(GridPreset.GRID_4X6, viewModel.uiState.value.settings.gridPreset)
+        assertEquals("Layout locked", viewModel.uiState.value.statusBanner)
+
+        viewModel.dismissBanner()
+        viewModel.importBackupRawJson(
+            rawJson = """{"schemaVersion":1}""",
+            passphrase = "secret",
+            onSuccessFormat = { "Imported $it" },
+            onErrorFormat = { "Failed: $it" },
+            lockedNotice = "Layout locked",
+        )
+        advanceUntilIdle()
+        assertNull(backupRepo.lastImportPassphrase)
+        assertEquals("Layout locked", viewModel.uiState.value.statusBanner)
+    }
+
+    @Test
+    fun `pendingExportPassphrase persists in ViewModel and clears upon consumption`() = runTest(testDispatcher) {
+        val viewModel = createViewModel()
+
+        assertEquals("", viewModel.pendingExportPassphrase.value)
+        viewModel.setPendingExportPassphrase("vault-pass-123")
+        assertEquals("vault-pass-123", viewModel.pendingExportPassphrase.value)
+
+        val consumed = viewModel.consumePendingExportPassphrase()
+        assertEquals("vault-pass-123", consumed)
+        assertEquals("", viewModel.pendingExportPassphrase.value)
+
+        viewModel.setPendingExportPassphrase("   ")
+        assertNull(viewModel.consumePendingExportPassphrase())
+        assertEquals("", viewModel.pendingExportPassphrase.value)
+    }
+
+    @Test
+    fun `default home status and reactive wallpaper color observer update uiState`() = runTest(testDispatcher) {
+        val roleGateway = TestRoleGateway(defaultHome = false)
+        val wallpaperGateway = TestWallpaperGateway(dispatchers = auroraDispatchers)
+        val viewModel = createViewModel(
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.isDefaultHome)
+
+        roleGateway.defaultHome = true
+        viewModel.refreshExternalState(force = true)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isDefaultHome)
+
+        val subscription = viewModel.observeSystemWallpaperColors()
+        val livePreview = SystemWallpaperPreviewInfo(
+            isLiveWallpaper = true,
+            liveWallpaperLabel = "Live Ocean",
+            primaryColorArgb = 0xFFEEEFF0.toInt(),
+            isLight = true,
+        )
+        wallpaperGateway.colorListener?.invoke(livePreview, true)
+        advanceUntilIdle()
+
+        assertEquals(livePreview, viewModel.uiState.value.systemWallpaperPreview)
+        assertEquals(true, viewModel.uiState.value.systemWallpaperPreview.isLight)
+
+        subscription.close()
+        assertTrue(wallpaperGateway.colorListenerClosed)
     }
 }
 

@@ -57,6 +57,15 @@ sealed interface DropResolution {
         val displacedCellY: Int,
     ) : DropResolution
 
+    data class SwapDesktopAndDock(
+        val draggedItemId: ItemId,
+        val targetDockRank: Int,
+        val displacedDockItemId: ItemId,
+        val displacedPageId: PageId,
+        val displacedCellX: Int,
+        val displacedCellY: Int,
+    ) : DropResolution
+
     data class Reject(
         val reason: String,
     ) : DropResolution
@@ -206,6 +215,8 @@ object GridOccupancyEngine {
         draggedItemId: ItemId,
         target: DropTarget,
         defaultFolderTitle: String = "Folder",
+        reservePage0TopRow: Boolean = false,
+        smartHeaderPageId: PageId? = null,
     ): DropResolution {
         val allItems = snapshot.pages.flatMap { it.items } +
             snapshot.dockItems +
@@ -218,6 +229,15 @@ object GridOccupancyEngine {
             is DropTarget.DesktopCell -> {
                 val page = snapshot.pages.firstOrNull { it.id == target.pageId }
                     ?: return DropResolution.Reject("Target page missing")
+                val isSmartHeaderPage = if (smartHeaderPageId != null) {
+                    page.id == smartHeaderPageId
+                } else {
+                    page.position == 0
+                }
+                val minRow = if (reservePage0TopRow && snapshot.gridSpec.rows > 1 && isSmartHeaderPage) 1 else 0
+                if (minRow > 0 && target.cellY < minRow) {
+                    return DropResolution.Reject("Top row is reserved for Smart Glance")
+                }
                 val (spanX, spanY) = itemSpan(dragged)
                 if (canFit(page.items, snapshot.gridSpec.columns, snapshot.gridSpec.rows, target.cellX, target.cellY, spanX, spanY, dragged.id)) {
                     DropResolution.MoveToDesktop(dragged.id, page.id, target.cellX, target.cellY)
@@ -238,7 +258,14 @@ object GridOccupancyEngine {
                                 else -> null
                             }
                         }
-                        if (draggedOriginal != null && draggedPageId != null) {
+                        val draggedIsReservedTopRow = draggedOriginal != null && draggedPageId != null &&
+                            reservePage0TopRow && snapshot.gridSpec.rows > 1 && draggedOriginal.second == 0 &&
+                            if (smartHeaderPageId != null) {
+                                draggedPageId == smartHeaderPageId
+                            } else {
+                                snapshot.pages.firstOrNull { it.id == draggedPageId }?.position == 0
+                            }
+                        if (draggedOriginal != null && draggedPageId != null && !draggedIsReservedTopRow) {
                             DropResolution.SwapItems(
                                 movedItemId = dragged.id,
                                 movedPageId = page.id,
@@ -250,7 +277,14 @@ object GridOccupancyEngine {
                                 displacedCellY = draggedOriginal.second,
                             )
                         } else {
-                            val freeOnThisPage = findFirstFreeSpan(page.items, snapshot.gridSpec.columns, snapshot.gridSpec.rows, 1, 1)
+                            val freeOnThisPage = findFirstFreeSpan(
+                                items = page.items,
+                                columns = snapshot.gridSpec.columns,
+                                rows = snapshot.gridSpec.rows,
+                                spanX = 1,
+                                spanY = 1,
+                                minRow = minRow,
+                            )
                             if (freeOnThisPage != null) {
                                 DropResolution.SwapItems(
                                     movedItemId = dragged.id,
@@ -280,7 +314,27 @@ object GridOccupancyEngine {
                 }
                 val alreadyInDock = snapshot.dockItems.any { it.id == dragged.id }
                 if (!alreadyInDock && snapshot.dockItems.size >= snapshot.gridSpec.dockSlots) {
-                    DropResolution.Reject("Dock is at capacity")
+                    val sortedDock = snapshot.dockItems.sortedBy { dockRank(it) }
+                    val draggedDesktop: Triple<PageId, Int, Int>? = when (dragged) {
+                        is WorkspaceItem.App -> (dragged.placement as? LeafPlacement.Desktop)?.let { Triple(it.pageId, it.cellX, it.cellY) }
+                        is WorkspaceItem.PinnedShortcut -> (dragged.placement as? LeafPlacement.Desktop)?.let { Triple(it.pageId, it.cellX, it.cellY) }
+                        is WorkspaceItem.Folder -> (dragged.placement as? ContainerPlacement.Desktop)?.let { Triple(it.pageId, it.cellX, it.cellY) }
+                        is WorkspaceItem.Widget, is WorkspaceItem.WidgetStack -> null
+                    }
+                    if (draggedDesktop != null && sortedDock.isNotEmpty()) {
+                        val clampedRank = target.rank.coerceIn(0, sortedDock.lastIndex)
+                        val displaced = sortedDock[clampedRank]
+                        DropResolution.SwapDesktopAndDock(
+                            draggedItemId = dragged.id,
+                            targetDockRank = clampedRank,
+                            displacedDockItemId = displaced.id,
+                            displacedPageId = draggedDesktop.first,
+                            displacedCellX = draggedDesktop.second,
+                            displacedCellY = draggedDesktop.third,
+                        )
+                    } else {
+                        DropResolution.Reject("Dock is at capacity")
+                    }
                 } else {
                     DropResolution.MoveToDock(dragged.id, target.rank.coerceIn(0, snapshot.gridSpec.dockSlots - 1))
                 }
@@ -500,6 +554,7 @@ object GridOccupancyEngine {
         snapshot: WorkspaceSnapshot,
         reservePage0TopRow: Boolean = false,
         nextPageIdGenerator: ((Int) -> PageId)? = null,
+        smartHeaderPageId: PageId? = null,
     ): WorkspaceSnapshot {
         val targetSpec = snapshot.gridSpec
         val cols = targetSpec.columns
@@ -543,7 +598,12 @@ object GridOccupancyEngine {
             var pageIdx = 0
             while (!placed && pageIdx < MAX_PAGES) {
                 val (pageId, pageItems) = ensurePage(pageIdx)
-                val minRow = if (pageIdx == 0 && reservePage0TopRow && rows > 1) 1 else 0
+                val isSmartHeaderPage = if (smartHeaderPageId != null) {
+                    pageId == smartHeaderPageId
+                } else {
+                    pageIdx == 0
+                }
+                val minRow = if (isSmartHeaderPage && reservePage0TopRow && rows > 1) 1 else 0
                 val free = findFirstFreeSpan(
                     items = pageItems,
                     columns = cols,
@@ -837,6 +897,42 @@ object GridOccupancyEngine {
         return snapshot.copy(pages = reindexed)
     }
 
+    fun intersectWidgetStackResizeBounds(
+        widgets: List<WorkspaceItem.Widget>,
+        gridSpec: GridSpec,
+    ): Pair<IntRange, IntRange> {
+        if (widgets.isEmpty()) {
+            return (1..gridSpec.columns) to (1..gridSpec.rows)
+        }
+        var minW = 1
+        var maxW = gridSpec.columns
+        var minH = 1
+        var maxH = gridSpec.rows
+        for (widget in widgets) {
+            val wMinX = widget.minSpanX.coerceIn(1, gridSpec.columns)
+            val wMaxX = widget.maxSpanX.coerceIn(wMinX, gridSpec.columns)
+            val wMinY = widget.minSpanY.coerceIn(1, gridSpec.rows)
+            val wMaxY = widget.maxSpanY.coerceIn(wMinY, gridSpec.rows)
+            if (wMinX > minW) minW = wMinX
+            if (wMaxX < maxW) maxW = wMaxX
+            if (wMinY > minH) minH = wMinY
+            if (wMaxY < maxH) maxH = wMaxY
+        }
+        val widthRange = if (minW <= maxW) {
+            minW..maxW
+        } else {
+            val anchor = widgets.first().spanX.coerceIn(1, gridSpec.columns)
+            anchor..anchor
+        }
+        val heightRange = if (minH <= maxH) {
+            minH..maxH
+        } else {
+            val anchor = widgets.first().spanY.coerceIn(1, gridSpec.rows)
+            anchor..anchor
+        }
+        return widthRange to heightRange
+    }
+
     /**
      * Sorts 1x1 movable items (apps, shortcuts, folders) on [pageId] according to [order] while
      * keeping all widgets and widget stacks anchored in place and leaving all other pages and the
@@ -849,6 +945,7 @@ object GridOccupancyEngine {
         labelByItemId: Map<ItemId, String> = emptyMap(),
         categoryByItemId: Map<ItemId, String> = emptyMap(),
         reservePage0TopRow: Boolean = false,
+        smartHeaderPageId: PageId? = null,
     ): WorkspaceSnapshot {
         val targetPage = snapshot.pages.firstOrNull { it.id == pageId } ?: return snapshot
         val (anchored, movable) = targetPage.items.partition { item ->
@@ -895,7 +992,12 @@ object GridOccupancyEngine {
         val sortedMovable = movable.sortedWith(comparator)
         val cols = snapshot.gridSpec.columns
         val rows = snapshot.gridSpec.rows
-        val startRow = if (targetPage.position == 0 && reservePage0TopRow && rows > 1) 1 else 0
+        val isSmartHeaderPage = if (smartHeaderPageId != null) {
+            targetPage.id == smartHeaderPageId
+        } else {
+            targetPage.position == 0
+        }
+        val startRow = if (isSmartHeaderPage && reservePage0TopRow && rows > 1) 1 else 0
 
         val placed = anchored.toMutableList()
         for (item in sortedMovable) {
@@ -921,7 +1023,8 @@ object GridOccupancyEngine {
             if (free != null) {
                 placed.add(rebindDesktopPosition(item, targetPage.id, free.first, free.second))
             } else {
-                placed.add(item)
+                // Page has more items than available cells in gridSpec; never collide onto an occupied cell.
+                return snapshot
             }
         }
 

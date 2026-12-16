@@ -5,6 +5,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -503,18 +504,37 @@ fun rememberDepthTiltStateHolder(enabled: Boolean): State<DepthTiltState> {
         controller.setEnabled(enabled)
     }
 
-    DisposableEffect(controller, lifecycleOwner) {
+    DisposableEffect(controller, lifecycleOwner, context, cachedRotation) {
+        val displayManager = runCatching {
+            context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        }.getOrNull()
+        val displayListener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                cachedRotation.set(resolveDisplayRotation(context))
+            }
+        }
+        runCatching {
+            displayManager?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+        }
+
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> controller.setResumed(true)
+                Lifecycle.Event.ON_RESUME -> {
+                    cachedRotation.set(resolveDisplayRotation(context))
+                    controller.setResumed(true)
+                }
                 Lifecycle.Event.ON_PAUSE -> controller.setResumed(false)
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        cachedRotation.set(resolveDisplayRotation(context))
         controller.setResumed(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
 
         onDispose {
+            runCatching { displayManager?.unregisterDisplayListener(displayListener) }
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             controller.dispose()
         }

@@ -277,5 +277,44 @@ class OnboardingViewModelTest {
         assertTrue(HomeLayoutStyle.entries.all { onboardingHomeLayoutLabelRes(it) != 0 })
         assertTrue(HomeLayoutStyle.entries.all { onboardingHomeLayoutDescRes(it) != 0 })
         assertTrue(WallpaperStyle.entries.all { onboardingWallpaperLabelRes(it) != 0 })
+
+        val syncedPreview = resolveOnboardingPreviewSettings(LauncherSettings())
+        assertTrue(syncedPreview.showBottomSearchPill)
+        assertTrue(shouldShowPreviewBottomSearchPill(syncedPreview))
+    }
+
+    @Test
+    fun `completeOnboarding works again after local wipe resets onboardingCompleted to false`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository()
+        val roleGateway = TestRoleGateway(defaultLauncher = false)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway, testDispatchers)
+
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var completionCount = 0
+        viewModel.selectWallpaperStyle(WallpaperStyle.SOLAR_FLARE)
+        viewModel.completeOnboarding { completionCount++ }
+        advanceUntilIdle()
+        assertEquals(1, completionCount)
+        assertTrue(settingsRepo.currentSettings.onboardingCompleted)
+
+        // Simulate Settings -> Wipe All Local Data resetting persisted settings while Activity-scoped VM survives.
+        settingsRepo.resetToDefaults()
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.settings.onboardingCompleted)
+
+        // Theme auto-pairing should also work cleanly again after a wipe.
+        viewModel.selectTheme(ThemeMode.LIGHT)
+        advanceUntilIdle()
+        assertEquals(WallpaperStyle.IVORY_MIST, viewModel.uiState.value.settings.wallpaperStyle)
+
+        viewModel.completeOnboarding { completionCount++ }
+        advanceUntilIdle()
+        assertEquals(2, completionCount)
+        assertTrue(settingsRepo.currentSettings.onboardingCompleted)
+        assertTrue(settingsRepo.currentSettings.showBottomSearchPill)
     }
 }

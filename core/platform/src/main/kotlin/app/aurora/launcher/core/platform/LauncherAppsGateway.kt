@@ -30,18 +30,22 @@ import app.aurora.launcher.core.model.AppClassificationHints
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppLibraryClassifier
 import app.aurora.launcher.core.model.AppShortcutItem
+import app.aurora.launcher.core.model.CatalogInvalidationEvent
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.ProfileBadge
+import app.aurora.launcher.core.model.RemovedPackage
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -65,6 +69,42 @@ open class LauncherAppsGateway(
         const val QUIET_MODE_UNPAUSING_REASON: String = "QUIET_MODE_UNPAUSING"
         private const val PLAY_STORE_DETAILS_PREFIX: String = "https://play.google.com/store/apps/details?id="
         private const val CATALOG_INVALIDATION_COALESCE_MS: Long = 400L
+        private const val PROFILE_BADGE_SENTINEL: String = "Aurora"
+        private val USER_HANDLE_ID_REGEX = Regex("""UserHandle\{(\d+)\}""")
+
+        internal fun parseUserIdFromHandleString(handleText: String?): Int? {
+            if (handleText.isNullOrBlank()) return null
+            return USER_HANDLE_ID_REGEX.find(handleText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
+
+        internal fun resolveSecondaryProfileBadgeLegacy(
+            userId: Int?,
+            badgedLabel: String?,
+            sentinelLabel: String = PROFILE_BADGE_SENTINEL,
+        ): ProfileBadge {
+            // Known OEM dual/clone profile user IDs: Samsung Dual Messenger (95), Xiaomi/Oplus/Vivo/Transsion Clone (999).
+            if (userId == 95 || userId == 999 || (userId != null && userId >= 900)) {
+                return ProfileBadge.CLONE
+            }
+            val lower = badgedLabel?.lowercase(Locale.ROOT).orEmpty()
+            if (lower.contains("private") || lower.contains("privat")) {
+                return ProfileBadge.PRIVATE
+            }
+            if (
+                lower.contains("clone") ||
+                lower.contains("dual") ||
+                lower.contains("twin") ||
+                lower.contains("parallel") ||
+                lower.contains("ganda")
+            ) {
+                return ProfileBadge.CLONE
+            }
+            // Managed work profiles receive a non-identity badged label on AOSP/OEM builds; high-ID unbadged users are clones.
+            if (userId != null && userId >= 90 && (badgedLabel.isNullOrBlank() || badgedLabel == sentinelLabel)) {
+                return ProfileBadge.CLONE
+            }
+            return ProfileBadge.WORK
+        }
 
         internal fun buildShareAppText(
             packageName: String,
@@ -176,112 +216,178 @@ open class LauncherAppsGateway(
         }
     }
 
-    open val catalogInvalidations: Flow<Set<String>> = if (context == null) kotlinx.coroutines.flow.emptyFlow() else callbackFlow {
-        val mainHandler = Handler(Looper.getMainLooper())
-        val pendingLock = Any()
-        val pendingRemoved = LinkedHashSet<String>()
-        var flushJob: Job? = null
+    private fun resolveUserSerial(user: UserHandle?): Long {
+        if (user == null) return 0L
+        return safeSystemCall { userManager?.getSerialNumberForUser(user) ?: 0L }.getOrNull() ?: 0L
+    }
 
-        fun scheduleInvalidation(removed: Collection<String>) {
-            removed.forEach { packageClassificationCache.remove(it) }
-            synchronized(pendingLock) {
-                pendingRemoved.addAll(removed)
-                flushJob?.cancel()
-                flushJob = launch {
-                    delay(CATALOG_INVALIDATION_COALESCE_MS)
-                    val batch = synchronized(pendingLock) {
-                        if (pendingRemoved.isEmpty()) {
-                            emptySet()
-                        } else {
-                            LinkedHashSet(pendingRemoved).also { pendingRemoved.clear() }
+    open val catalogInvalidationEvents: Flow<CatalogInvalidationEvent> =
+        if (context == null) {
+            kotlinx.coroutines.flow.emptyFlow()
+        } else {
+            callbackFlow {
+                val mainHandler = Handler(Looper.getMainLooper())
+                val pendingLock = Any()
+                val pendingRemoved = LinkedHashSet<RemovedPackage>()
+                val pendingChanged = LinkedHashSet<String>()
+                var pendingFullInvalidation = false
+                var flushJob: Job? = null
+
+                fun scheduleInvalidation(
+                    removed: Collection<RemovedPackage> = emptyList(),
+                    changed: Collection<String> = emptyList(),
+                    readded: Collection<RemovedPackage> = emptyList(),
+                    fullInvalidation: Boolean = false,
+                ) {
+                    removed.forEach { packageClassificationCache.remove(it.packageName) }
+                    changed.forEach { packageClassificationCache.remove(it) }
+                    synchronized(pendingLock) {
+                        if (readded.isNotEmpty()) {
+                            pendingRemoved.removeAll(readded.toSet())
+                        }
+                        pendingRemoved.addAll(removed)
+                        pendingChanged.addAll(changed)
+                        if (fullInvalidation) {
+                            pendingFullInvalidation = true
+                        }
+                        flushJob?.cancel()
+                        flushJob = launch {
+                            delay(CATALOG_INVALIDATION_COALESCE_MS)
+                            val event = synchronized(pendingLock) {
+                                val outRemoved = if (pendingRemoved.isEmpty()) {
+                                    emptySet()
+                                } else {
+                                    LinkedHashSet(pendingRemoved).also { pendingRemoved.clear() }
+                                }
+                                val outChanged = if (pendingChanged.isEmpty()) {
+                                    emptySet()
+                                } else {
+                                    LinkedHashSet(pendingChanged).also { pendingChanged.clear() }
+                                }
+                                val outFull = pendingFullInvalidation
+                                pendingFullInvalidation = false
+                                CatalogInvalidationEvent(
+                                    removed = outRemoved,
+                                    changedPackages = outChanged,
+                                    fullInvalidation = outFull,
+                                )
+                            }
+                            trySend(event)
                         }
                     }
-                    trySend(batch)
+                }
+
+                val callback = object : LauncherApps.Callback() {
+                    override fun onPackageRemoved(packageName: String?, user: UserHandle?) {
+                        val pkg = packageName?.takeIf { it.isNotBlank() }
+                        val serial = resolveUserSerial(user)
+                        scheduleInvalidation(
+                            removed = if (pkg != null) listOf(RemovedPackage(pkg, serial)) else emptyList(),
+                        )
+                    }
+
+                    override fun onPackageAdded(packageName: String?, user: UserHandle?) {
+                        val pkg = packageName?.takeIf { it.isNotBlank() }
+                        val serial = resolveUserSerial(user)
+                        scheduleInvalidation(
+                            changed = if (pkg != null) listOf(pkg) else emptyList(),
+                            readded = if (pkg != null) listOf(RemovedPackage(pkg, serial)) else emptyList(),
+                        )
+                    }
+
+                    override fun onPackageChanged(packageName: String?, user: UserHandle?) {
+                        val pkg = packageName?.takeIf { it.isNotBlank() }
+                        scheduleInvalidation(
+                            changed = if (pkg != null) listOf(pkg) else emptyList(),
+                        )
+                    }
+
+                    override fun onPackagesAvailable(
+                        packageNames: Array<out String>?,
+                        user: UserHandle?,
+                        replacing: Boolean,
+                    ) {
+                        val pkgs = packageNames?.filter { it.isNotBlank() }.orEmpty()
+                        val serial = resolveUserSerial(user)
+                        scheduleInvalidation(
+                            changed = pkgs,
+                            readded = pkgs.map { RemovedPackage(it, serial) },
+                        )
+                    }
+
+                    override fun onPackagesUnavailable(
+                        packageNames: Array<out String>?,
+                        user: UserHandle?,
+                        replacing: Boolean,
+                    ) {
+                        val pkgs = packageNames?.filter { it.isNotBlank() }.orEmpty()
+                        if (replacing) {
+                            scheduleInvalidation(changed = pkgs)
+                        } else {
+                            val serial = resolveUserSerial(user)
+                            scheduleInvalidation(
+                                removed = pkgs.map { RemovedPackage(it, serial) },
+                            )
+                        }
+                    }
+
+                    override fun onPackagesSuspended(packageNames: Array<out String>?, user: UserHandle?) {
+                        val pkgs = packageNames?.filter { it.isNotBlank() }.orEmpty()
+                        scheduleInvalidation(changed = pkgs)
+                    }
+
+                    override fun onPackagesUnsuspended(packageNames: Array<out String>?, user: UserHandle?) {
+                        val pkgs = packageNames?.filter { it.isNotBlank() }.orEmpty()
+                        scheduleInvalidation(changed = pkgs)
+                    }
+                }
+
+                safeSystemCall {
+                    launcherApps?.registerCallback(callback, mainHandler)
+                }
+
+                val profileFilter = IntentFilter().apply {
+                    addAction(Intent.ACTION_MANAGED_PROFILE_AVAILABLE)
+                    addAction(Intent.ACTION_MANAGED_PROFILE_UNAVAILABLE)
+                    addAction(Intent.ACTION_MANAGED_PROFILE_ADDED)
+                    addAction(Intent.ACTION_MANAGED_PROFILE_REMOVED)
+                    addAction(Intent.ACTION_LOCALE_CHANGED)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                        addAction(Intent.ACTION_PROFILE_ACCESSIBLE)
+                        addAction(Intent.ACTION_PROFILE_INACCESSIBLE)
+                    }
+                }
+                val profileReceiver = object : BroadcastReceiver() {
+                    override fun onReceive(ctx: Context?, intent: Intent?) {
+                        scheduleInvalidation(fullInvalidation = true)
+                    }
+                }
+                ContextCompat.registerReceiver(
+                    context,
+                    profileReceiver,
+                    profileFilter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+
+                awaitClose {
+                    synchronized(pendingLock) {
+                        flushJob?.cancel()
+                        flushJob = null
+                        pendingRemoved.clear()
+                        pendingChanged.clear()
+                        pendingFullInvalidation = false
+                    }
+                    safeSystemCall { launcherApps?.unregisterCallback(callback) }
+                    safeSystemCall { context.unregisterReceiver(profileReceiver) }
                 }
             }
         }
 
-        val callback = object : LauncherApps.Callback() {
-            override fun onPackageRemoved(packageName: String?, user: UserHandle?) {
-                scheduleInvalidation(setOfNotNull(packageName))
-            }
-
-            override fun onPackageAdded(packageName: String?, user: UserHandle?) {
-                if (packageName != null) packageClassificationCache.remove(packageName)
-                scheduleInvalidation(emptySet())
-            }
-
-            override fun onPackageChanged(packageName: String?, user: UserHandle?) {
-                if (packageName != null) packageClassificationCache.remove(packageName)
-                scheduleInvalidation(emptySet())
-            }
-
-            override fun onPackagesAvailable(
-                packageNames: Array<out String>?,
-                user: UserHandle?,
-                replacing: Boolean,
-            ) {
-                packageNames?.forEach { packageClassificationCache.remove(it) }
-                scheduleInvalidation(emptySet())
-            }
-
-            override fun onPackagesUnavailable(
-                packageNames: Array<out String>?,
-                user: UserHandle?,
-                replacing: Boolean,
-            ) {
-                packageNames?.forEach { packageClassificationCache.remove(it) }
-                if (replacing) {
-                    scheduleInvalidation(emptySet())
-                } else {
-                    scheduleInvalidation(packageNames?.toSet().orEmpty())
-                }
-            }
-
-            override fun onPackagesSuspended(packageNames: Array<out String>?, user: UserHandle?) {
-                scheduleInvalidation(emptySet())
-            }
-
-            override fun onPackagesUnsuspended(packageNames: Array<out String>?, user: UserHandle?) {
-                scheduleInvalidation(emptySet())
-            }
-        }
-
-        safeSystemCall {
-            launcherApps?.registerCallback(callback, mainHandler)
-        }
-
-        val profileFilter = IntentFilter().apply {
-            addAction(Intent.ACTION_MANAGED_PROFILE_AVAILABLE)
-            addAction(Intent.ACTION_MANAGED_PROFILE_UNAVAILABLE)
-            addAction(Intent.ACTION_MANAGED_PROFILE_ADDED)
-            addAction(Intent.ACTION_MANAGED_PROFILE_REMOVED)
-            addAction(Intent.ACTION_LOCALE_CHANGED)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                addAction(Intent.ACTION_PROFILE_ACCESSIBLE)
-                addAction(Intent.ACTION_PROFILE_INACCESSIBLE)
-            }
-        }
-        val profileReceiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                scheduleInvalidation(emptySet())
-            }
-        }
-        ContextCompat.registerReceiver(
-            context,
-            profileReceiver,
-            profileFilter,
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-
-        awaitClose {
-            synchronized(pendingLock) {
-                flushJob?.cancel()
-                flushJob = null
-                pendingRemoved.clear()
-            }
-            safeSystemCall { launcherApps?.unregisterCallback(callback) }
-            safeSystemCall { context.unregisterReceiver(profileReceiver) }
+    open val catalogInvalidations: Flow<Set<String>> = catalogInvalidationEvents.map { event ->
+        if (event.removed.isEmpty()) {
+            emptySet()
+        } else {
+            event.removed.mapTo(LinkedHashSet()) { it.packageName }
         }
     }
 
@@ -384,41 +490,52 @@ open class LauncherAppsGateway(
         }
     }
 
-    open suspend fun queryAppShortcuts(key: ComponentKey): List<AppShortcutItem> = withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
-        val hasPerm = safeSystemCall { launcherApps?.hasShortcutHostPermission() == true }.getOrNull() ?: false
-        if (!hasPerm) return@withContext emptyList()
-
-        safeSystemCall {
-            val handle = resolveUserHandle(key.userSerial)
-            val query = LauncherApps.ShortcutQuery().apply {
-                setPackage(key.packageName)
-                setActivity(ComponentName(key.packageName, key.activityClass))
-                setQueryFlags(
-                    LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
-                        LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
-                        LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED,
-                )
-            }
-            launcherApps?.getShortcuts(query, handle)
-                .orEmpty()
-                .filter { it.isEnabled }
-                .sortedBy { it.rank }
-                .take(4)
-                .map { info ->
-                    val shortText = info.shortLabel?.toString()?.takeIf { it.isNotBlank() }
-                        ?: info.longLabel?.toString().orEmpty()
-                    val longText = info.longLabel?.toString()?.takeIf { it.isNotBlank() } ?: shortText
-                    AppShortcutItem(
-                        id = info.id,
-                        packageName = info.`package`,
-                        userSerial = key.userSerial,
-                        shortLabel = shortText,
-                        longLabel = longText,
-                        isDynamic = info.isDynamic,
-                    )
-                }
-        }.getOrNull().orEmpty()
+    private fun mapShortcutInfo(
+        info: android.content.pm.ShortcutInfo,
+        userSerial: Long,
+    ): AppShortcutItem {
+        val shortText = info.shortLabel?.toString()?.takeIf { it.isNotBlank() }
+            ?: info.longLabel?.toString().orEmpty()
+        val longText = info.longLabel?.toString()?.takeIf { it.isNotBlank() } ?: shortText
+        return AppShortcutItem(
+            id = info.id,
+            packageName = info.`package`,
+            userSerial = userSerial,
+            shortLabel = shortText,
+            longLabel = longText,
+            isDynamic = info.isDynamic,
+        )
     }
+
+    private fun queryAppShortcutsForHandle(
+        key: ComponentKey,
+        handle: UserHandle,
+    ): List<AppShortcutItem> = safeSystemCall {
+        val query = LauncherApps.ShortcutQuery().apply {
+            setPackage(key.packageName)
+            setActivity(ComponentName(key.packageName, key.activityClass))
+            setQueryFlags(
+                LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                    LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                    LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED,
+            )
+        }
+        launcherApps?.getShortcuts(query, handle)
+            .orEmpty()
+            .filter { it.isEnabled }
+            .sortedBy { it.rank }
+            .take(4)
+            .map { info -> mapShortcutInfo(info, key.userSerial) }
+    }.getOrNull().orEmpty()
+
+    open suspend fun queryAppShortcuts(key: ComponentKey): List<AppShortcutItem> =
+        withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
+            val hasPerm = safeSystemCall { launcherApps?.hasShortcutHostPermission() == true }.getOrNull() ?: false
+            if (!hasPerm) return@withContext emptyList()
+            val handle = safeSystemCall { resolveUserHandle(key.userSerial) }.getOrNull()
+                ?: return@withContext emptyList()
+            queryAppShortcutsForHandle(key, handle)
+        }
 
     open suspend fun queryAllAppShortcuts(
         apps: List<AppEntry>,
@@ -429,10 +546,57 @@ open class LauncherAppsGateway(
         if (!hasPerm) return@withContext emptyList()
 
         val candidates = selectShortcutQueryCandidates(apps, maxApps)
+        if (candidates.isEmpty()) return@withContext emptyList()
+
+        val byProfile = LinkedHashMap<Long, MutableList<AppEntry>>()
+        for (app in candidates) {
+            byProfile.getOrPut(app.key.userSerial) { ArrayList() }.add(app)
+        }
+
+        val shortcutsByApp = HashMap<Pair<String, Long>, List<AppShortcutItem>>(candidates.size)
+        for ((userSerial, profileApps) in byProfile) {
+            val handle = safeSystemCall { resolveUserHandle(userSerial) }.getOrNull() ?: continue
+            val batchResult = safeSystemCall {
+                val batchQuery = LauncherApps.ShortcutQuery().apply {
+                    setQueryFlags(
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                            LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED,
+                    )
+                }
+                launcherApps?.getShortcuts(batchQuery, handle)
+            }
+            if (batchResult is SystemResult.Success && batchResult.data != null) {
+                val allowedPackages = profileApps.mapTo(HashSet(profileApps.size)) { it.key.packageName }
+                val groupedByPkg = HashMap<String, MutableList<android.content.pm.ShortcutInfo>>()
+                for (info in batchResult.data) {
+                    if (!info.isEnabled) continue
+                    val pkg = info.`package`
+                    if (pkg in allowedPackages) {
+                        groupedByPkg.getOrPut(pkg) { ArrayList() }.add(info)
+                    }
+                }
+                for (app in profileApps) {
+                    val items = groupedByPkg[app.key.packageName]
+                        .orEmpty()
+                        .sortedBy { it.rank }
+                        .take(4)
+                        .map { info -> mapShortcutInfo(info, userSerial) }
+                    shortcutsByApp[app.key.packageName to userSerial] = items
+                }
+            } else {
+                // Fallback for OEMs rejecting package-less ShortcutQuery; permission & UserHandle already resolved once.
+                for (app in profileApps) {
+                    shortcutsByApp[app.key.packageName to userSerial] =
+                        queryAppShortcutsForHandle(app.key, handle)
+                }
+            }
+        }
+
         val collected = ArrayList<AppShortcutItem>()
         val seen = HashSet<String>()
         for (app in candidates) {
-            val shortcuts = queryAppShortcuts(app.key)
+            val shortcuts = shortcutsByApp[app.key.packageName to app.key.userSerial].orEmpty()
             for (shortcut in shortcuts) {
                 val dedupeKey = "${shortcut.packageName}|${shortcut.userSerial}|${shortcut.id}"
                 if (seen.add(dedupeKey)) {
@@ -679,11 +843,15 @@ open class LauncherAppsGateway(
                 UserManager.USER_TYPE_PROFILE_MANAGED -> return ProfileBadge.WORK
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val isManaged = safeSystemCall { userManager?.isManagedProfile == true }.getOrNull() ?: false
-            if (isManaged) return ProfileBadge.WORK
-        }
-        return ProfileBadge.WORK
+        val userId = parseUserIdFromHandleString(safeSystemCall { profile.toString() }.getOrNull())
+        val badgedLabel = safeSystemCall {
+            context?.packageManager?.getUserBadgedLabel(PROFILE_BADGE_SENTINEL, profile)?.toString()
+        }.getOrNull()
+        return resolveSecondaryProfileBadgeLegacy(
+            userId = userId,
+            badgedLabel = badgedLabel,
+            sentinelLabel = PROFILE_BADGE_SENTINEL,
+        )
     }
 
     open fun resolveUserHandle(userSerial: Long): UserHandle {

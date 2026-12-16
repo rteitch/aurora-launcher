@@ -52,6 +52,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.SwipeVertical
@@ -79,8 +81,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -185,21 +189,26 @@ import app.aurora.launcher.core.platform.WallpaperGateway
 import app.aurora.launcher.core.platform.rememberAppIcon
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.text.DateFormat
 import java.util.Date
 import javax.inject.Inject
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Serializable
@@ -341,6 +350,7 @@ data class SettingsUiState(
     val isBiometricAvailable: Boolean = false,
     val hasValidCustomWallpaper: Boolean = false,
     val isCustomWallpaperMissing: Boolean = false,
+    val isDefaultHome: Boolean = false,
     val systemWallpaperPreview: SystemWallpaperPreviewInfo = SystemWallpaperPreviewInfo(),
     val statusBanner: String? = null,
     val canUndoLastGridChange: Boolean = false,
@@ -369,6 +379,7 @@ class SettingsViewModel @Inject constructor(
         val badgeCapability: BadgeServiceCapability = BadgeServiceCapability.UNSUPPORTED_IN_BUILD,
         val isContactsSupported: Boolean = false,
         val isBiometricAvailable: Boolean = false,
+        val isDefaultHome: Boolean = false,
         val envSignals: HardwareEnvironmentSignals = HardwareEnvironmentSignals(
             sdkInt = Build.VERSION.SDK_INT,
             isLowRamDevice = false,
@@ -382,6 +393,9 @@ class SettingsViewModel @Inject constructor(
     private val externalCapabilitiesFlow = MutableStateFlow(ExternalPlatformCapabilities())
     private val customWallpaperAvailableFlow = MutableStateFlow(false)
     private val bannerFlow = MutableStateFlow<Pair<String?, Boolean>>(null to false)
+    private val _pendingExportPassphrase = MutableStateFlow("")
+    val pendingExportPassphrase: StateFlow<String> = _pendingExportPassphrase.asStateFlow()
+    private var externalRefreshJob: Job? = null
     private var hasRefreshedExternalState = false
     private var lastExternalRefreshNs = 0L
 
@@ -426,6 +440,7 @@ class SettingsViewModel @Inject constructor(
             isBiometricAvailable = capabilities.isBiometricAvailable,
             hasValidCustomWallpaper = hasCustomFile,
             isCustomWallpaperMissing = customMissing,
+            isDefaultHome = capabilities.isDefaultHome,
             systemWallpaperPreview = capabilities.systemWallpaperPreview,
             statusBanner = banner,
             canUndoLastGridChange = canUndo,
@@ -458,7 +473,8 @@ class SettingsViewModel @Inject constructor(
         }
         hasRefreshedExternalState = true
         lastExternalRefreshNs = nowNs
-        viewModelScope.launch {
+        externalRefreshJob?.cancel()
+        externalRefreshJob = viewModelScope.launch {
             val currentPath = (
                 settingsRepository.currentSettingsOrNull() ?: settingsRepository.settings.first()
                 ).customWallpaperPath
@@ -467,6 +483,7 @@ class SettingsViewModel @Inject constructor(
                 val badge = badgeGateway.readCapability()
                 val contacts = contactsAndSettingsGateway.isContactsPermissionDeclaredInPackage()
                 val biometric = biometricGateway.isAuthenticationAvailable()
+                val isDefaultHome = roleGateway.isDefaultHomeLauncher()
                 val signals = wallpaperGateway.readEnvironmentSignals()
                 val sysWallpaperPreview = wallpaperGateway.readSystemWallpaperPreviewInfo()
                 val customPresent = wallpaperGateway.isCustomWallpaperPresent(currentPath)
@@ -475,6 +492,7 @@ class SettingsViewModel @Inject constructor(
                     badgeCapability = badge,
                     isContactsSupported = contacts,
                     isBiometricAvailable = biometric,
+                    isDefaultHome = isDefaultHome,
                     envSignals = signals,
                     systemWallpaperPreview = sysWallpaperPreview,
                 ) to customPresent
@@ -484,9 +502,47 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun observeSystemWallpaperColors(): AutoCloseable {
+        return wallpaperGateway.observeSystemWallpaperColors { preview, isLight ->
+            val resolvedPreview = if (preview.isLight == null && isLight != null) {
+                preview.copy(isLight = isLight)
+            } else {
+                preview
+            }
+            externalCapabilitiesFlow.update { current ->
+                current.copy(
+                    systemWallpaperPreview = resolvedPreview,
+                    envSignals = current.envSignals.copy(
+                        isLiveWallpaperActive = resolvedPreview.isLiveWallpaper,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun setPendingExportPassphrase(passphrase: String) {
+        _pendingExportPassphrase.value = passphrase
+    }
+
+    fun clearPendingExportPassphrase() {
+        _pendingExportPassphrase.value = ""
+    }
+
+    fun showBanner(message: String) {
+        bannerFlow.value = message to false
+    }
+
     fun dismissBanner() {
         bannerFlow.value = null to false
     }
+
+    private fun resolveLockedNotice(lockedNotice: String?): String =
+        lockedNotice
+            ?: context?.getString(R.string.home_grid_locked_notice)
+            ?: "Home layout is locked"
+
+    private suspend fun readCurrentSettings(): LauncherSettings =
+        settingsRepository.currentSettingsOrNull() ?: settingsRepository.settings.first()
 
     fun updateSettings(transform: (LauncherSettings) -> LauncherSettings) {
         viewModelScope.launch {
@@ -507,9 +563,18 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun changeGridPreset(newPreset: GridPreset, isTablet: Boolean, noticeMessage: String) {
+    fun changeGridPreset(
+        newPreset: GridPreset,
+        isTablet: Boolean,
+        noticeMessage: String,
+        lockedNotice: String? = null,
+    ) {
         viewModelScope.launch {
-            val current = uiState.value.settings
+            val current = readCurrentSettings()
+            if (current.desktopLocked) {
+                bannerFlow.value = resolveLockedNotice(lockedNotice) to false
+                return@launch
+            }
             if (current.gridPreset == newPreset) return@launch
             val oldSpec = current.effectiveGridSpec(isTablet)
             val updated = current.copy(gridPreset = newPreset)
@@ -524,9 +589,17 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun changeDockSlots(newSlots: Int, isTablet: Boolean) {
+    fun changeDockSlots(
+        newSlots: Int,
+        isTablet: Boolean,
+        lockedNotice: String? = null,
+    ) {
         viewModelScope.launch {
-            val current = uiState.value.settings
+            val current = readCurrentSettings()
+            if (current.desktopLocked) {
+                bannerFlow.value = resolveLockedNotice(lockedNotice) to false
+                return@launch
+            }
             val clamped = newSlots.coerceIn(4, 5)
             if (current.dockSlots == clamped) return@launch
             val oldSpec = current.effectiveGridSpec(isTablet)
@@ -543,9 +616,17 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun changeAdaptiveTabletGrid(enabled: Boolean, isTablet: Boolean) {
+    fun changeAdaptiveTabletGrid(
+        enabled: Boolean,
+        isTablet: Boolean,
+        lockedNotice: String? = null,
+    ) {
         viewModelScope.launch {
-            val current = uiState.value.settings
+            val current = readCurrentSettings()
+            if (current.desktopLocked) {
+                bannerFlow.value = resolveLockedNotice(lockedNotice) to false
+                return@launch
+            }
             if (current.adaptiveTabletGrid == enabled) return@launch
             val oldSpec = current.effectiveGridSpec(isTablet)
             val updated = current.copy(adaptiveTabletGrid = enabled)
@@ -561,16 +642,31 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun undoLatestSnapshot(restoredNotice: String? = null) {
+    fun undoLatestSnapshot(
+        restoredNotice: String? = null,
+        lockedNotice: String? = null,
+    ) {
         viewModelScope.launch {
+            if (readCurrentSettings().desktopLocked) {
+                bannerFlow.value = resolveLockedNotice(lockedNotice) to false
+                return@launch
+            }
             val restoredSpec = workspaceRepository.restoreLatestSnapshotWithSpec()
             syncSettingsWithRestoredSpec(restoredSpec)
             bannerFlow.value = restoredNotice to false
         }
     }
 
-    fun restoreSnapshot(snapshotId: Long, restoredNotice: String? = null) {
+    fun restoreSnapshot(
+        snapshotId: Long,
+        restoredNotice: String? = null,
+        lockedNotice: String? = null,
+    ) {
         viewModelScope.launch {
+            if (readCurrentSettings().desktopLocked) {
+                bannerFlow.value = resolveLockedNotice(lockedNotice) to false
+                return@launch
+            }
             val restoredSpec = workspaceRepository.restoreSnapshotByIdWithSpec(snapshotId)
             syncSettingsWithRestoredSpec(restoredSpec)
             if (restoredNotice != null) {
@@ -703,8 +799,16 @@ class SettingsViewModel @Inject constructor(
         badgeGateway.openNotificationListenerSettings()
     }
 
+    fun buildRequestDefaultHomeIntent(): Intent? = roleGateway.createRequestDefaultHomeIntent()
+
     fun openDefaultLauncherSettings() {
         roleGateway.openHomeLauncherChooser()
+    }
+
+    internal fun consumePendingExportPassphrase(explicitPassphrase: String? = null): String? {
+        val effective = (explicitPassphrase ?: _pendingExportPassphrase.value).takeIf { it.isNotBlank() }
+        _pendingExportPassphrase.value = ""
+        return effective
     }
 
     fun exportBackupToUri(
@@ -713,10 +817,12 @@ class SettingsViewModel @Inject constructor(
         passphrase: String? = null,
         isTabletViewport: Boolean = false,
     ) {
+        val effectivePassphrase = consumePendingExportPassphrase(passphrase)
         viewModelScope.launch {
+            val currentSettings = readCurrentSettings()
             val json = backupRepository.exportBackupJson(
-                currentSettings = uiState.value.settings,
-                passphrase = passphrase,
+                currentSettings = currentSettings,
+                passphrase = effectivePassphrase,
                 isTabletViewport = isTabletViewport,
             )
             val writeRes = withContext(dispatchers.io) {
@@ -740,8 +846,13 @@ class SettingsViewModel @Inject constructor(
         onSuccessFormat: (Int) -> String,
         onErrorFormat: (String) -> String,
         onNeedsPassphrase: ((String) -> Unit)? = null,
+        lockedNotice: String? = null,
     ) {
         viewModelScope.launch {
+            if (readCurrentSettings().desktopLocked) {
+                bannerFlow.value = resolveLockedNotice(lockedNotice) to false
+                return@launch
+            }
             val rawRes = withContext(dispatchers.io) {
                 val ctx = context ?: return@withContext SystemResult.Failure("No context available")
                 safeSystemCall("importBackup") {
@@ -771,7 +882,13 @@ class SettingsViewModel @Inject constructor(
                         onNeedsPassphrase(rawJson)
                         return@launch
                     }
-                    importBackupRawJson(rawJson, passphrase, onSuccessFormat, onErrorFormat)
+                    importBackupRawJson(
+                        rawJson = rawJson,
+                        passphrase = passphrase,
+                        onSuccessFormat = onSuccessFormat,
+                        onErrorFormat = onErrorFormat,
+                        lockedNotice = lockedNotice,
+                    )
                 }
             }
         }
@@ -782,8 +899,13 @@ class SettingsViewModel @Inject constructor(
         passphrase: String?,
         onSuccessFormat: (Int) -> String,
         onErrorFormat: (String) -> String,
+        lockedNotice: String? = null,
     ) {
         viewModelScope.launch {
+            if (readCurrentSettings().desktopLocked) {
+                bannerFlow.value = resolveLockedNotice(lockedNotice) to false
+                return@launch
+            }
             when (val imported = backupRepository.importBackupJson(rawJson, passphrase)) {
                 is SystemResult.Success -> {
                     bannerFlow.value = onSuccessFormat(imported.data) to false
@@ -836,10 +958,20 @@ fun SettingsOverlay(
         val state by resolvedViewModel.uiState.collectAsStateWithLifecycle()
         val lifecycleOwner = LocalLifecycleOwner.current
 
+        DisposableEffect(resolvedViewModel) {
+            val wallpaperSubscription = resolvedViewModel.observeSystemWallpaperColors()
+            onDispose {
+                wallpaperSubscription.close()
+                resolvedViewModel.dismissBanner()
+            }
+        }
+
         DisposableEffect(lifecycleOwner) {
+            var isFirstResume = true
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
-                    resolvedViewModel.refreshExternalState()
+                    resolvedViewModel.refreshExternalState(force = !isFirstResume)
+                    isFirstResume = false
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -931,6 +1063,86 @@ fun SettingsOverlay(
     }
 }
 
+@Stable
+private class SettingsSliderPreviewState {
+    var dragWallpaperDimAlpha by mutableStateOf<Float?>(null)
+    var isDraggingWallpaperDim by mutableStateOf(false)
+    var dimCommitSeq by mutableIntStateOf(0)
+
+    var dragIconSizeDp by mutableStateOf<Float?>(null)
+    var isDraggingIconSize by mutableStateOf(false)
+    var iconSizeCommitSeq by mutableIntStateOf(0)
+}
+
+@Composable
+private fun SettingsLivePreviewSlot(
+    settings: LauncherSettings,
+    sliderPreview: SettingsSliderPreviewState,
+    hasValidCustomWallpaper: Boolean,
+    systemWallpaperColors: List<Int>,
+    systemWallpaperIsLight: Boolean?,
+) {
+    val effectiveDim = (sliderPreview.dragWallpaperDimAlpha ?: settings.wallpaperDimAlpha).coerceIn(0f, 0.55f)
+    val effectiveIconSize = (sliderPreview.dragIconSizeDp?.roundToInt() ?: settings.iconSizeDp).coerceIn(52, 68)
+    val previewSettings = remember(settings, effectiveDim, effectiveIconSize) {
+        if (effectiveDim == settings.wallpaperDimAlpha && effectiveIconSize == settings.iconSizeDp) {
+            settings
+        } else {
+            settings.copy(
+                wallpaperDimAlpha = effectiveDim,
+                iconSizeDp = effectiveIconSize,
+            )
+        }
+    }
+    LiveHomePreviewCard(
+        settings = previewSettings,
+        hasValidCustomWallpaper = hasValidCustomWallpaper,
+        systemWallpaperColors = systemWallpaperColors,
+        systemWallpaperIsLight = systemWallpaperIsLight,
+    )
+}
+
+@Composable
+private fun SettingsSliderCommitSync(
+    wallpaperDimAlpha: Float,
+    iconSizeDp: Int,
+    sliderPreview: SettingsSliderPreviewState,
+) {
+    LaunchedEffect(
+        wallpaperDimAlpha,
+        sliderPreview.isDraggingWallpaperDim,
+        sliderPreview.dimCommitSeq,
+    ) {
+        val pending = sliderPreview.dragWallpaperDimAlpha ?: return@LaunchedEffect
+        if (sliderPreview.isDraggingWallpaperDim) return@LaunchedEffect
+        if (abs(wallpaperDimAlpha - pending) < 0.005f) {
+            sliderPreview.dragWallpaperDimAlpha = null
+        } else {
+            delay(280L)
+            if (!sliderPreview.isDraggingWallpaperDim) {
+                sliderPreview.dragWallpaperDimAlpha = null
+            }
+        }
+    }
+
+    LaunchedEffect(
+        iconSizeDp,
+        sliderPreview.isDraggingIconSize,
+        sliderPreview.iconSizeCommitSeq,
+    ) {
+        val pending = sliderPreview.dragIconSizeDp ?: return@LaunchedEffect
+        if (sliderPreview.isDraggingIconSize) return@LaunchedEffect
+        if (iconSizeDp == pending.roundToInt()) {
+            sliderPreview.dragIconSizeDp = null
+        } else {
+            delay(280L)
+            if (!sliderPreview.isDraggingIconSize) {
+                sliderPreview.dragIconSizeDp = null
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsMainContent(
@@ -990,27 +1202,26 @@ private fun SettingsMainContent(
     var showWipeConfirm by remember { mutableStateOf(false) }
     var pendingRestoreSnapshot by remember { mutableStateOf<SnapshotSummary?>(null) }
     var showExportPasswordDialog by remember { mutableStateOf(false) }
-    var exportPassphrase by remember { mutableStateOf("") }
+    val exportPassphrase by viewModel.pendingExportPassphrase.collectAsStateWithLifecycle()
     var showDecryptDialog by remember { mutableStateOf(false) }
     var decryptPassphrase by remember { mutableStateOf("") }
     var pendingImportRawJson by remember { mutableStateOf<String?>(null) }
 
-    // Transient drag states keep slider drags silky at 60/120fps and commit to DataStore once on release.
-    var dragWallpaperDimAlpha by remember { mutableStateOf<Float?>(null) }
-    var dragIconSizeDp by remember { mutableStateOf<Float?>(null) }
-    val effectiveWallpaperDimAlpha = (dragWallpaperDimAlpha ?: state.settings.wallpaperDimAlpha).coerceIn(0f, 0.55f)
-    val effectiveIconSizeDp = (dragIconSizeDp?.roundToInt() ?: state.settings.iconSizeDp).coerceIn(52, 68)
-    val previewSettings = remember(state.settings, effectiveWallpaperDimAlpha, effectiveIconSizeDp) {
-        if (effectiveWallpaperDimAlpha == state.settings.wallpaperDimAlpha &&
-            effectiveIconSizeDp == state.settings.iconSizeDp
-        ) {
-            state.settings
-        } else {
-            state.settings.copy(
-                wallpaperDimAlpha = effectiveWallpaperDimAlpha,
-                iconSizeDp = effectiveIconSizeDp,
-            )
-        }
+    // Isolated transient drag states keep slider drags silky at 60/120fps without recomposing unrelated cards
+    // and retain released values until DataStore emits so thumbs never snap back on release.
+    val sliderPreview = remember { SettingsSliderPreviewState() }
+    SettingsSliderCommitSync(
+        wallpaperDimAlpha = state.settings.wallpaperDimAlpha,
+        iconSizeDp = state.settings.iconSizeDp,
+        sliderPreview = sliderPreview,
+    )
+
+    val systemWallpaperColors = remember(state.systemWallpaperPreview) {
+        listOfNotNull(
+            state.systemWallpaperPreview.primaryColorArgb,
+            state.systemWallpaperPreview.secondaryColorArgb,
+            state.systemWallpaperPreview.tertiaryColorArgb,
+        )
     }
 
     val focusRequester = remember { FocusRequester() }
@@ -1033,6 +1244,7 @@ private fun SettingsMainContent(
     val wallpaperImportErrorMsg = stringResource(R.string.settings_wallpaper_import_error)
     val wallpaperMissingMsg = stringResource(R.string.settings_wallpaper_missing_fallback)
     val snapshotRestoredMsg = stringResource(R.string.settings_snapshot_restored_notice)
+    val homeGridLockedMsg = stringResource(R.string.home_grid_locked_notice)
 
     LaunchedEffect(state.isCustomWallpaperMissing) {
         if (state.isCustomWallpaperMissing) {
@@ -1052,15 +1264,14 @@ private fun SettingsMainContent(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         if (uri != null) {
-            val pass = exportPassphrase.takeIf { it.isNotBlank() }
             viewModel.exportBackupToUri(
                 uri = uri,
                 successMsg = exportedLabel,
-                passphrase = pass,
                 isTabletViewport = isTabletViewport,
             )
+        } else {
+            viewModel.clearPendingExportPassphrase()
         }
-        exportPassphrase = ""
     }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -1077,11 +1288,18 @@ private fun SettingsMainContent(
                     decryptPassphrase = ""
                     showDecryptDialog = true
                 },
+                lockedNotice = homeGridLockedMsg,
             )
         }
     }
 
     val systemWallpaperPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.refreshExternalState(force = true)
+    }
+
+    val defaultHomeLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) {
         viewModel.refreshExternalState(force = true)
@@ -1109,7 +1327,7 @@ private fun SettingsMainContent(
                         when {
                             showExportPasswordDialog -> {
                                 showExportPasswordDialog = false
-                                exportPassphrase = ""
+                                viewModel.clearPendingExportPassphrase()
                             }
                             showDecryptDialog -> {
                                 showDecryptDialog = false
@@ -1186,11 +1404,34 @@ private fun SettingsMainContent(
                         modifier = Modifier.weight(1f),
                     )
                     if (state.canUndoLastGridChange) {
-                        TextButton(
-                            onClick = { viewModel.undoLatestSnapshot(restoredNotice = snapshotRestoredMsg) },
-                            modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(stringResource(R.string.action_undo), color = palette.accent)
+                            TextButton(
+                                onClick = {
+                                    viewModel.undoLatestSnapshot(
+                                        restoredNotice = snapshotRestoredMsg,
+                                        lockedNotice = homeGridLockedMsg,
+                                    )
+                                },
+                                modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                            ) {
+                                Text(stringResource(R.string.action_undo), color = palette.accent)
+                            }
+                            IconButton(
+                                onClick = viewModel::dismissBanner,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                                    .auroraFocusRing(CircleShape),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.settings_grid_undo_dismiss_cd),
+                                    tint = palette.onSurfaceSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     } else {
                         TextButton(
@@ -1283,9 +1524,12 @@ private fun SettingsMainContent(
                         title = stringResource(R.string.settings_group_appearance),
                     ) {
                         if (!isSearching) {
-                            LiveHomePreviewCard(
-                                settings = previewSettings,
+                            SettingsLivePreviewSlot(
+                                settings = state.settings,
+                                sliderPreview = sliderPreview,
                                 hasValidCustomWallpaper = state.hasValidCustomWallpaper,
+                                systemWallpaperColors = systemWallpaperColors,
+                                systemWallpaperIsLight = state.systemWallpaperPreview.isLight,
                             )
                         }
                         val activeStylePreset = state.settings.matchingStylePreset()
@@ -1307,7 +1551,9 @@ private fun SettingsMainContent(
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             contentPadding = PaddingValues(vertical = 2.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectableGroup(),
                         ) {
                             items(
                                 items = LauncherStylePreset.entries,
@@ -1328,6 +1574,7 @@ private fun SettingsMainContent(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.selectableGroup(),
                         ) {
                             listOf(
                                 ThemeMode.SYSTEM to R.string.settings_theme_system,
@@ -1352,7 +1599,8 @@ private fun SettingsMainContent(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                                .horizontalScroll(rememberScrollState())
+                                .selectableGroup(),
                         ) {
                             listOf(
                                 GlassIntensity.AUTO to R.string.settings_glass_auto,
@@ -1378,6 +1626,8 @@ private fun SettingsMainContent(
                 }
                 item(key = "grp_appearance_wallpaper") {
                     SettingsGroupCardChunk(chunk = SettingsCardChunk.MIDDLE) {
+                        val effectiveWallpaperDimAlpha =
+                            (sliderPreview.dragWallpaperDimAlpha ?: state.settings.wallpaperDimAlpha).coerceIn(0f, 0.55f)
                         Text(
                             text = stringResource(R.string.settings_wallpaper_label),
                             style = AuroraTypography.bodyMedium,
@@ -1387,7 +1637,9 @@ private fun SettingsMainContent(
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             contentPadding = PaddingValues(vertical = AuroraSpacing.xs),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectableGroup(),
                         ) {
                             items(
                                 items = WallpaperStyle.curatedPresets,
@@ -1441,7 +1693,8 @@ private fun SettingsMainContent(
                                     sysPreview.liveWallpaperLabel?.trim()?.takeIf { it.isNotEmpty() }
                                         ?: stringResource(R.string.wallpaper_live_badge)
                                 } else {
-                                    val isLight = sysPreview.primaryColorArgb?.let { Color(it).luminance() >= 0.22f }
+                                    val isLight = sysPreview.isLight
+                                        ?: sysPreview.primaryColorArgb?.let { Color(it).luminance() >= 0.22f }
                                         ?: !palette.isDark
                                     stringResource(
                                         if (isLight) {
@@ -1677,6 +1930,8 @@ private fun SettingsMainContent(
                 }
                 item(key = "grp_appearance_effects") {
                     SettingsGroupCardChunk(chunk = SettingsCardChunk.BOTTOM) {
+                        val effectiveWallpaperDimAlpha =
+                            (sliderPreview.dragWallpaperDimAlpha ?: state.settings.wallpaperDimAlpha).coerceIn(0f, 0.55f)
                         val dimPercent = (effectiveWallpaperDimAlpha * 100f).roundToInt()
                         Text(
                             text = stringResource(R.string.settings_wallpaper_dim_label, dimPercent),
@@ -1686,11 +1941,16 @@ private fun SettingsMainContent(
                         Slider(
                             value = effectiveWallpaperDimAlpha,
                             onValueChange = { v ->
-                                dragWallpaperDimAlpha = v.coerceIn(0f, 0.55f)
+                                sliderPreview.isDraggingWallpaperDim = true
+                                sliderPreview.dragWallpaperDimAlpha = v.coerceIn(0f, 0.55f)
                             },
                             onValueChangeFinished = {
-                                val finalDim = (dragWallpaperDimAlpha ?: state.settings.wallpaperDimAlpha).coerceIn(0f, 0.55f)
-                                dragWallpaperDimAlpha = null
+                                val finalDim =
+                                    (sliderPreview.dragWallpaperDimAlpha ?: state.settings.wallpaperDimAlpha)
+                                        .coerceIn(0f, 0.55f)
+                                sliderPreview.isDraggingWallpaperDim = false
+                                sliderPreview.dragWallpaperDimAlpha = finalDim
+                                sliderPreview.dimCommitSeq++
                                 viewModel.updateSettings {
                                     it.copy(wallpaperDimAlpha = finalDim)
                                 }
@@ -1753,6 +2013,7 @@ private fun SettingsMainContent(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.selectableGroup(),
                         ) {
                             listOf(
                                 HomeLayoutStyle.CLASSIC_GRID to R.string.settings_home_layout_classic,
@@ -1792,6 +2053,7 @@ private fun SettingsMainContent(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.selectableGroup(),
                         ) {
                             listOf(
                                 GridPreset.GRID_4X5 to "4 x 5",
@@ -1803,7 +2065,14 @@ private fun SettingsMainContent(
                                 SettingsPill(
                                     label = label,
                                     selected = state.settings.gridPreset == preset,
-                                    onClick = { viewModel.changeGridPreset(preset, isTabletViewport, notice) },
+                                    onClick = {
+                                        viewModel.changeGridPreset(
+                                            newPreset = preset,
+                                            isTablet = isTabletViewport,
+                                            noticeMessage = notice,
+                                            lockedNotice = homeGridLockedMsg,
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -1818,7 +2087,13 @@ private fun SettingsMainContent(
                         SettingsSwitchRow(
                             label = stringResource(R.string.settings_grid_adaptive_tablet),
                             checked = state.settings.adaptiveTabletGrid,
-                            onCheckedChange = { v -> viewModel.changeAdaptiveTabletGrid(v, isTabletViewport) },
+                            onCheckedChange = { v ->
+                                viewModel.changeAdaptiveTabletGrid(
+                                    enabled = v,
+                                    isTablet = isTabletViewport,
+                                    lockedNotice = homeGridLockedMsg,
+                                )
+                            },
                         )
 
                         SettingsSwitchRow(
@@ -1838,21 +2113,27 @@ private fun SettingsMainContent(
                 }
                 item(key = "grp_grid_dock") {
                     SettingsGroupCardChunk(chunk = SettingsCardChunk.BOTTOM) {
+                        val effectiveIconSizeDp =
+                            (sliderPreview.dragIconSizeDp?.roundToInt() ?: state.settings.iconSizeDp).coerceIn(52, 68)
                         Text(
                             text = stringResource(R.string.settings_icon_size_label, effectiveIconSizeDp),
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurface,
                         )
                         Slider(
-                            value = dragIconSizeDp ?: state.settings.iconSizeDp.toFloat(),
+                            value = sliderPreview.dragIconSizeDp ?: state.settings.iconSizeDp.toFloat(),
                             onValueChange = { v ->
-                                dragIconSizeDp = v.coerceIn(52f, 68f)
+                                sliderPreview.isDraggingIconSize = true
+                                sliderPreview.dragIconSizeDp = v.coerceIn(52f, 68f)
                             },
                             onValueChangeFinished = {
-                                val finalSize = (dragIconSizeDp ?: state.settings.iconSizeDp.toFloat())
-                                    .roundToInt()
-                                    .coerceIn(52, 68)
-                                dragIconSizeDp = null
+                                val finalSize =
+                                    (sliderPreview.dragIconSizeDp ?: state.settings.iconSizeDp.toFloat())
+                                        .roundToInt()
+                                        .coerceIn(52, 68)
+                                sliderPreview.isDraggingIconSize = false
+                                sliderPreview.dragIconSizeDp = finalSize.toFloat()
+                                sliderPreview.iconSizeCommitSeq++
                                 viewModel.updateSettings { it.copy(iconSizeDp = finalSize) }
                             },
                             valueRange = 52f..68f,
@@ -1895,12 +2176,19 @@ private fun SettingsMainContent(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.selectableGroup(),
                         ) {
                             listOf(4, 5).forEach { slots ->
                                 SettingsPill(
                                     label = "$slots",
                                     selected = state.settings.dockSlots == slots,
-                                    onClick = { viewModel.changeDockSlots(slots, isTabletViewport) },
+                                    onClick = {
+                                        viewModel.changeDockSlots(
+                                            newSlots = slots,
+                                            isTablet = isTabletViewport,
+                                            lockedNotice = homeGridLockedMsg,
+                                        )
+                                    },
                                 )
                             }
                         }
@@ -1920,6 +2208,7 @@ private fun SettingsMainContent(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.selectableGroup(),
                         ) {
                             listOf(
                                 IconShapeOption.SQUIRCLE to R.string.settings_shape_squircle,
@@ -1943,6 +2232,7 @@ private fun SettingsMainContent(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.selectableGroup(),
                         ) {
                             listOf(
                                 IconVisualStyle.ORIGINAL to R.string.settings_icon_style_original,
@@ -1972,6 +2262,7 @@ private fun SettingsMainContent(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.selectableGroup(),
                         ) {
                             listOf(
                                 FolderCoverStyle.GRID_3X3 to R.string.settings_folder_style_grid_3x3,
@@ -1994,6 +2285,7 @@ private fun SettingsMainContent(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.selectableGroup(),
                         ) {
                             SettingsPill(
                                 label = stringResource(R.string.settings_icon_pack_none),
@@ -2028,6 +2320,7 @@ private fun SettingsMainContent(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.selectableGroup(),
                         ) {
                             listOf(
                                 SwipeDownAction.SPOTLIGHT to R.string.settings_swipe_down_spotlight,
@@ -2095,6 +2388,7 @@ private fun SettingsMainContent(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.selectableGroup(),
                         ) {
                             listOf(
                                 SwipeUpAction.APP_LIBRARY to R.string.settings_swipe_up_app_library,
@@ -2118,6 +2412,7 @@ private fun SettingsMainContent(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.selectableGroup(),
                         ) {
                             listOf(
                                 DoubleTapAction.NONE to R.string.settings_double_tap_none,
@@ -2303,7 +2598,7 @@ private fun SettingsMainContent(
                     SettingsGroupCard(title = stringResource(R.string.settings_group_backup)) {
                         Button(
                             onClick = {
-                                exportPassphrase = ""
+                                viewModel.clearPendingExportPassphrase()
                                 showExportPasswordDialog = true
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -2320,7 +2615,13 @@ private fun SettingsMainContent(
                         }
 
                         OutlinedButton(
-                            onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                            onClick = {
+                                if (state.settings.desktopLocked) {
+                                    viewModel.showBanner(homeGridLockedMsg)
+                                } else {
+                                    importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                }
+                            },
                             shape = RoundedCornerShape(AuroraRadii.input),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2367,7 +2668,13 @@ private fun SettingsMainContent(
                                             .padding(end = AuroraSpacing.sm),
                                     )
                                     TextButton(
-                                        onClick = { pendingRestoreSnapshot = snap },
+                                        onClick = {
+                                            if (state.settings.desktopLocked) {
+                                                viewModel.showBanner(homeGridLockedMsg)
+                                            } else {
+                                                pendingRestoreSnapshot = snap
+                                            }
+                                        },
                                         modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                                     ) {
                                         Text(
@@ -2380,8 +2687,60 @@ private fun SettingsMainContent(
                         }
 
                         Spacer(modifier = Modifier.height(AuroraSpacing.xs))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(AuroraRadii.input))
+                                .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.65f else 0.78f))
+                                .border(
+                                    width = 0.75.dp,
+                                    color = if (state.isDefaultHome) {
+                                        palette.accent.copy(alpha = 0.45f)
+                                    } else {
+                                        palette.outline.copy(alpha = 0.28f)
+                                    },
+                                    shape = RoundedCornerShape(AuroraRadii.input),
+                                )
+                                .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
+                        ) {
+                            if (state.isDefaultHome) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CheckCircle,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Text(
+                                text = stringResource(
+                                    if (state.isDefaultHome) {
+                                        R.string.settings_default_home_active
+                                    } else {
+                                        R.string.settings_default_home_inactive
+                                    },
+                                ),
+                                style = AuroraTypography.bodyMedium,
+                                color = if (state.isDefaultHome) palette.accent else palette.onSurface,
+                                fontWeight = if (state.isDefaultHome) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
                         OutlinedButton(
-                            onClick = viewModel::openDefaultLauncherSettings,
+                            onClick = {
+                                if (!state.isDefaultHome) {
+                                    val roleIntent = viewModel.buildRequestDefaultHomeIntent()
+                                    val launched = roleIntent != null && runCatching {
+                                        defaultHomeLauncher.launch(roleIntent)
+                                        true
+                                    }.getOrDefault(false)
+                                    if (!launched) {
+                                        viewModel.openDefaultLauncherSettings()
+                                    }
+                                } else {
+                                    viewModel.openDefaultLauncherSettings()
+                                }
+                            },
                             shape = RoundedCornerShape(AuroraRadii.input),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2517,6 +2876,7 @@ private fun SettingsMainContent(
                         viewModel.restoreSnapshot(
                             snapshotId = snapshotToRestore.id,
                             restoredNotice = snapshotRestoredMsg,
+                            lockedNotice = homeGridLockedMsg,
                         )
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -2538,7 +2898,15 @@ private fun SettingsMainContent(
     if (showWipeConfirm) {
         AlertDialog(
             onDismissRequest = { showWipeConfirm = false },
-            title = { Text(stringResource(R.string.settings_wipe_confirm_title)) },
+            title = {
+                val dialogView = LocalView.current
+                DisposableEffect(dialogView) {
+                    val prev = dialogView.filterTouchesWhenObscured
+                    dialogView.filterTouchesWhenObscured = true
+                    onDispose { dialogView.filterTouchesWhenObscured = prev }
+                }
+                Text(stringResource(R.string.settings_wipe_confirm_title))
+            },
             text = { Text(stringResource(R.string.settings_wipe_confirm_body)) },
             confirmButton = {
                 TextButton(
@@ -2562,7 +2930,7 @@ private fun SettingsMainContent(
         AlertDialog(
             onDismissRequest = {
                 showExportPasswordDialog = false
-                exportPassphrase = ""
+                viewModel.clearPendingExportPassphrase()
             },
             title = { Text(stringResource(R.string.settings_backup_passphrase_title)) },
             text = {
@@ -2574,7 +2942,7 @@ private fun SettingsMainContent(
                     )
                     OutlinedTextField(
                         value = exportPassphrase,
-                        onValueChange = { exportPassphrase = it },
+                        onValueChange = viewModel::setPendingExportPassphrase,
                         singleLine = true,
                         shape = RoundedCornerShape(AuroraRadii.input),
                         visualTransformation = PasswordVisualTransformation(),
@@ -2602,7 +2970,7 @@ private fun SettingsMainContent(
                 TextButton(
                     onClick = {
                         showExportPasswordDialog = false
-                        exportPassphrase = ""
+                        viewModel.clearPendingExportPassphrase()
                     },
                 ) {
                     Text(stringResource(R.string.action_cancel), color = palette.accent)
@@ -2652,6 +3020,7 @@ private fun SettingsMainContent(
                                 passphrase = pass,
                                 onSuccessFormat = { count -> resources.getString(R.string.settings_backup_imported, count) },
                                 onErrorFormat = { err -> resources.getString(R.string.settings_backup_failed, err) },
+                                lockedNotice = homeGridLockedMsg,
                             )
                         }
                     },
@@ -3336,7 +3705,8 @@ private fun SettingsJumpPillBar(
         contentPadding = PaddingValues(horizontal = AuroraSpacing.md),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = AuroraSpacing.sm),
+            .padding(bottom = AuroraSpacing.sm)
+            .selectableGroup(),
     ) {
         items(
             items = SettingsSection.entries,

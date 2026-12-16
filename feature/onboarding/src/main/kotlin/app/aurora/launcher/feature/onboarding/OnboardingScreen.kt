@@ -1,5 +1,6 @@
 package app.aurora.launcher.feature.onboarding
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -27,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -52,6 +54,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -78,6 +85,7 @@ import app.aurora.launcher.core.designsystem.homeLayoutLabelRes
 import app.aurora.launcher.core.designsystem.wallpaperStyleLabelRes
 import app.aurora.launcher.core.model.GridPreset
 import app.aurora.launcher.core.model.HomeLayoutStyle
+import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.ThemeMode
 import app.aurora.launcher.core.model.ViewportClassifier
 import app.aurora.launcher.core.model.WallpaperStyle
@@ -146,6 +154,9 @@ internal fun onboardingHomeLayoutDescRes(style: HomeLayoutStyle): Int = when (st
 
 internal fun onboardingWallpaperLabelRes(style: WallpaperStyle): Int = wallpaperStyleLabelRes(style)
 
+internal fun resolveOnboardingPreviewSettings(settings: LauncherSettings): LauncherSettings =
+    if (settings.showBottomSearchPill) settings else settings.copy(showBottomSearchPill = true)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingScreen(
@@ -189,12 +200,28 @@ fun OnboardingScreen(
         }
     }
 
+    val previewSettings = remember(state.settings) {
+        resolveOnboardingPreviewSettings(state.settings)
+    }
+
+    BackHandler(onBack = { viewModel.completeOnboarding(onFinished) })
+
     Box(
         contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
-            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+            .onPreviewKeyEvent { ev ->
+                if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
+                    if (ev.type == KeyEventType.KeyUp) {
+                        viewModel.completeOnboarding(onFinished)
+                    }
+                    true
+                } else {
+                    false
+                }
+            },
     ) {
         Column(
             modifier = Modifier
@@ -277,8 +304,8 @@ fun OnboardingScreen(
                 }
 
                 LiveHomePreviewCard(
-                    settings = state.settings,
-                    hasValidCustomWallpaper = !state.settings.customWallpaperPath.isNullOrBlank(),
+                    settings = previewSettings,
+                    hasValidCustomWallpaper = !previewSettings.customWallpaperPath.isNullOrBlank(),
                     title = stringResource(R.string.settings_preview_title),
                     caption = stringResource(R.string.onboarding_preview_caption),
                     compact = layoutMetrics.useCompactLivePreview,
@@ -295,6 +322,7 @@ fun OnboardingScreen(
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                         verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        modifier = Modifier.selectableGroup(),
                     ) {
                         val layouts = listOf(
                             HomeLayoutStyle.CLASSIC_GRID to Icons.Outlined.GridView,
@@ -326,7 +354,9 @@ fun OnboardingScreen(
                     )
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectableGroup(),
                     ) {
                         items(
                             items = ONBOARDING_FEATURED_WALLPAPERS,
@@ -354,6 +384,7 @@ fun OnboardingScreen(
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                         verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        modifier = Modifier.selectableGroup(),
                     ) {
                         val themes = listOf(
                             ThemeMode.SYSTEM to R.string.settings_theme_system,
@@ -379,6 +410,7 @@ fun OnboardingScreen(
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                         verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        modifier = Modifier.selectableGroup(),
                     ) {
                         val presets = listOf(
                             GridPreset.GRID_4X5 to "4 x 5",

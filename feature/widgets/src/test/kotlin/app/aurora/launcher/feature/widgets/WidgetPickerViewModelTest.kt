@@ -5,6 +5,7 @@ import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.BuiltInWidgetKind
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
@@ -32,6 +33,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -728,5 +730,195 @@ class WidgetPickerViewModelTest {
         assertEquals("512 MB", formatBytesCompact(512L * 1024L * 1024L))
         assertEquals("4.2 GB", formatBytesCompact((4.2 * 1024.0 * 1024.0 * 1024.0).toLong()))
         assertEquals("68 GB", formatBytesCompact(68L * 1024L * 1024L * 1024L))
+    }
+
+    @Test
+    fun `classifyWidgetCategory recognizes OEM system prefixes and uses whole-word tokens`() {
+        val oemPrefixes = listOf(
+            "com.transsion.launcher",
+            "com.tecno.smartpanel",
+            "com.infinix.xclub",
+            "com.itel.assistant",
+            "com.samsung.android.devicecare",
+            "com.sec.android.daemonapp",
+            "com.miui.securitycenter",
+            "com.xiaomi.midrop",
+            "com.coloros.smartdrive",
+            "com.oplus.battery",
+            "com.oneplus.desk",
+            "com.vivo.upslide",
+            "com.bbk.account",
+            "com.huawei.health",
+            "com.hihonor.tips",
+        )
+        oemPrefixes.forEach { pkg ->
+            val oemCand = candidate1.copy(
+                provider = ComponentKey(pkg, "QuickWidget", 0L),
+                appLabel = "Device Helper",
+                widgetLabel = "Quick Card",
+                description = "OEM utility card",
+            )
+            assertEquals("Expected SYSTEM for $pkg", WidgetCategoryFilter.SYSTEM, classifyWidgetCategory(oemCand))
+        }
+
+        // Whole-word positive matches
+        val dateCand = candidate1.copy(
+            provider = ComponentKey("com.example.planner", "DayWidget", 0L),
+            appLabel = "Planner",
+            widgetLabel = "Today's Date",
+            description = "Current date display",
+        )
+        val jamCand = candidate1.copy(
+            provider = ComponentKey("com.example.idapp", "JamWidget", 0L),
+            appLabel = "Penunjuk",
+            widgetLabel = "Jam Digital",
+            description = "Menampilkan jam sekarang",
+        )
+        val systemWordCand = candidate1.copy(
+            provider = ComponentKey("com.example.monitor", "SysWidget", 0L),
+            appLabel = "Monitor",
+            widgetLabel = "System Status",
+            description = "CPU and memory usage",
+        )
+        assertEquals(WidgetCategoryFilter.CLOCK, classifyWidgetCategory(dateCand))
+        assertEquals(WidgetCategoryFilter.CLOCK, classifyWidgetCategory(jamCand))
+        assertEquals(WidgetCategoryFilter.SYSTEM, classifyWidgetCategory(systemWordCand))
+
+        // Substring false-positive guards ("updates" != "date", "Jamboard" != "jam", "ecosystem" != "system")
+        val updatesCand = candidate1.copy(
+            provider = ComponentKey("com.example.news", "NewsWidget", 0L),
+            appLabel = "Daily News",
+            widgetLabel = "Latest Updates",
+            description = "Breaking headlines and updates",
+        )
+        val jamboardCand = candidate1.copy(
+            provider = ComponentKey("com.google.android.apps.jamboard", "BoardWidget", 0L),
+            appLabel = "Jamboard",
+            widgetLabel = "Recent Jamboard",
+            description = "Collaborative whiteboard",
+        )
+        val ecosystemCand = candidate1.copy(
+            provider = ComponentKey("com.example.nature", "EcoWidget", 0L),
+            appLabel = "Nature",
+            widgetLabel = "Forest Ecosystem",
+            description = "Systematic wildlife tracker",
+        )
+        assertEquals(WidgetCategoryFilter.OTHER, classifyWidgetCategory(updatesCand))
+        assertEquals(WidgetCategoryFilter.OTHER, classifyWidgetCategory(jamboardCand))
+        assertEquals(WidgetCategoryFilter.OTHER, classifyWidgetCategory(ecosystemCand))
+    }
+
+    @Test
+    fun `viewModel pending widget placement survives lookup and releases uncommitted id on cancel or failure`() = runTest(testDispatcher) {
+        val releasedCalls = mutableListOf<Pair<Int, Boolean>>()
+        val spyHostManager = object : AppWidgetHostManager() {
+            override fun releaseUncommittedWidgetId(
+                appWidgetId: Int,
+                hasRemainingSystemWidgets: Boolean,
+            ) {
+                releasedCalls.add(appWidgetId to hasRemainingSystemWidgets)
+                super.releaseUncommittedWidgetId(appWidgetId, hasRemainingSystemWidgets)
+            }
+        }
+        val delegateWorkspace = FakeWorkspaceRepository()
+        val failingWorkspace = object : WorkspaceRepository by delegateWorkspace {
+            override suspend fun placeWidget(
+                candidate: WidgetProviderCandidate,
+                appWidgetId: AppWidgetId,
+                preferredPageId: PageId?,
+                gridSpec: GridSpec,
+                needsConfig: Boolean,
+                reservePage0TopRow: Boolean,
+            ): ItemId? = null
+        }
+
+        val viewModel = WidgetPickerViewModel(
+            hostManager = spyHostManager,
+            workspaceRepository = failingWorkspace,
+            settingsRepository = FakeSettingsRepository(),
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // 1. Set pending placement, verify peek preserves state (Activity recreation survival)
+        viewModel.setPendingWidgetPlacement(candidate1, appWidgetId = 42, hasSystemAppWidgets = false)
+        assertEquals(PendingWidgetPlacement(candidate1, 42), viewModel.peekPendingWidgetPlacement())
+        assertEquals(42, viewModel.pendingWidgetId)
+
+        // 2. Replacing pending placement releases the prior uncommitted widget ID
+        val candidate2 = candidate1.copy(
+            provider = ComponentKey("com.example.other", "OtherWidget", 0L),
+            widgetLabel = "Other",
+        )
+        viewModel.setPendingWidgetPlacement(candidate2, appWidgetId = 43, hasSystemAppWidgets = true)
+        assertEquals(listOf(42 to false), releasedCalls)
+        assertEquals(PendingWidgetPlacement(candidate2, 43), viewModel.peekPendingWidgetPlacement())
+
+        // 3. Cancel pending placement releases uncommitted ID with passed flag and clears state
+        viewModel.cancelPendingWidgetPlacement(hasSystemAppWidgets = true)
+        assertEquals(listOf(42 to false, 43 to true), releasedCalls)
+        assertNull(viewModel.peekPendingWidgetPlacement())
+        assertEquals(-1, viewModel.pendingWidgetId)
+
+        // 4. Consume pending placement clears state without releasing ID, then failed commit releases it
+        viewModel.setPendingWidgetPlacement(candidate1, appWidgetId = 44, hasSystemAppWidgets = false)
+        val consumed = viewModel.consumePendingWidgetPlacement()
+        assertEquals(PendingWidgetPlacement(candidate1, 44), consumed)
+        assertNull(viewModel.peekPendingWidgetPlacement())
+        assertEquals(2, releasedCalls.size)
+
+        var commitResult: Boolean? = null
+        viewModel.commitPlacedWidget(
+            candidate = candidate1,
+            appWidgetId = 44,
+            preferredPageId = null,
+            gridSpec = GridSpec(4, 6, 4),
+            hasSystemAppWidgets = false,
+        ) { ok -> commitResult = ok }
+        advanceUntilIdle()
+
+        assertEquals(false, commitResult)
+        assertEquals(listOf(42 to false, 43 to true, 44 to false), releasedCalls)
+    }
+
+    @Test
+    fun `effective resize bounds and default built-in preset index respect stack intersection and defaults`() {
+        val gridSpec = GridSpec(4, 6, 4)
+        val widgetA = WorkspaceItem.Widget(
+            id = ItemId(1L),
+            pageId = PageId(1L),
+            cellX = 0,
+            cellY = 0,
+            spanX = 2,
+            spanY = 2,
+            appWidgetId = AppWidgetId(10),
+            provider = ComponentKey("com.example.a", "WidgetA", 0L),
+            label = "A",
+            minSpanX = 2,
+            minSpanY = 2,
+            maxSpanX = 4,
+            maxSpanY = 3,
+        )
+        val widgetB = widgetA.copy(
+            id = ItemId(2L),
+            appWidgetId = AppWidgetId(11),
+            provider = ComponentKey("com.example.b", "WidgetB", 0L),
+            label = "B",
+            minSpanX = 2,
+            minSpanY = 1,
+            maxSpanX = 3,
+            maxSpanY = 2,
+        )
+        val intersected = GridOccupancyEngine.intersectWidgetStackResizeBounds(listOf(widgetA, widgetB), gridSpec)
+        val effectiveBounds = computeEffectiveWidgetResizeBounds(widgetA, gridSpec, intersected)
+        assertEquals(WidgetResizeBounds(minW = 2, maxW = 3, minH = 2, maxH = 2), effectiveBounds)
+
+        val worldClockPresets = resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_WORLD_CLOCK, gridSpec)
+        assertEquals(1, resolveDefaultBuiltInPresetIndex(BuiltInWidgetKind.IOS_WORLD_CLOCK, worldClockPresets))
+        val mediaPresets = resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_MEDIA_CONTROLS, gridSpec)
+        assertEquals(1, resolveDefaultBuiltInPresetIndex(BuiltInWidgetKind.IOS_MEDIA_CONTROLS, mediaPresets))
+        assertEquals(0, resolveDefaultBuiltInPresetIndex(BuiltInWidgetKind.IOS_WORLD_CLOCK, listOf(2 to 2)))
     }
 }

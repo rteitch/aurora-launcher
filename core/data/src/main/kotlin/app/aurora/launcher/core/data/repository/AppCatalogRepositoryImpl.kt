@@ -180,6 +180,7 @@ class AppCatalogRepositoryImpl internal constructor(
         transactionExecutor {
             for (oldKey in removedKeys) {
                 dao.deleteAppEntry(oldKey.packageName, oldKey.activityClass, oldKey.userSerial)
+                dao.deleteUsageSlotsForApp(oldKey.packageName, oldKey.activityClass, oldKey.userSerial)
             }
             if (changedOrNew.isNotEmpty()) {
                 dao.upsertApps(changedOrNew)
@@ -188,8 +189,16 @@ class AppCatalogRepositoryImpl internal constructor(
         newlyAdded
     }
 
-    override suspend fun purgePrivateSpaceApps() = syncMutex.withLock {
-        dao.deletePrivateSpaceApps()
+    override suspend fun purgePrivateSpaceApps(): Boolean = syncMutex.withLock {
+        val privateApps = dao.getApps().filter { it.profileBadge == ProfileBadge.PRIVATE.name }
+        if (privateApps.isEmpty()) return@withLock false
+        transactionExecutor {
+            dao.deletePrivateSpaceApps()
+            for (app in privateApps) {
+                dao.deleteUsageSlotsForApp(app.packageName, app.activityClass, app.userSerial)
+            }
+        }
+        true
     }
 
     override suspend fun recordAppLaunch(key: ComponentKey, epochMs: Long) {

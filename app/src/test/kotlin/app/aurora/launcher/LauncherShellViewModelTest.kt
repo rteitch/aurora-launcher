@@ -9,6 +9,7 @@ import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.BuiltInWidgetKind
+import app.aurora.launcher.core.model.CatalogInvalidationEvent
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.CountdownWidgetConfig
@@ -25,12 +26,14 @@ import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.PhotoWidgetConfig
 import app.aurora.launcher.core.model.ProfileBadge
+import app.aurora.launcher.core.model.RemovedPackage
 import app.aurora.launcher.core.model.ShellOverlay
 import app.aurora.launcher.core.model.WallpaperStyle
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
+import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.ControlPanelGateway
 import app.aurora.launcher.core.platform.DefaultAppResolver
 import app.aurora.launcher.core.platform.IconCacheAndLoader
@@ -69,6 +72,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LauncherShellViewModelTest {
@@ -99,7 +104,12 @@ class LauncherShellViewModelTest {
         }
     }
 
-    private val widgetHostManager = AppWidgetHostManager(null, testDispatchers)
+    private var widgetTrimmedLevel: Int? = null
+    private val widgetHostManager = object : AppWidgetHostManager(null, testDispatchers) {
+        override fun onTrimMemory(level: Int) {
+            widgetTrimmedLevel = level
+        }
+    }
     private val iconPackGateway = IconPackGateway(null, testDispatchers)
 
     private var nextExpandNotificationShadeResult = true
@@ -141,6 +151,8 @@ class LauncherShellViewModelTest {
         Dispatchers.setMain(testDispatcher)
         deletedCustomIconPaths.clear()
         evictedIconKeys.clear()
+        trimmedLevel = null
+        widgetTrimmedLevel = null
         expandNotificationShadeCalls = 0
         nextExpandNotificationShadeResult = true
         viewModel = LauncherShellViewModel(
@@ -185,6 +197,7 @@ class LauncherShellViewModelTest {
     fun `onTrimMemory forwards memory level to icon cache loader`() = runTest {
         viewModel.onTrimMemory(80)
         assertEquals(80, trimmedLevel)
+        assertEquals(80, widgetTrimmedLevel)
     }
 
     @Test
@@ -653,10 +666,10 @@ class LauncherShellViewModelTest {
             libraryGroup = LibraryGroup.UTILITIES,
         )
 
-        val invalidations = MutableSharedFlow<Set<String>>()
+        val invalidations = MutableSharedFlow<CatalogInvalidationEvent>()
         var installedApps = listOf(existingApp)
         val dynamicGateway = object : LauncherAppsGateway() {
-            override val catalogInvalidations: Flow<Set<String>> = invalidations
+            override val catalogInvalidationEvents: Flow<CatalogInvalidationEvent> = invalidations
             override suspend fun queryInstalledCatalog(): InstalledCatalogSnapshot {
                 return InstalledCatalogSnapshot(apps = installedApps, isPrivateSpaceLocked = false)
             }
@@ -670,6 +683,7 @@ class LauncherShellViewModelTest {
                 gridSpec: GridSpec,
                 reservePage0TopRow: Boolean,
                 allowDuplicate: Boolean,
+                isPrivateSpace: Boolean,
             ): Boolean {
                 addedToHome.add(component to reservePage0TopRow)
                 return true
@@ -705,7 +719,7 @@ class LauncherShellViewModelTest {
 
         // New app arrives with autoAddNewAppsToHome = true & desktopLocked = false -> auto-placed.
         installedApps = listOf(existingApp, firstNewApp)
-        invalidations.emit(emptySet())
+        invalidations.emit(CatalogInvalidationEvent(changedPackages = setOf(firstNewApp.key.packageName)))
         advanceUntilIdle()
         assertEquals(listOf(firstNewApp.key to true), addedToHome)
 
@@ -713,7 +727,7 @@ class LauncherShellViewModelTest {
         localSettings.updateSettings { it.copy(autoAddNewAppsToHome = false) }
         advanceUntilIdle()
         installedApps = listOf(existingApp, firstNewApp, secondNewApp)
-        invalidations.emit(emptySet())
+        invalidations.emit(CatalogInvalidationEvent(changedPackages = setOf(secondNewApp.key.packageName)))
         advanceUntilIdle()
         assertEquals(1, addedToHome.size)
 
@@ -721,7 +735,7 @@ class LauncherShellViewModelTest {
         localSettings.updateSettings { it.copy(autoAddNewAppsToHome = true, desktopLocked = true) }
         advanceUntilIdle()
         installedApps = listOf(existingApp, firstNewApp, secondNewApp, thirdNewApp)
-        invalidations.emit(emptySet())
+        invalidations.emit(CatalogInvalidationEvent(changedPackages = setOf(thirdNewApp.key.packageName)))
         advanceUntilIdle()
         assertEquals(1, addedToHome.size)
     }
@@ -1347,13 +1361,18 @@ class LauncherShellViewModelTest {
                 gridSpec: GridSpec,
                 reservePage0TopRow: Boolean,
                 preferredDockKeys: List<ComponentKey>,
+                preferredDockKeysProvider: (suspend () -> List<ComponentKey>)?,
             ): Boolean {
-                capturedPreferredDockKeys = preferredDockKeys
+                val resolved = preferredDockKeys.ifEmpty {
+                    preferredDockKeysProvider?.invoke().orEmpty()
+                }
+                capturedPreferredDockKeys = resolved
                 return delegateWorkspace.seedInitialWorkspaceIfEmpty(
                     installedApps = installedApps,
                     gridSpec = gridSpec,
                     reservePage0TopRow = reservePage0TopRow,
-                    preferredDockKeys = preferredDockKeys,
+                    preferredDockKeys = resolved,
+                    preferredDockKeysProvider = null,
                 )
             }
 
@@ -1362,9 +1381,16 @@ class LauncherShellViewModelTest {
                 gridSpec: GridSpec,
                 reservePage0TopRow: Boolean,
                 allowDuplicate: Boolean,
+                isPrivateSpace: Boolean,
             ): Boolean {
                 addAppToHomeCalls++
-                return delegateWorkspace.addAppToHome(component, gridSpec, reservePage0TopRow, allowDuplicate)
+                return delegateWorkspace.addAppToHome(
+                    component = component,
+                    gridSpec = gridSpec,
+                    reservePage0TopRow = reservePage0TopRow,
+                    allowDuplicate = allowDuplicate,
+                    isPrivateSpace = isPrivateSpace,
+                )
             }
         }
 
@@ -1423,11 +1449,11 @@ class LauncherShellViewModelTest {
             libraryGroup = LibraryGroup.UTILITIES,
         )
 
-        val invalidations = MutableSharedFlow<Set<String>>(extraBufferCapacity = 4)
+        val invalidations = MutableSharedFlow<CatalogInvalidationEvent>(extraBufferCapacity = 4)
         var installedApps = listOf(existingApp)
         var gate: CompletableDeferred<Unit>? = null
         val racingGateway = object : LauncherAppsGateway() {
-            override val catalogInvalidations: Flow<Set<String>> = invalidations
+            override val catalogInvalidationEvents: Flow<CatalogInvalidationEvent> = invalidations
             override suspend fun queryInstalledCatalog(): InstalledCatalogSnapshot {
                 gate?.await()
                 return InstalledCatalogSnapshot(apps = installedApps, isPrivateSpaceLocked = false)
@@ -1464,8 +1490,8 @@ class LauncherShellViewModelTest {
         val release = CompletableDeferred<Unit>()
         gate = release
         installedApps = listOf(existingApp, playStoreApp)
-        invalidations.emit(emptySet())
-        invalidations.emit(emptySet())
+        invalidations.emit(CatalogInvalidationEvent(changedPackages = setOf(playStoreApp.key.packageName)))
+        invalidations.emit(CatalogInvalidationEvent(changedPackages = setOf(playStoreApp.key.packageName)))
         runCurrent()
         release.complete(Unit)
         advanceUntilIdle()
@@ -1604,5 +1630,290 @@ class LauncherShellViewModelTest {
             ),
             viewModel.uiState.value.settings.photoWidget,
         )
+    }
+
+    @Test
+    fun `targeted CatalogInvalidationEvent evicts only changed or removed packages and forwards RemovedPackage userSerial`() = runTest {
+        val baseApp = AppEntry(
+            key = ComponentKey("com.example.chat", "MainActivity", 0L),
+            label = "Chat",
+            sortKey = "chat",
+            libraryGroup = LibraryGroup.SOCIAL,
+        )
+        val events = MutableSharedFlow<CatalogInvalidationEvent>(extraBufferCapacity = 4)
+        val gateway = object : LauncherAppsGateway() {
+            override val catalogInvalidationEvents: Flow<CatalogInvalidationEvent> = events
+            override suspend fun queryInstalledCatalog(): InstalledCatalogSnapshot =
+                InstalledCatalogSnapshot(apps = listOf(baseApp), isPrivateSpaceLocked = false)
+        }
+
+        val evictedPackages = mutableListOf<String>()
+        var invalidateAllCalls = 0
+        val recordingIconLoader = object : IconCacheAndLoader(null, iconPackGateway, testDispatchers) {
+            override fun evictPackage(packageName: String) {
+                evictedPackages.add(packageName)
+            }
+
+            override fun invalidateAll() {
+                invalidateAllCalls++
+            }
+        }
+
+        val capturedRemovedPackages = mutableListOf<Set<RemovedPackage>>()
+        val capturedReconcileSpecs = mutableListOf<GridSpec?>()
+        val delegateWorkspace = FakeWorkspaceRepository()
+        val spyWorkspace = object : WorkspaceRepository by delegateWorkspace {
+            override suspend fun reconcileInstalledPackages(
+                presentKeys: Set<ComponentKey>,
+                uninstalledPackages: Set<String>,
+                nowEpochMs: Long,
+                removedPackages: Set<RemovedPackage>,
+                gridSpec: GridSpec?,
+            ): List<AppWidgetId> {
+                capturedRemovedPackages.add(removedPackages)
+                capturedReconcileSpecs.add(gridSpec)
+                return emptyList()
+            }
+        }
+
+        val localSettings = FakeSettingsRepository(
+            LauncherSettings(selectedIconPackPackage = "com.pack.active"),
+        )
+        val localCatalog = FakeAppCatalogRepository()
+        val vm = LauncherShellViewModel(
+            settingsRepository = localSettings,
+            appCatalogRepository = localCatalog,
+            workspaceRepository = spyWorkspace,
+            launcherAppsGateway = gateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
+            launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, gateway) },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = recordingIconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        // 1. Ordinary app update -> evictPackage only, zero invalidateAll().
+        events.emit(CatalogInvalidationEvent(changedPackages = setOf("com.example.chat")))
+        advanceUntilIdle()
+        assertEquals(listOf("com.example.chat"), evictedPackages)
+        assertEquals(0, invalidateAllCalls)
+
+        // 2. Work-profile uninstall -> evictPackage only + RemovedPackage(pkg, userSerial=10L) + explicit GridSpec.
+        val removedWorkPkg = RemovedPackage("com.work.removed", userSerial = 10L)
+        events.emit(CatalogInvalidationEvent(removed = setOf(removedWorkPkg)))
+        advanceUntilIdle()
+        assertTrue("com.work.removed" in evictedPackages)
+        assertEquals(0, invalidateAllCalls)
+        assertEquals(setOf(removedWorkPkg), capturedRemovedPackages.last())
+        assertEquals(GridSpec(4, 6, 4), capturedReconcileSpecs.last())
+
+        // 3. Active icon pack updated -> triggers full invalidateAll().
+        events.emit(CatalogInvalidationEvent(changedPackages = setOf("com.pack.active")))
+        advanceUntilIdle()
+        assertEquals(1, invalidateAllCalls)
+
+        // 4. Locale/profile full invalidation -> triggers full invalidateAll().
+        events.emit(CatalogInvalidationEvent(fullInvalidation = true))
+        advanceUntilIdle()
+        assertEquals(2, invalidateAllCalls)
+    }
+
+    @Test
+    fun `already-seeded workspace skips invoking lazy preferredDockKeysProvider on startup sync`() = runTest {
+        val pageId = PageId(1L)
+        val appKey = ComponentKey("com.example.seeded", "MainActivity", 0L)
+        val seededSnapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(
+                    id = pageId,
+                    position = 0,
+                    items = listOf(
+                        WorkspaceItem.App(ItemId(1L), LeafPlacement.Desktop(pageId, 0, 1), appKey),
+                    ),
+                ),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val preSeededWorkspace = FakeWorkspaceRepository(seededSnapshot)
+        var resolverCalls = 0
+        val countingResolver = object : DefaultAppResolver(null) {
+            override fun resolvePreferredDockKeys(installedApps: List<AppEntry>, maxSlots: Int): List<ComponentKey> {
+                resolverCalls++
+                return super.resolvePreferredDockKeys(installedApps, maxSlots)
+            }
+        }
+        val localCatalog = FakeAppCatalogRepository()
+        val localSettings = FakeSettingsRepository()
+        val vm = LauncherShellViewModel(
+            settingsRepository = localSettings,
+            appCatalogRepository = localCatalog,
+            workspaceRepository = preSeededWorkspace,
+            launcherAppsGateway = launcherAppsGateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = countingResolver,
+            launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, launcherAppsGateway) },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        assertEquals(0, resolverCalls)
+    }
+
+    @Test
+    fun `markWidgetConfigured delegates to workspaceRepository with widget id`() = runTest {
+        val widgetId = AppWidgetId(77)
+        val configuredIds = mutableListOf<AppWidgetId>()
+        val delegateWorkspace = FakeWorkspaceRepository()
+        val spyWorkspace = object : WorkspaceRepository by delegateWorkspace {
+            override suspend fun markWidgetConfigured(appWidgetId: AppWidgetId) {
+                configuredIds.add(appWidgetId)
+            }
+        }
+        val vm = LauncherShellViewModel(
+            settingsRepository = settingsRepository,
+            appCatalogRepository = appCatalogRepository,
+            workspaceRepository = spyWorkspace,
+            launcherAppsGateway = launcherAppsGateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
+            launchAppUseCaseProvider = Lazy { launchAppUseCase },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        vm.markWidgetConfigured(widgetId)
+        advanceUntilIdle()
+
+        assertEquals(listOf(widgetId), configuredIds)
+    }
+
+    @Test
+    fun `updatePhotoWidget preserves updatedAtEpochMs and deletes superseded or cleared widget_photos files`() = runTest {
+        val tempRoot = Files.createTempDirectory("aurora_photo_widget_test").toFile()
+        val photosDir = File(tempRoot, "widget_photos").apply { mkdirs() }
+        val firstPhoto = File(photosDir, "widget_photo_1.jpg").apply { writeText("photo-1") }
+        val secondPhoto = File(photosDir, "widget_photo_2.jpg").apply { writeText("photo-2") }
+        try {
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                viewModel.uiState.collect()
+            }
+            advanceUntilIdle()
+
+            viewModel.updatePhotoWidget(
+                PhotoWidgetConfig(
+                    imagePath = firstPhoto.absolutePath,
+                    caption = "Morning",
+                    updatedAtEpochMs = 1_000L,
+                ),
+            )
+            advanceUntilIdle()
+            assertTrue(firstPhoto.exists())
+            assertEquals(1_000L, viewModel.uiState.value.settings.photoWidget.updatedAtEpochMs)
+
+            // Replace with second photo -> old firstPhoto must be deleted off-Main.
+            viewModel.updatePhotoWidget(
+                PhotoWidgetConfig(
+                    imagePath = secondPhoto.absolutePath,
+                    caption = "Evening",
+                    updatedAtEpochMs = 2_000L,
+                ),
+            )
+            advanceUntilIdle()
+            assertFalse("Superseded photo file should be deleted", firstPhoto.exists())
+            assertTrue("New photo file must remain", secondPhoto.exists())
+            assertEquals(2_000L, viewModel.uiState.value.settings.photoWidget.updatedAtEpochMs)
+
+            // Clear photo widget -> secondPhoto must be deleted.
+            viewModel.updatePhotoWidget(
+                PhotoWidgetConfig(
+                    imagePath = null,
+                    caption = "",
+                    updatedAtEpochMs = 3_000L,
+                ),
+            )
+            advanceUntilIdle()
+            assertFalse("Cleared photo file should be deleted", secondPhoto.exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `setAppLocked refuses locking and posts notice when biometric auth is unavailable`() = runTest {
+        val unavailableBiometric = object : BiometricAuthGateway() {
+            override fun isAuthenticationAvailable(): Boolean = false
+        }
+        val key = ComponentKey("com.example.vault", "MainActivity", 0L)
+        val localCatalog = FakeAppCatalogRepository(
+            initialApps = listOf(
+                AppEntry(
+                    key = key,
+                    label = "Vault",
+                    sortKey = "vault",
+                    libraryGroup = LibraryGroup.UTILITIES,
+                ),
+            ),
+        )
+        val localSettings = FakeSettingsRepository()
+        val vm = LauncherShellViewModel(
+            settingsRepository = localSettings,
+            appCatalogRepository = localCatalog,
+            workspaceRepository = workspaceRepository,
+            launcherAppsGateway = launcherAppsGateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
+            launchAppUseCaseProvider = Lazy { LaunchAppUseCase(localCatalog, localSettings, launcherAppsGateway) },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+            biometricAuthGatewayProvider = Lazy { unavailableBiometric },
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        vm.setAppLocked(key, locked = true, unavailableNotice = "Set screen lock first")
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.catalogByKey[key]?.isLocked == true)
+        assertFalse(localSettings.currentSettings.biometricAppLockEnabled)
+        assertEquals("Set screen lock first", vm.uiState.value.snackbarMessage)
     }
 }

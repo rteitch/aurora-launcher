@@ -246,4 +246,67 @@ class LaunchAppUseCaseTest {
         assertTrue(result is LaunchAppResult.QuietModeUnpausing)
         assertEquals(quietModeKey.packageName, (result as LaunchAppResult.QuietModeUnpausing).packageName)
     }
+
+    @Test
+    fun `executeLaunch resolves AppEntry when cachedEntry is null so biometric shortcut launches record real activityClass`() = runTest {
+        val recordedKeys = mutableListOf<ComponentKey>()
+        val delegateCatalog = FakeAppCatalogRepository(listOf(lockedApp))
+        val recordingCatalog = object : app.aurora.launcher.core.data.repository.AppCatalogRepository by delegateCatalog {
+            override suspend fun recordAppLaunch(key: ComponentKey, epochMs: Long) {
+                recordedKeys.add(key)
+                delegateCatalog.recordAppLaunch(key, epochMs)
+            }
+        }
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(biometricAppLockEnabled = true))
+        val gateway = FakeLauncherAppsGateway()
+        val testDispatchers = app.aurora.launcher.core.common.AuroraDispatchers(
+            io = kotlinx.coroutines.Dispatchers.Unconfined,
+            default = kotlinx.coroutines.Dispatchers.Unconfined,
+            main = kotlinx.coroutines.Dispatchers.Unconfined,
+        )
+        val useCase = LaunchAppUseCase(recordingCatalog, settingsRepo, gateway, testDispatchers)
+
+        val pinnedItem = WorkspaceItem.PinnedShortcut(
+            id = app.aurora.launcher.core.model.ItemId(51L),
+            placement = LeafPlacement.Desktop(PageId(1L), 0, 0),
+            packageName = lockedKey.packageName,
+            shortcutId = "quick_pay",
+            userSerial = 0L,
+            label = "Quick Pay",
+        )
+        val result = useCase.executeLaunch(LaunchTarget.Pinned(pinnedItem), cachedEntry = null)
+        assertTrue(result is LaunchAppResult.Success)
+        assertEquals(listOf(lockedKey), recordedKeys)
+
+        // Unknown package shortcut with no catalog entry never writes blank activityClass to usage slots
+        val unknownShortcut = pinnedItem.copy(packageName = "com.unknown.removed")
+        val unknownResult = useCase.executeLaunch(LaunchTarget.Pinned(unknownShortcut), cachedEntry = null)
+        assertTrue(unknownResult is LaunchAppResult.Success)
+        assertEquals(listOf(lockedKey), recordedKeys)
+    }
+
+    @Test
+    fun `prepareLaunch does not brick locked apps when biometric or screen lock is unavailable on device`() = runTest {
+        val appCatalog = FakeAppCatalogRepository(listOf(lockedApp))
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(biometricAppLockEnabled = true))
+        val gateway = FakeLauncherAppsGateway()
+        val useCase = LaunchAppUseCase(
+            appCatalogRepository = appCatalog,
+            settingsRepository = settingsRepo,
+            launcherAppsGateway = gateway,
+            isBiometricAvailable = { false },
+        )
+
+        val result = useCase.prepareLaunch(LaunchTarget.Component(lockedKey))
+        assertTrue(result is LaunchAppResult.Success)
+        assertEquals(listOf(lockedKey), gateway.launchedActivities)
+
+        // Per-call override also permits bypassing lockout when device credentials are unavailable
+        val defaultUseCase = LaunchAppUseCase(appCatalog, settingsRepo, gateway)
+        val perCallResult = defaultUseCase.prepareLaunch(
+            target = LaunchTarget.Component(lockedKey),
+            isBiometricAvailable = { false },
+        )
+        assertTrue(perCallResult is LaunchAppResult.Success)
+    }
 }

@@ -208,6 +208,21 @@ open class IconPackGateway(
         packResourcesCache.clear()
     }
 
+    fun evictPack(packPackage: String): Boolean {
+        if (packPackage.isBlank()) return false
+        val removedPack = parsedPacks.remove(packPackage) != null
+        val removedCatalog = parsedDrawableCatalogs.remove(packPackage) != null
+        val removedRes = packResourcesCache.remove(packPackage) != null
+        return removedPack || removedCatalog || removedRes
+    }
+
+    fun isPackCached(packPackage: String): Boolean {
+        if (packPackage.isBlank()) return false
+        return parsedPacks.containsKey(packPackage) ||
+            parsedDrawableCatalogs.containsKey(packPackage) ||
+            packResourcesCache.containsKey(packPackage)
+    }
+
     private fun getPackResources(packPackage: String): Resources? {
         packResourcesCache[packPackage]?.let { return it }
         val ctx = context ?: return null

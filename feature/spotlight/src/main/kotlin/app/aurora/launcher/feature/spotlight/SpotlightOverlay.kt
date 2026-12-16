@@ -1,10 +1,13 @@
 package app.aurora.launcher.feature.spotlight
 
 import android.Manifest
+import android.app.SearchManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -73,6 +76,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -109,10 +113,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -192,8 +200,10 @@ import app.aurora.launcher.core.platform.rememberShortcutIcon
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -201,7 +211,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -246,6 +259,90 @@ internal fun shouldAnchorSpotlightBottom(
     showBottomSearchPill: Boolean,
     isCompactLandscape: Boolean,
 ): Boolean = showBottomSearchPill && !isCompactLandscape
+
+internal fun resolveEffectiveSpotlightAnchorBottom(
+    settingsLoaded: Boolean,
+    showBottomSearchPill: Boolean,
+    anchorBottomHint: Boolean,
+    isCompactLandscape: Boolean,
+): Boolean {
+    val useBottom = if (settingsLoaded) showBottomSearchPill else anchorBottomHint
+    return shouldAnchorSpotlightBottom(
+        showBottomSearchPill = useBottom,
+        isCompactLandscape = isCompactLandscape,
+    )
+}
+
+internal fun mergeSpotlightInitialQuery(
+    currentQuery: String,
+    previousInitialQuery: String,
+    newInitialQuery: String,
+): String {
+    if (newInitialQuery.isEmpty() || newInitialQuery == previousInitialQuery) {
+        return currentQuery
+    }
+    if (currentQuery.isEmpty()) {
+        return newInitialQuery
+    }
+    if (newInitialQuery.startsWith(currentQuery) && newInitialQuery.length > currentQuery.length) {
+        return newInitialQuery
+    }
+    if (newInitialQuery.length == 1 && previousInitialQuery.isNotEmpty()) {
+        return currentQuery + newInitialQuery
+    }
+    if (currentQuery.startsWith(newInitialQuery)) {
+        return currentQuery
+    }
+    return newInitialQuery
+}
+
+internal sealed interface SpotlightEnterAction {
+    data class LaunchApp(val app: AppEntry) : SpotlightEnterAction
+    data class LaunchShortcut(val shortcut: AppShortcutItem) : SpotlightEnterAction
+    data class CopyCalculation(val calculation: CalculationResult) : SpotlightEnterAction
+    data class OpenSetting(val action: QuickSettingAction) : SpotlightEnterAction
+    data class OpenContact(val contact: ContactSearchResult) : SpotlightEnterAction
+    data class SearchWeb(val query: String) : SpotlightEnterAction
+    data object None : SpotlightEnterAction
+}
+
+internal fun resolveSpotlightEnterAction(
+    query: String,
+    results: SpotlightResults,
+): SpotlightEnterAction {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return SpotlightEnterAction.None
+    results.matchingApps.firstOrNull()?.let { return SpotlightEnterAction.LaunchApp(it) }
+    results.matchingShortcuts.firstOrNull()?.let { return SpotlightEnterAction.LaunchShortcut(it.shortcut) }
+    val calc = results.calculationResult ?: SpotlightSearchEngine.evaluateCalculationOrConversion(trimmed)
+    if (calc != null) return SpotlightEnterAction.CopyCalculation(calc)
+    results.matchingSettings.firstOrNull()?.let { return SpotlightEnterAction.OpenSetting(it) }
+    results.matchingContacts.firstOrNull()?.let { return SpotlightEnterAction.OpenContact(it) }
+    return SpotlightEnterAction.SearchWeb(trimmed)
+}
+
+private fun launchWebSearch(context: Context, query: String): Boolean {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return false
+    val webSearchIntent = Intent(Intent.ACTION_WEB_SEARCH).apply {
+        putExtra(SearchManager.QUERY, trimmed)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val launchedPrimary = runCatching {
+        context.startActivity(webSearchIntent)
+        true
+    }.getOrDefault(false)
+    if (launchedPrimary) return true
+
+    val browserUri = Uri.parse("https://www.google.com/search?q=${Uri.encode(trimmed)}")
+    val browserIntent = Intent(Intent.ACTION_VIEW, browserUri).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return runCatching {
+        context.startActivity(browserIntent)
+        true
+    }.getOrDefault(false)
+}
 
 internal fun shouldDismissSpotlightSwipeDown(
     dragOffsetPx: Float,
@@ -294,9 +391,10 @@ data class SpotlightUiState(
     val hasContactsPermission: Boolean = false,
     val iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
     val contextualRecommended: List<AppEntry> = emptyList(),
+    val settingsLoaded: Boolean = false,
 )
 
-@OptIn(FlowPreview::class)
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class SpotlightViewModel @Inject constructor(
     private val appCatalogRepository: AppCatalogRepository,
@@ -315,8 +413,16 @@ class SpotlightViewModel @Inject constructor(
     private val contactsPermFlow = MutableStateFlow(false)
     private val contactsSupportedFlow = MutableStateFlow(false)
     private val cachedShortcutsFlow = MutableStateFlow<List<ShortcutSearchResult>>(emptyList())
+    @Volatile
     private var hasRefreshedShortcuts = false
+    @Volatile
     private var lastShortcutsRefreshNs = 0L
+    @Volatile
+    private var latestCatalogApps: List<AppEntry> = emptyList()
+    @Volatile
+    private var latestIsPrivateSpaceLocked = false
+    @Volatile
+    private var latestContactSearch: Pair<String, List<ContactSearchResult>> = "" to emptyList()
 
     private data class ContactsPermissionSlice(
         val isSupported: Boolean,
@@ -330,8 +436,72 @@ class SpotlightViewModel @Inject constructor(
         ContactsPermissionSlice(isSupported = supported, hasPermission = supported && granted)
     }.distinctUntilChanged()
 
+    private val effectivePrivateLockedFlow: Flow<Boolean> = combine(
+        appCatalogRepository.isPrivateSpaceLocked,
+        appCatalogRepository.profileEnvironment,
+    ) { locked, env ->
+        locked || env.isPrivateSpaceLocked
+    }.distinctUntilChanged()
+
+    private val effectiveCatalogFlow: Flow<List<AppEntry>> = combine(
+        appCatalogRepository.allApps,
+        effectivePrivateLockedFlow,
+    ) { apps, isPrivateLocked ->
+        if (isPrivateLocked) {
+            apps.filter { it.profileBadge != ProfileBadge.PRIVATE }
+        } else {
+            apps
+        }
+    }.distinctUntilChanged()
+
     init {
         refreshPermissions()
+        // Immediately invalidate/prune cached shortcuts when Private Space locks/unlocks or apps are removed.
+        viewModelScope.launch {
+            var previousPrivateLocked: Boolean? = null
+            var previousVisiblePkgUsers: Set<Pair<String, Long>>? = null
+            combine(
+                appCatalogRepository.allApps,
+                effectivePrivateLockedFlow,
+            ) { apps, isPrivateLocked ->
+                apps to isPrivateLocked
+            }.collect { (apps, isPrivateLocked) ->
+                val effectiveApps = if (isPrivateLocked) {
+                    apps.filter { it.profileBadge != ProfileBadge.PRIVATE }
+                } else {
+                    apps
+                }
+                latestIsPrivateSpaceLocked = isPrivateLocked
+                latestCatalogApps = effectiveApps
+                val visiblePkgUsers = effectiveApps
+                    .asSequence()
+                    .filter { !it.isHidden }
+                    .map { it.key.packageName to it.key.userSerial }
+                    .toSet()
+
+                val lockStateChanged = previousPrivateLocked != null && previousPrivateLocked != isPrivateLocked
+                val prevVisiblePkgUsers = previousVisiblePkgUsers
+                val removedAnyPackage = prevVisiblePkgUsers != null &&
+                    (prevVisiblePkgUsers - visiblePkgUsers).isNotEmpty()
+                if (lockStateChanged || removedAnyPackage) {
+                    hasRefreshedShortcuts = false
+                    lastShortcutsRefreshNs = 0L
+                }
+                val currentCached = cachedShortcutsFlow.value
+                if (currentCached.isNotEmpty()) {
+                    val pruned = currentCached.filter {
+                        (it.shortcut.packageName to it.shortcut.userSerial) in visiblePkgUsers
+                    }
+                    if (pruned.size != currentCached.size) {
+                        cachedShortcutsFlow.value = pruned
+                        hasRefreshedShortcuts = false
+                        lastShortcutsRefreshNs = 0L
+                    }
+                }
+                previousPrivateLocked = isPrivateLocked
+                previousVisiblePkgUsers = visiblePkgUsers
+            }
+        }
     }
 
     private val debouncedQuery = queryFlow
@@ -371,28 +541,14 @@ class SpotlightViewModel @Inject constructor(
         }
     }.distinctUntilChanged().flowOn(dispatchers.default)
 
-    // Runs search only on debounced query changes rather than undebounced raw keystrokes.
-    private val searchResultsFlow = combine(
+    // Local apps, shortcuts, quick settings, and math run immediately on debounced query without waiting for Contacts I/O.
+    private val localSearchResultsFlow: Flow<SpotlightResults> = combine(
         debouncedQuery,
-        appCatalogRepository.allApps,
+        effectiveCatalogFlow,
         settingsRepository.settings,
-        contactsStateFlow,
         cachedShortcutsFlow,
-    ) { effectiveQuery, apps, settings, contactsPerm, cachedShortcuts ->
-        val contactsSupported = contactsPerm.isSupported
-        val hasPerm = contactsPerm.hasPermission
-        val contacts = if (contactsSupported && settings.includeContactsInSearch && hasPerm && effectiveQuery.isNotBlank()) {
-            contactsAndSettingsGateway.searchContacts(effectiveQuery).map {
-                ContactSearchResult(
-                    id = it.contactId,
-                    displayName = it.displayName,
-                    lookupUri = it.lookupUri,
-                )
-            }
-        } else {
-            emptyList()
-        }
-
+    ) { effectiveQuery, apps, settings, cachedShortcuts ->
+        latestCatalogApps = apps
         val quickSettings = if (settings.includeSettingsInSearch && effectiveQuery.isNotBlank()) {
             contactsAndSettingsGateway.matchSystemSettings(effectiveQuery).map {
                 QuickSettingAction(
@@ -410,10 +566,63 @@ class SpotlightViewModel @Inject constructor(
             query = effectiveQuery,
             apps = apps,
             quickSettings = quickSettings,
-            contacts = contacts,
+            contacts = emptyList(),
             shortcuts = cachedShortcuts,
             customLabels = settings.customAppLabels,
         )
+    }.distinctUntilChanged().flowOn(dispatchers.default)
+
+    // Contacts ContentProvider queries run in their own cancellable async flow so slow IPC never stalls local results.
+    private val contactSearchResultsFlow: Flow<Pair<String, List<ContactSearchResult>>> = combine(
+        debouncedQuery,
+        settingsRepository.settings.map { it.includeContactsInSearch }.distinctUntilChanged(),
+        contactsStateFlow,
+    ) { effectiveQuery, includeContacts, contactsPerm ->
+        Triple(effectiveQuery.trim(), includeContacts, contactsPerm)
+    }
+        .distinctUntilChanged()
+        .flatMapLatest { (trimmedQuery, includeContacts, contactsPerm) ->
+            flow {
+                emit(trimmedQuery to emptyList())
+                if (trimmedQuery.isEmpty() || !includeContacts || !contactsPerm.isSupported || !contactsPerm.hasPermission) {
+                    latestContactSearch = trimmedQuery to emptyList()
+                    return@flow
+                }
+                val rawContacts = runCatching {
+                    contactsAndSettingsGateway.searchContacts(trimmedQuery)
+                }.getOrDefault(emptyList())
+                val normalizedQuery = SpotlightSearchEngine.normalizeText(trimmedQuery)
+                val matched = rawContacts
+                    .asSequence()
+                    .filter { it.displayName.isNotBlank() && it.lookupUri.isNotBlank() }
+                    .distinctBy { it.contactId }
+                    .map {
+                        ContactSearchResult(
+                            id = it.contactId,
+                            displayName = it.displayName,
+                            lookupUri = it.lookupUri,
+                        )
+                    }
+                    .sortedByDescending { contact ->
+                        SpotlightSearchEngine.scoreMatch(normalizedQuery, contact.displayName, 0)
+                    }
+                    .toList()
+                latestContactSearch = trimmedQuery to matched
+                emit(trimmedQuery to matched)
+            }
+        }
+        .flowOn(dispatchers.io)
+
+    private val searchResultsFlow: Flow<SpotlightResults> = combine(
+        localSearchResultsFlow,
+        contactSearchResultsFlow,
+    ) { localResults, (contactsQuery, contacts) ->
+        val matchedContacts = if (localResults.query.isNotEmpty() && contactsQuery == localResults.query) {
+            contacts
+        } else {
+            emptyList()
+        }
+        localResults.copy(matchingContacts = matchedContacts)
     }.distinctUntilChanged().flowOn(dispatchers.default)
 
     val uiState: StateFlow<SpotlightUiState> = combine(
@@ -445,16 +654,62 @@ class SpotlightViewModel @Inject constructor(
             hasContactsPermission = contactsPerm.hasPermission,
             iconOverrides = iconOverrides,
             contextualRecommended = resolvedContextual,
+            settingsLoaded = true,
         )
     }.flowOn(dispatchers.default)
      .stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(60_000L),
-        initialValue = SpotlightUiState(),
+        initialValue = settingsRepository.currentSettingsOrNull()?.let {
+            SpotlightUiState(settings = it, settingsLoaded = true)
+        } ?: SpotlightUiState(),
     )
 
     fun updateQuery(newQuery: String) {
         queryFlow.value = newQuery
+    }
+
+    /**
+     * Resolves results synchronously for IME Search / Enter presses that arrive before the 90ms debounce settles.
+     */
+    fun resolveImmediateResults(rawQuery: String): SpotlightResults {
+        val trimmed = rawQuery.trim()
+        val currentState = uiState.value
+        if (currentState.results.query == trimmed) {
+            return currentState.results
+        }
+        val settings = currentState.settings
+        val apps = latestCatalogApps.ifEmpty {
+            val cached = appCatalogRepository.cachedAppsOrNull().orEmpty()
+            if (latestIsPrivateSpaceLocked) {
+                cached.filter { it.profileBadge != ProfileBadge.PRIVATE }
+            } else {
+                cached
+            }
+        }
+        val quickSettings = if (settings.includeSettingsInSearch && trimmed.isNotBlank()) {
+            contactsAndSettingsGateway.matchSystemSettings(trimmed).map {
+                QuickSettingAction(
+                    id = it.id,
+                    title = defaultQuickSettingTitle(it.id),
+                    subtitle = it.settingsAction,
+                    keywords = it.keywords,
+                )
+            }
+        } else {
+            emptyList()
+        }
+        val cachedContacts = latestContactSearch.let { (contactsQuery, list) ->
+            if (trimmed.isNotEmpty() && contactsQuery == trimmed) list else emptyList()
+        }
+        return SpotlightSearchEngine.search(
+            query = trimmed,
+            apps = apps,
+            quickSettings = quickSettings,
+            contacts = cachedContacts,
+            shortcuts = cachedShortcutsFlow.value,
+            customLabels = settings.customAppLabels,
+        )
     }
 
     fun refreshPermissions() {
@@ -477,7 +732,13 @@ class SpotlightViewModel @Inject constructor(
         hasRefreshedShortcuts = true
         lastShortcutsRefreshNs = nowNs
         viewModelScope.launch(dispatchers.io) {
-            val apps = appCatalogRepository.allApps.first()
+            val isPrivateLocked = effectivePrivateLockedFlow.first()
+            val rawApps = appCatalogRepository.allApps.first()
+            val apps = if (isPrivateLocked) {
+                rawApps.filter { it.profileBadge != ProfileBadge.PRIVATE }
+            } else {
+                rawApps
+            }
             val settings = settingsRepository.settings.first()
             val labelByPkgUser = apps.associate {
                 (it.key.packageName to it.key.userSerial) to settings.effectiveAppLabel(it)
@@ -485,8 +746,16 @@ class SpotlightViewModel @Inject constructor(
             val rawShortcuts = runCatching {
                 launcherAppsGateway.queryAllAppShortcuts(apps)
             }.getOrDefault(emptyList())
+            val postLock = effectivePrivateLockedFlow.first()
+            val postApps = appCatalogRepository.allApps.first()
+            val allowedPkgUsers = postApps
+                .asSequence()
+                .filter { !it.isHidden && (!postLock || it.profileBadge != ProfileBadge.PRIVATE) }
+                .map { it.key.packageName to it.key.userSerial }
+                .toSet()
             cachedShortcutsFlow.value = rawShortcuts
                 .distinctBy { Triple(it.packageName, it.userSerial, it.id) }
+                .filter { (it.packageName to it.userSerial) in allowedPkgUsers }
                 .map { shortcut ->
                     val appLabel = labelByPkgUser[shortcut.packageName to shortcut.userSerial]
                         ?: apps.firstOrNull { it.key.packageName == shortcut.packageName }
@@ -549,8 +818,8 @@ class SpotlightViewModel @Inject constructor(
         }
     }
 
-    fun commitQueryToHistoryIfEnabled() {
-        val current = queryFlow.value.trim()
+    fun commitQueryToHistoryIfEnabled(overrideQuery: String? = null) {
+        val current = (overrideQuery ?: queryFlow.value).trim()
         if (current.isEmpty() || !uiState.value.settings.saveSearchHistory) return
         viewModelScope.launch {
             searchHistoryRepository.recordQuery(current)
@@ -572,7 +841,7 @@ class SpotlightViewModel @Inject constructor(
     }
 
     fun addAppToWorkspace(app: AppEntry, isTablet: Boolean, onResult: (Boolean) -> Unit) {
-        if (uiState.value.settings.desktopLocked) {
+        if (app.profileBadge == ProfileBadge.PRIVATE || uiState.value.settings.desktopLocked) {
             onResult(false)
             return
         }
@@ -583,6 +852,7 @@ class SpotlightViewModel @Inject constructor(
                 component = app.key,
                 gridSpec = spec,
                 reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                isPrivateSpace = app.profileBadge == ProfileBadge.PRIVATE,
             )
             onResult(added)
         }
@@ -596,7 +866,10 @@ class SpotlightViewModel @Inject constructor(
         launcherAppsGateway.requestUninstall(key)
     }
 
-    fun setAppLocked(key: ComponentKey, locked: Boolean) {
+    fun setAppLocked(key: ComponentKey, locked: Boolean): Boolean {
+        if (locked && !biometricAuthGateway.isAuthenticationAvailable()) {
+            return false
+        }
         viewModelScope.launch {
             appCatalogRepository.setAppLocked(key, locked)
             if (locked) {
@@ -605,6 +878,7 @@ class SpotlightViewModel @Inject constructor(
                 }
             }
         }
+        return true
     }
 
     fun setAppHidden(key: ComponentKey, hidden: Boolean) {
@@ -699,9 +973,12 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
     val renameResetNotice = stringResource(R.string.rename_app_reset_notice)
     val unlockSettingsTitle = stringResource(R.string.biometric_unlock_settings_title)
     val unlockSettingsSubtitle = stringResource(R.string.biometric_unlock_settings_subtitle)
+    val biometricUnavailableLockNotice = stringResource(R.string.biometric_unavailable_lock_notice)
     val swipeDismissCd = stringResource(R.string.spotlight_swipe_dismiss_cd)
-    val anchorBottom = shouldAnchorSpotlightBottom(
+    val anchorBottom = resolveEffectiveSpotlightAnchorBottom(
+        settingsLoaded = state.settingsLoaded,
         showBottomSearchPill = state.settings.showBottomSearchPill,
+        anchorBottomHint = anchorBottomHint,
         isCompactLandscape = spotlightLayout.isCompactLandscape,
     )
     val dragOffsetY = remember { Animatable(0f) }
@@ -711,6 +988,8 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
     var localQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initialQuery, TextRange(initialQuery.length)))
     }
+    var lastAppliedInitialQuery by remember { mutableStateOf(initialQuery) }
+    var isRequestingContactsPermission by remember { mutableStateOf(false) }
     var actionTargetApp by remember { mutableStateOf<AppEntry?>(null) }
     var renameTargetApp by remember { mutableStateOf<AppEntry?>(null) }
     var iconOverrideTargetApp by remember { mutableStateOf<AppEntry?>(null) }
@@ -769,14 +1048,38 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
     val contactsPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) {
+        isRequestingContactsPermission = false
         viewModel.refreshPermissions()
     }
 
-    LaunchedEffect(initialQuery) {
+    LaunchedEffect(Unit) {
         dragOffsetY.snapTo(0f)
         viewModel.refreshPermissions()
-        if (initialQuery.isNotEmpty()) {
-            updateSearchQuery(initialQuery)
+        if (localQuery.text.isNotEmpty()) {
+            viewModel.updateQuery(localQuery.text)
+        }
+    }
+
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
+            dragOffsetY.snapTo(0f)
+            if (initialQuery.isNotEmpty() && localQuery.text.isEmpty()) {
+                lastAppliedInitialQuery = initialQuery
+                updateSearchQuery(initialQuery)
+            }
+        }
+    }
+
+    LaunchedEffect(initialQuery) {
+        if (!isVisible) return@LaunchedEffect
+        val merged = mergeSpotlightInitialQuery(
+            currentQuery = localQuery.text,
+            previousInitialQuery = lastAppliedInitialQuery,
+            newInitialQuery = initialQuery,
+        )
+        lastAppliedInitialQuery = initialQuery
+        if (merged != localQuery.text) {
+            updateSearchQuery(merged)
         } else if (localQuery.text.isNotEmpty()) {
             viewModel.updateQuery(localQuery.text)
         }
@@ -809,17 +1112,22 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
     val dismissedImeByScrollRef = remember { SpotlightRef(false) }
 
     // On Android 13-17 (WindowOnBackInvokedDispatcher), the IME process consumes Back before Compose sees KEYCODE_BACK.
-    // Dismiss Spotlight in 1 Back press/gesture whenever IME closes without user scroll or sub-dialog.
-    LaunchedEffect(imeVisible, isVisible) {
+    // Dismiss Spotlight in 1 Back press/gesture whenever IME closes without user scroll, sub-dialog, or system permission prompt.
+    LaunchedEffect(imeVisible, isVisible, isRequestingContactsPermission) {
         if (!isVisible) {
             hadImeVisibleRef.value = false
             dismissedImeByScrollRef.value = false
+            isRequestingContactsPermission = false
+            return@LaunchedEffect
+        }
+        if (isRequestingContactsPermission) {
+            hadImeVisibleRef.value = false
             return@LaunchedEffect
         }
         if (imeVisible) {
             hadImeVisibleRef.value = true
             dismissedImeByScrollRef.value = false
-        } else if (hadImeVisibleRef.value && !dismissedImeByScrollRef.value && !hasSubDialog) {
+        } else if (hadImeVisibleRef.value && !dismissedImeByScrollRef.value && !hasSubDialog && pendingPhotoPickTarget == null) {
             hadImeVisibleRef.value = false
             dismissWithFocusClear()
         }
@@ -850,6 +1158,7 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
         }
     }
     val searchFieldFocusedRef = remember { SpotlightRef(true) }
+    val searchFieldActuallyFocusedRef = remember { SpotlightRef(false) }
     val dismissImeOnUserScroll = remember(keyboardController, focusManager, searchFieldFocusedRef) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -916,7 +1225,7 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
     ) { enterExitState ->
         if (enterExitState == EnterExitState.Visible) 0.54f else 0f
     }
-    val slideFromBottom = anchorBottom || anchorBottomHint
+    val slideFromBottom = anchorBottom
     Box(
         contentAlignment = if (anchorBottom) Alignment.BottomCenter else Alignment.TopCenter,
         modifier = Modifier
@@ -947,6 +1256,24 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                         handleBackPress()
                     }
                     true
+                } else if (
+                    isVisible &&
+                    ev.type == KeyEventType.KeyDown &&
+                    !searchFieldActuallyFocusedRef.value &&
+                    !hasSubDialog &&
+                    !ev.isCtrlPressed &&
+                    !ev.isAltPressed &&
+                    !ev.isMetaPressed
+                ) {
+                    val codePoint = ev.utf16CodePoint
+                    val ch = if (codePoint > 0) codePoint.toChar() else null
+                    if (ch != null && ch.isLetterOrDigit()) {
+                        updateSearchQuery(localQuery.text + ch)
+                        runCatching { focusRequester.requestFocus() }
+                        true
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 }
@@ -1053,33 +1380,49 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                                 compact = isCompactLandscape,
                                 focusRequester = focusRequester,
                                 onSearch = {
-                                    val topApp = state.results.matchingApps.firstOrNull()
-                                    val topShortcut = state.results.matchingShortcuts.firstOrNull()
-                                    if (topApp != null) {
-                                        viewModel.commitQueryToHistoryIfEnabled()
-                                        dismissWithFocusClear()
-                                        onLaunchApp(topApp.key)
-                                    } else if (topShortcut != null) {
-                                        viewModel.commitQueryToHistoryIfEnabled()
-                                        dismissWithFocusClear()
-                                        if (onLaunchShortcut != null) {
-                                            onLaunchShortcut(LaunchTarget.Dynamic(topShortcut.shortcut))
-                                        } else {
-                                            viewModel.launchShortcut(topShortcut.shortcut)
+                                    val queryText = localQuery.text
+                                    val immediateResults = viewModel.resolveImmediateResults(queryText)
+                                    when (val action = resolveSpotlightEnterAction(queryText, immediateResults)) {
+                                        is SpotlightEnterAction.LaunchApp -> {
+                                            viewModel.commitQueryToHistoryIfEnabled(queryText)
+                                            dismissWithFocusClear()
+                                            onLaunchApp(action.app.key)
                                         }
-                                    } else {
-                                        val calc = state.results.calculationResult
-                                            ?: SpotlightSearchEngine.evaluateCalculationOrConversion(localQuery.text)
-                                        if (calc != null) {
-                                            viewModel.commitQueryToHistoryIfEnabled()
+                                        is SpotlightEnterAction.LaunchShortcut -> {
+                                            viewModel.commitQueryToHistoryIfEnabled(queryText)
+                                            dismissWithFocusClear()
+                                            if (onLaunchShortcut != null) {
+                                                onLaunchShortcut(LaunchTarget.Dynamic(action.shortcut))
+                                            } else {
+                                                viewModel.launchShortcut(action.shortcut)
+                                            }
+                                        }
+                                        is SpotlightEnterAction.CopyCalculation -> {
+                                            viewModel.commitQueryToHistoryIfEnabled(queryText)
                                             runCatching {
                                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                val clip = ClipData.newPlainText("Calculation Result", calc.result)
+                                                val clip = ClipData.newPlainText("Calculation Result", action.calculation.result)
                                                 clipboard?.setPrimaryClip(clip)
                                             }
                                             onShowMessage(calculationCopiedNotice)
                                             dismissWithFocusClear()
                                         }
+                                        is SpotlightEnterAction.OpenSetting -> {
+                                            viewModel.commitQueryToHistoryIfEnabled(queryText)
+                                            viewModel.openSettingAction(action.action.subtitle)
+                                            dismissWithFocusClear()
+                                        }
+                                        is SpotlightEnterAction.OpenContact -> {
+                                            viewModel.commitQueryToHistoryIfEnabled(queryText)
+                                            viewModel.openContact(action.contact.lookupUri)
+                                            dismissWithFocusClear()
+                                        }
+                                        is SpotlightEnterAction.SearchWeb -> {
+                                            viewModel.commitQueryToHistoryIfEnabled(action.query)
+                                            launchWebSearch(context, action.query)
+                                            dismissWithFocusClear()
+                                        }
+                                        SpotlightEnterAction.None -> Unit
                                     }
                                 },
                                 onClear = { updateSearchQuery("") },
@@ -1096,7 +1439,10 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                                             false
                                         }
                                     }
-                                    .onFocusChanged { searchFieldFocusedRef.value = it.hasFocus },
+                                    .onFocusChanged {
+                                        searchFieldFocusedRef.value = it.hasFocus
+                                        searchFieldActuallyFocusedRef.value = it.hasFocus
+                                    },
                             )
 
                             IconButton(
@@ -1329,7 +1675,17 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                             if (state.isContactsSupported && state.settings.includeContactsInSearch && !state.hasContactsPermission) {
                                 item(key = "contacts_perm_cta") {
                                     OutlinedButton(
-                                        onClick = { contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS) },
+                                        onClick = {
+                                            isRequestingContactsPermission = true
+                                            hadImeVisibleRef.value = false
+                                            val launched = runCatching {
+                                                contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                                true
+                                            }.getOrDefault(false)
+                                            if (!launched) {
+                                                isRequestingContactsPermission = false
+                                            }
+                                        },
                                         shape = inputShape,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1349,26 +1705,73 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                                 state.results.matchingSettings.isNotEmpty() ||
                                 state.results.matchingContacts.isNotEmpty() ||
                                 state.results.calculationResult != null
-                            val isResultsSettled = state.results.query == localQuery.text.trim()
+                            val trimmedQuery = localQuery.text.trim()
+                            val isResultsSettled = state.results.query == trimmedQuery
 
-                            if (isResultsSettled && !hasAnyMatch) {
+                            if (isResultsSettled && !hasAnyMatch && trimmedQuery.isNotEmpty()) {
                                 item(key = "empty_search") {
                                     Column(
-                                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = AuroraSpacing.lg, horizontal = AuroraSpacing.sm),
+                                            .padding(vertical = AuroraSpacing.md, horizontal = AuroraSpacing.xs),
                                     ) {
-                                        Text(
-                                            text = stringResource(R.string.spotlight_empty_title, localQuery.text.trim()),
-                                            style = AuroraTypography.titleMedium,
-                                            color = palette.onSurface,
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.spotlight_empty_body),
-                                            style = AuroraTypography.bodyMedium,
-                                            color = palette.onSurfaceSecondary,
-                                        )
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                                            modifier = Modifier.padding(horizontal = AuroraSpacing.xs),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.spotlight_empty_title, trimmedQuery),
+                                                style = AuroraTypography.titleMedium,
+                                                color = palette.onSurface,
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.spotlight_empty_body),
+                                                style = AuroraTypography.bodyMedium,
+                                                color = palette.onSurfaceSecondary,
+                                            )
+                                        }
+                                        val webSearchLabel = stringResource(R.string.spotlight_search_web, trimmedQuery)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                                .clip(inputShape)
+                                                .background(palette.surfaceVariant)
+                                                .border(1.dp, palette.outline.copy(alpha = 0.25f), inputShape)
+                                                .auroraFocusRing(inputShape)
+                                                .clickable(role = Role.Button) {
+                                                    viewModel.commitQueryToHistoryIfEnabled(trimmedQuery)
+                                                    launchWebSearch(context, trimmedQuery)
+                                                    dismissWithFocusClear()
+                                                }
+                                                .padding(horizontal = AuroraSpacing.sm, vertical = AuroraSpacing.xs),
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.accent.copy(alpha = 0.14f)),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Search,
+                                                    contentDescription = null,
+                                                    tint = palette.accent,
+                                                )
+                                            }
+                                            Text(
+                                                text = webSearchLabel,
+                                                style = AuroraTypography.bodyLarge,
+                                                color = palette.onSurface,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1710,6 +2113,7 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
     val currentActionApp = actionTargetApp
     if (currentActionApp != null) {
         val currentActionDisplayLabel = state.settings.effectiveAppLabel(currentActionApp)
+        val isPrivateActionApp = currentActionApp.profileBadge == ProfileBadge.PRIVATE
         AlertDialog(
             onDismissRequest = { actionTargetApp = null },
             title = { Text(currentActionDisplayLabel) },
@@ -1718,15 +2122,17 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                     verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 ) {
-                    ActionSheetRow(stringResource(R.string.quick_action_add_to_home)) {
-                        if (state.settings.desktopLocked) {
-                            onShowMessage(lockedNotice)
-                        } else {
-                            viewModel.addAppToWorkspace(currentActionApp, isTablet) { added ->
-                                onShowMessage(if (added) addedNotice else fullNotice)
+                    if (!isPrivateActionApp) {
+                        ActionSheetRow(stringResource(R.string.quick_action_add_to_home)) {
+                            if (state.settings.desktopLocked) {
+                                onShowMessage(lockedNotice)
+                            } else {
+                                viewModel.addAppToWorkspace(currentActionApp, isTablet) { added ->
+                                    onShowMessage(if (added) addedNotice else fullNotice)
+                                }
                             }
+                            actionTargetApp = null
                         }
-                        actionTargetApp = null
                     }
                     ActionSheetRow(stringResource(R.string.quick_action_rename_app)) {
                         val target = currentActionApp
@@ -1774,12 +2180,16 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                                 viewModel.setAppLocked(target.key, false)
                             }
                         } else {
-                            viewModel.setAppLocked(target.key, true)
+                            if (!viewModel.setAppLocked(target.key, true)) {
+                                onShowMessage(biometricUnavailableLockNotice)
+                            }
                         }
                     }
-                    ActionSheetRow(stringResource(R.string.quick_action_hide_app)) {
-                        viewModel.setAppHidden(currentActionApp.key, true)
-                        actionTargetApp = null
+                    if (!isPrivateActionApp) {
+                        ActionSheetRow(stringResource(R.string.quick_action_hide_app)) {
+                            viewModel.setAppHidden(currentActionApp.key, true)
+                            actionTargetApp = null
+                        }
                     }
                     ActionSheetRow(stringResource(R.string.quick_action_app_info)) {
                         viewModel.openAppInfo(currentActionApp.key)
@@ -1962,7 +2372,9 @@ private fun SwipeableAppSearchResultRow(
     val coroutineScope = rememberCoroutineScope()
     val offsetX = remember(app.key) { Animatable(0f) }
 
-    val actionButtonsWidthDp = if (!app.isSystemApp) 168.dp else 112.dp
+    val canAddToHome = app.profileBadge != ProfileBadge.PRIVATE
+    val buttonCount = 1 + (if (canAddToHome) 1 else 0) + (if (!app.isSystemApp) 1 else 0)
+    val actionButtonsWidthDp = (buttonCount * 56).dp
     val maxSwipePx = with(density) { -actionButtonsWidthDp.toPx() }
     val actionsRevealed by remember(offsetX) { derivedStateOf { offsetX.value < -4f } }
 
@@ -2001,25 +2413,27 @@ private fun SwipeableAppSearchResultRow(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(
-                    onClick = {
-                        onRevealChange(false)
-                        animateRowOffset(0f)
-                        onQuickAction(SpotlightQuickAction.ADD_TO_HOME)
-                    },
-                    modifier = Modifier
-                        .size(AuroraSpacing.minTouchTarget)
-                        .background(palette.accent.copy(alpha = 0.15f), CircleShape)
-                        .auroraFocusRing(CircleShape),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = actionAddLabel,
-                        tint = palette.accent,
-                        modifier = Modifier.size(20.dp),
-                    )
+                if (canAddToHome) {
+                    IconButton(
+                        onClick = {
+                            onRevealChange(false)
+                            animateRowOffset(0f)
+                            onQuickAction(SpotlightQuickAction.ADD_TO_HOME)
+                        },
+                        modifier = Modifier
+                            .size(AuroraSpacing.minTouchTarget)
+                            .background(palette.accent.copy(alpha = 0.15f), CircleShape)
+                            .auroraFocusRing(CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = actionAddLabel,
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(AuroraSpacing.xs))
                 }
-                Spacer(modifier = Modifier.width(AuroraSpacing.xs))
                 IconButton(
                     onClick = {
                         onRevealChange(false)
@@ -2062,12 +2476,14 @@ private fun SwipeableAppSearchResultRow(
             }
         }
 
-        val rowAccessibilityActions = remember(app.isSystemApp, actionAddLabel, actionInfoLabel, actionUninstallLabel) {
+        val rowAccessibilityActions = remember(canAddToHome, app.isSystemApp, actionAddLabel, actionInfoLabel, actionUninstallLabel) {
             buildList {
-                add(CustomAccessibilityAction(actionAddLabel) {
-                    onQuickAction(SpotlightQuickAction.ADD_TO_HOME)
-                    true
-                })
+                if (canAddToHome) {
+                    add(CustomAccessibilityAction(actionAddLabel) {
+                        onQuickAction(SpotlightQuickAction.ADD_TO_HOME)
+                        true
+                    })
+                }
                 add(CustomAccessibilityAction(actionInfoLabel) {
                     onQuickAction(SpotlightQuickAction.APP_INFO)
                     true

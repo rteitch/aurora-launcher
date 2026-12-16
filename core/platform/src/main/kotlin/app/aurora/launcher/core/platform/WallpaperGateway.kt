@@ -1,5 +1,6 @@
 package app.aurora.launcher.core.platform
 
+import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.WallpaperColors
 import android.app.WallpaperManager
@@ -8,12 +9,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.annotation.RequiresApi
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.common.safeSystemCall
@@ -21,8 +25,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 data class HardwareEnvironmentSignals(
     val sdkInt: Int,
@@ -43,6 +49,7 @@ data class SystemWallpaperPreviewInfo(
     val primaryColorArgb: Int? = null,
     val secondaryColorArgb: Int? = null,
     val tertiaryColorArgb: Int? = null,
+    val isLight: Boolean? = null,
 )
 
 data class ExifTransform(
@@ -63,17 +70,26 @@ open class WallpaperGateway(
         private const val CUSTOM_WALLPAPER_PREFIX = "wallpaper_custom_"
         internal const val LIGHT_LUMINANCE_THRESHOLD = 0.22
 
+        private const val EXIF_ORIENTATION_NORMAL = 1
+        private const val EXIF_ORIENTATION_FLIP_HORIZONTAL = 2
+        private const val EXIF_ORIENTATION_ROTATE_180 = 3
+        private const val EXIF_ORIENTATION_FLIP_VERTICAL = 4
+        private const val EXIF_ORIENTATION_TRANSPOSE = 5
+        private const val EXIF_ORIENTATION_ROTATE_90 = 6
+        private const val EXIF_ORIENTATION_TRANSVERSE = 7
+        private const val EXIF_ORIENTATION_ROTATE_270 = 8
+
         /**
          * Maps an EXIF orientation tag to the sequential transform (rotate first, then optional horizontal flip).
          */
         fun resolveExifTransform(orientation: Int): ExifTransform = when (orientation) {
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> ExifTransform(0f, flipHorizontal = true)
-            ExifInterface.ORIENTATION_ROTATE_180 -> ExifTransform(180f, flipHorizontal = false)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> ExifTransform(180f, flipHorizontal = true)
-            ExifInterface.ORIENTATION_TRANSPOSE -> ExifTransform(90f, flipHorizontal = true)
-            ExifInterface.ORIENTATION_ROTATE_90 -> ExifTransform(90f, flipHorizontal = false)
-            ExifInterface.ORIENTATION_TRANSVERSE -> ExifTransform(270f, flipHorizontal = true)
-            ExifInterface.ORIENTATION_ROTATE_270 -> ExifTransform(270f, flipHorizontal = false)
+            EXIF_ORIENTATION_FLIP_HORIZONTAL -> ExifTransform(0f, flipHorizontal = true)
+            EXIF_ORIENTATION_ROTATE_180 -> ExifTransform(180f, flipHorizontal = false)
+            EXIF_ORIENTATION_FLIP_VERTICAL -> ExifTransform(180f, flipHorizontal = true)
+            EXIF_ORIENTATION_TRANSPOSE -> ExifTransform(90f, flipHorizontal = true)
+            EXIF_ORIENTATION_ROTATE_90 -> ExifTransform(90f, flipHorizontal = false)
+            EXIF_ORIENTATION_TRANSVERSE -> ExifTransform(270f, flipHorizontal = true)
+            EXIF_ORIENTATION_ROTATE_270 -> ExifTransform(270f, flipHorizontal = false)
             else -> ExifTransform(0f, flipHorizontal = false)
         }
 
@@ -105,12 +121,14 @@ open class WallpaperGateway(
             primaryColorArgb: Int?,
             secondaryColorArgb: Int?,
             tertiaryColorArgb: Int?,
+            isLight: Boolean? = null,
         ): SystemWallpaperPreviewInfo = SystemWallpaperPreviewInfo(
             isLiveWallpaper = isLiveWallpaper,
             liveWallpaperLabel = liveWallpaperLabel?.trim()?.takeIf { it.isNotEmpty() },
             primaryColorArgb = primaryColorArgb,
             secondaryColorArgb = secondaryColorArgb,
             tertiaryColorArgb = tertiaryColorArgb,
+            isLight = isLight,
         )
     }
 
@@ -168,33 +186,11 @@ open class WallpaperGateway(
                         }
                     } ?: throw IllegalArgumentException("Unable to read selected image")
 
-                    val exifOrientation = runCatching {
-                        ExifInterface(tempFile.absolutePath).getAttributeInt(
-                            ExifInterface.TAG_ORIENTATION,
-                            ExifInterface.ORIENTATION_NORMAL,
-                        )
-                    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
-                    require(bounds.outWidth > 0 && bounds.outHeight > 0) {
-                        "Unsupported image format"
+                    val oriented = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        decodeOrientedWallpaperApi28(tempFile)
+                    } else {
+                        decodeOrientedWallpaperLegacy(tempFile)
                     }
-
-                    var sampleSize = 1
-                    while (max(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > MAX_DECODE_DIMENSION) {
-                        sampleSize *= 2
-                    }
-
-                    val decoded = BitmapFactory.decodeFile(
-                        tempFile.absolutePath,
-                        BitmapFactory.Options().apply {
-                            inSampleSize = sampleSize
-                            inPreferredConfig = Bitmap.Config.RGB_565
-                        },
-                    ) ?: throw IllegalArgumentException("Failed to decode wallpaper image")
-
-                    val oriented = applyExifOrientation(decoded, exifOrientation)
                     val isLightBackdrop: Boolean
                     val targetName = "${CUSTOM_WALLPAPER_PREFIX}${System.currentTimeMillis()}.jpg"
                     val destination = File(ctx.filesDir, targetName)
@@ -251,24 +247,74 @@ open class WallpaperGateway(
         }.getOrNull() ?: false
     }
 
-    open fun readSystemWallpaperIsLight(): Boolean? {
-        val ctx = context ?: return null
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
-        return safeSystemCall {
-            val wm = WallpaperManager.getInstance(ctx)
-            val colors = wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM) ?: return@safeSystemCall null
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (colors.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT) != 0
-            } else {
-                computeRelativeLuminance(colors.primaryColor.toArgb()) >= LIGHT_LUMINANCE_THRESHOLD
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun decodeOrientedWallpaperApi28(file: File): Bitmap {
+        val source = ImageDecoder.createSource(file)
+        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            val rawW = info.size.width
+            val rawH = info.size.height
+            require(rawW > 0 && rawH > 0) { "Unsupported image format" }
+            val maxSide = max(rawW, rawH)
+            if (maxSide > MAX_DECODE_DIMENSION) {
+                val scale = MAX_DECODE_DIMENSION.toFloat() / maxSide.toFloat()
+                decoder.setTargetSize(
+                    (rawW * scale).roundToInt().coerceAtLeast(1),
+                    (rawH * scale).roundToInt().coerceAtLeast(1),
+                )
             }
-        }.getOrNull()
+            // Software allocator is required for luminance pixel sampling and JPEG compression.
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.isMutableRequired = false
+        }
     }
 
-    open fun readSystemWallpaperPreviewInfo(): SystemWallpaperPreviewInfo {
-        val ctx = context ?: return SystemWallpaperPreviewInfo()
-        val wm = safeSystemCall { WallpaperManager.getInstance(ctx) }.getOrNull()
-            ?: return SystemWallpaperPreviewInfo()
+    private fun decodeOrientedWallpaperLegacy(file: File): Bitmap {
+        val exifOrientation = readLegacyExifOrientation(file.absolutePath)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) {
+            "Unsupported image format"
+        }
+
+        var sampleSize = 1
+        while (max(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > MAX_DECODE_DIMENSION) {
+            sampleSize *= 2
+        }
+
+        val decoded = BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            },
+        ) ?: throw IllegalArgumentException("Failed to decode wallpaper image")
+        return applyExifOrientation(decoded, exifOrientation)
+    }
+
+    @SuppressLint("ExifInterface")
+    private fun readLegacyExifOrientation(path: String): Int = runCatching {
+        android.media.ExifInterface(path).getAttributeInt(
+            android.media.ExifInterface.TAG_ORIENTATION,
+            EXIF_ORIENTATION_NORMAL,
+        )
+    }.getOrDefault(EXIF_ORIENTATION_NORMAL)
+
+    @RequiresApi(Build.VERSION_CODES.O_MR1)
+    private fun resolveIsLightFromColors(colors: WallpaperColors?): Boolean? {
+        if (colors == null) return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (colors.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT) != 0
+        } else {
+            computeRelativeLuminance(colors.primaryColor.toArgb()) >= LIGHT_LUMINANCE_THRESHOLD
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O_MR1)
+    private fun buildPreviewFromColorsApi27(
+        ctx: Context,
+        wm: WallpaperManager,
+        colors: WallpaperColors?,
+    ): SystemWallpaperPreviewInfo {
         val wallpaperInfo = safeSystemCall { wm.wallpaperInfo }.getOrNull()
         val isLive = wallpaperInfo != null
         val liveLabel = if (wallpaperInfo != null) {
@@ -278,33 +324,92 @@ open class WallpaperGateway(
         } else {
             null
         }
-        val colors = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            safeSystemCall { wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM) }.getOrNull()
-        } else {
-            null
-        }
-        val primaryArgb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            safeSystemCall { colors?.primaryColor?.toArgb() }.getOrNull()
-        } else {
-            null
-        }
-        val secondaryArgb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            safeSystemCall { colors?.secondaryColor?.toArgb() }.getOrNull()
-        } else {
-            null
-        }
-        val tertiaryArgb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            safeSystemCall { colors?.tertiaryColor?.toArgb() }.getOrNull()
-        } else {
-            null
-        }
+        val primaryArgb = safeSystemCall { colors?.primaryColor?.toArgb() }.getOrNull()
+        val secondaryArgb = safeSystemCall { colors?.secondaryColor?.toArgb() }.getOrNull()
+        val tertiaryArgb = safeSystemCall { colors?.tertiaryColor?.toArgb() }.getOrNull()
+        val isLight = safeSystemCall { resolveIsLightFromColors(colors) }.getOrNull()
         return buildSystemWallpaperPreviewInfo(
             isLiveWallpaper = isLive,
             liveWallpaperLabel = liveLabel,
             primaryColorArgb = primaryArgb,
             secondaryColorArgb = secondaryArgb,
             tertiaryColorArgb = tertiaryArgb,
+            isLight = isLight,
         )
+    }
+
+    open fun readSystemWallpaperIsLight(): Boolean? {
+        val ctx = context ?: return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
+        return safeSystemCall {
+            val wm = WallpaperManager.getInstance(ctx)
+            val colors = wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM)
+            resolveIsLightFromColors(colors)
+        }.getOrNull()
+    }
+
+    open fun readSystemWallpaperPreviewInfo(): SystemWallpaperPreviewInfo {
+        val ctx = context ?: return SystemWallpaperPreviewInfo()
+        val wm = safeSystemCall { WallpaperManager.getInstance(ctx) }.getOrNull()
+            ?: return SystemWallpaperPreviewInfo()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            val colors = safeSystemCall { wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM) }.getOrNull()
+            return buildPreviewFromColorsApi27(ctx, wm, colors)
+        }
+        val wallpaperInfo = safeSystemCall { wm.wallpaperInfo }.getOrNull()
+        val isLive = wallpaperInfo != null
+        val liveLabel = if (wallpaperInfo != null) {
+            safeSystemCall {
+                wallpaperInfo.loadLabel(ctx.packageManager)?.toString()
+            }.getOrNull()
+        } else {
+            null
+        }
+        return buildSystemWallpaperPreviewInfo(
+            isLiveWallpaper = isLive,
+            liveWallpaperLabel = liveLabel,
+            primaryColorArgb = null,
+            secondaryColorArgb = null,
+            tertiaryColorArgb = null,
+            isLight = null,
+        )
+    }
+
+    open fun observeSystemWallpaperColors(
+        onChanged: (SystemWallpaperPreviewInfo, Boolean?) -> Unit,
+    ): AutoCloseable {
+        val ctx = context ?: return AutoCloseable { }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
+            return AutoCloseable { }
+        }
+        return observeSystemWallpaperColorsApi27(ctx, onChanged)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O_MR1)
+    private fun observeSystemWallpaperColorsApi27(
+        ctx: Context,
+        onChanged: (SystemWallpaperPreviewInfo, Boolean?) -> Unit,
+    ): AutoCloseable {
+        val wm = safeSystemCall { WallpaperManager.getInstance(ctx) }.getOrNull()
+            ?: return AutoCloseable { }
+        val handler = safeSystemCall { Handler(Looper.getMainLooper()) }.getOrNull()
+            ?: return AutoCloseable { }
+        val listener = WallpaperManager.OnColorsChangedListener { colors, which ->
+            if ((which and WallpaperManager.FLAG_SYSTEM) == 0) return@OnColorsChangedListener
+            val preview = buildPreviewFromColorsApi27(ctx, wm, colors)
+            onChanged(preview, preview.isLight)
+        }
+        val registered = safeSystemCall {
+            wm.addOnColorsChangedListener(listener, handler)
+            true
+        }.getOrNull() ?: false
+        if (!registered) return AutoCloseable { }
+        val closed = AtomicBoolean(false)
+        return AutoCloseable {
+            if (closed.compareAndSet(false, true)) {
+                safeSystemCall { wm.removeOnColorsChangedListener(listener) }
+            }
+        }
     }
 
     open fun createSystemWallpaperPickerIntent(): Intent = Intent(Intent.ACTION_SET_WALLPAPER)

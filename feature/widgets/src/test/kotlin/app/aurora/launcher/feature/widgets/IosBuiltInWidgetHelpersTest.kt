@@ -2,9 +2,13 @@ package app.aurora.launcher.feature.widgets
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.format.TextStyle
+import java.util.Locale
 
 class IosBuiltInWidgetHelpersTest {
 
@@ -39,7 +43,12 @@ class IosBuiltInWidgetHelpersTest {
 
     @Test
     fun `worldClockCityCode daytime check and hour offset format accurately`() {
-        assertEquals("LOC", worldClockCityCode("Asia/Jakarta", "Asia/Jakarta"))
+        // Local zone shows real city abbreviation (not hardcoded "LOC").
+        assertEquals("JKT", worldClockCityCode("Asia/Jakarta", "Asia/Jakarta"))
+        assertEquals("TYO", worldClockCityCode("Asia/Tokyo", "Asia/Tokyo"))
+        assertEquals("MAN", worldClockCityCode("Asia/Manila", "Asia/Manila"))
+        assertEquals("CHI", worldClockCityCode("America/Chicago", "America/Chicago"))
+        assertNotEquals("LOC", worldClockCityCode("Asia/Jakarta", "Asia/Jakarta"))
         assertEquals("TYO", worldClockCityCode("Asia/Tokyo", "Asia/Jakarta"))
         assertEquals("LDN", worldClockCityCode("Europe/London", "Asia/Jakarta"))
         assertEquals("NYC", worldClockCityCode("America/New_York", "Asia/Jakarta"))
@@ -103,5 +112,67 @@ class IosBuiltInWidgetHelpersTest {
         assertEquals(1, computePhotoInSampleSize(1080, 1080, 1080))
         assertEquals(2, computePhotoInSampleSize(1920, 1080, 1080))
         assertEquals(4, computePhotoInSampleSize(4032, 3024, 1080))
+    }
+
+    @Test
+    fun `focus timer monotonic elapsedRealtime deadline computes exact remaining seconds`() {
+        val startElapsedMs = 50_000L
+        val endElapsedMs = computeFocusTimerEndElapsedRealtimeMs(startElapsedMs, 1500)
+        assertEquals(1_550_000L, endElapsedMs)
+        assertEquals(startElapsedMs, computeFocusTimerEndElapsedRealtimeMs(startElapsedMs, -10))
+
+        // 10 minutes elapsed during screen-off / Doze / swipe -> exactly 15 minutes left.
+        assertEquals(900, computeFocusTimerRemainingSeconds(endElapsedMs, startElapsedMs + 600_000L))
+        // Ceil rounding preserves fractional second transitions cleanly.
+        assertEquals(10, computeFocusTimerRemainingSeconds(20_000L, 10_000L))
+        assertEquals(10, computeFocusTimerRemainingSeconds(20_000L, 10_999L))
+        assertEquals(9, computeFocusTimerRemainingSeconds(20_000L, 11_000L))
+        assertEquals(1, computeFocusTimerRemainingSeconds(20_000L, 19_999L))
+        // Past deadline clamps cleanly to zero.
+        assertEquals(0, computeFocusTimerRemainingSeconds(20_000L, 20_000L))
+        assertEquals(0, computeFocusTimerRemainingSeconds(20_000L, 99_999L))
+    }
+
+    @Test
+    fun `calendar weekday headers derive localized narrow labels Sunday first`() {
+        assertEquals(
+            listOf("S", "M", "T", "W", "T", "F", "S"),
+            narrowWeekdayHeadersSundayFirst(Locale.US),
+        )
+
+        val indonesian = Locale("id", "ID")
+        val idHeaders = narrowWeekdayHeadersSundayFirst(indonesian)
+        assertEquals(7, idHeaders.size)
+        assertTrue(idHeaders.all { it.isNotBlank() })
+        assertEquals(DayOfWeek.SUNDAY.getDisplayName(TextStyle.NARROW, indonesian), idHeaders[0])
+        assertEquals(DayOfWeek.WEDNESDAY.getDisplayName(TextStyle.NARROW, indonesian), idHeaders[3])
+        assertEquals(DayOfWeek.FRIDAY.getDisplayName(TextStyle.NARROW, indonesian), idHeaders[5])
+    }
+
+    @Test
+    fun `countdown safeLocalDateFromEpochDay guards corrupt extreme epoch days`() {
+        val today = LocalDate.of(2026, 12, 15).toEpochDay()
+        val maxDate = safeLocalDateFromEpochDay(Long.MAX_VALUE)
+        val minDate = safeLocalDateFromEpochDay(Long.MIN_VALUE)
+        assertEquals(9999, maxDate.year)
+        assertEquals(1, minDate.year)
+        assertTrue(resolveCountdownTargetEpochDay(Long.MAX_VALUE, today) <= maxDate.toEpochDay())
+        assertTrue(resolveCountdownTargetEpochDay(Long.MIN_VALUE, today) >= minDate.toEpochDay())
+    }
+
+    @Test
+    fun `notes max visible rows adapts to height and font scale and photo decode buckets stay bounded`() {
+        assertEquals(0, computeNotesMaxVisibleRows(availableHeightDp = 120f, totalNotes = 0))
+        val normalRows = computeNotesMaxVisibleRows(availableHeightDp = 110f, totalNotes = 10, fontScale = 1.0f)
+        val largeFontRows = computeNotesMaxVisibleRows(availableHeightDp = 110f, totalNotes = 10, fontScale = 1.6f)
+        val tallRows = computeNotesMaxVisibleRows(availableHeightDp = 280f, totalNotes = 10, fontScale = 1.0f)
+        assertTrue(normalRows in 1..4)
+        assertTrue(largeFontRows <= normalRows)
+        assertTrue(tallRows > normalRows)
+
+        assertEquals(420, bucketWidgetPhotoDecodePx(360))
+        assertEquals(640, bucketWidgetPhotoDecodePx(520))
+        assertEquals(840, bucketWidgetPhotoDecodePx(760))
+        assertEquals(1080, bucketWidgetPhotoDecodePx(1200))
     }
 }

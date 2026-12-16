@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -32,6 +33,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -125,6 +127,8 @@ class LauncherActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
+        // Keep window pixel format permanently translucent to prevent cold-start surface flips and black flashes on wallpaper switch.
+        window.setFormat(PixelFormat.TRANSLUCENT)
         super.onCreate(savedInstanceState)
 
         setContent {
@@ -179,9 +183,7 @@ private fun LauncherShell(
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-    val hasSystemAppWidgets = remember(state.workspace) {
-        workspaceHasSystemAppWidgets(state.workspace)
-    }
+    val hasSystemAppWidgets = state.hasSystemAppWidgets
     LaunchedEffect(hasSystemAppWidgets) {
         onWorkspaceHasWidgetsChanged(hasSystemAppWidgets)
     }
@@ -255,11 +257,16 @@ private fun LauncherShell(
     val biometricRequest by viewModel.biometricPromptFlow.collectAsStateWithLifecycle()
     LaunchedEffect(biometricRequest) {
         val req = biometricRequest ?: return@LaunchedEffect
-        val authenticated = biometricAuthGatewayProvider.get().authenticate(
-            activity = activity,
-            title = req.title,
-            subtitle = req.subtitle,
-        )
+        val gateway = biometricAuthGatewayProvider.get()
+        val authenticated = if (gateway.isAuthenticationAvailable()) {
+            gateway.authenticate(
+                activity = activity,
+                title = req.title,
+                subtitle = req.subtitle,
+            )
+        } else {
+            true
+        }
         val matchedEntry = when (val target = req.target) {
             is LaunchTarget.Component -> state.catalogByKey[target.key]
             else -> state.catalogByKey.values.firstOrNull { it.key.packageName == target.packageName }
@@ -373,8 +380,11 @@ private fun LauncherShell(
                 !isOnAppLibraryPage,
         )
 
+        var previousWallpaperStyle by remember { mutableStateOf<WallpaperStyle?>(null) }
         LaunchedEffect(state.settings.wallpaperStyle) {
-            if (isSystemWallpaper) {
+            val prev = previousWallpaperStyle
+            previousWallpaperStyle = state.settings.wallpaperStyle
+            if (prev != null && prev != WallpaperStyle.SYSTEM_WALLPAPER && isSystemWallpaper) {
                 viewModel.refreshSystemWallpaperPolarity()
             }
         }
@@ -432,18 +442,17 @@ private fun LauncherShell(
 
             val lastAppliedWindowBg = remember { arrayOfNulls<Pair<Boolean, Int>>(1) }
             val backgroundArgb = palette.background.toArgb()
-            LaunchedEffect(showSystemWallpaper, backgroundArgb) {
+            LaunchedEffect(state.isReady, showSystemWallpaper, backgroundArgb) {
+                if (!state.isReady) return@LaunchedEffect
                 val target = showSystemWallpaper to backgroundArgb
                 if (lastAppliedWindowBg[0] == target) return@LaunchedEffect
                 lastAppliedWindowBg[0] = target
                 val win = activity.window
                 if (showSystemWallpaper) {
-                    win.setFormat(PixelFormat.TRANSLUCENT)
                     win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
                     win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
                 } else {
                     win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-                    win.setFormat(PixelFormat.OPAQUE)
                     win.setBackgroundDrawable(ColorDrawable(backgroundArgb))
                 }
             }
@@ -452,6 +461,27 @@ private fun LauncherShell(
                 val pages = state.workspace?.pages.orEmpty()
                 val visible = pages.count { it.id.value !in state.settings.hiddenPageIds }
                 visible.coerceAtLeast(1)
+            }
+            var attachedWindowToken by remember(view) {
+                mutableStateOf(view.windowToken ?: activity.window?.decorView?.windowToken)
+            }
+            DisposableEffect(view) {
+                val attachListener = object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) {
+                        attachedWindowToken = v.windowToken ?: activity.window?.decorView?.windowToken
+                    }
+
+                    override fun onViewDetachedFromWindow(v: View) {
+                        attachedWindowToken = null
+                    }
+                }
+                view.addOnAttachStateChangeListener(attachListener)
+                if (view.isAttachedToWindow) {
+                    attachedWindowToken = view.windowToken ?: activity.window?.decorView?.windowToken
+                }
+                onDispose {
+                    view.removeOnAttachStateChangeListener(attachListener)
+                }
             }
             LaunchedEffect(
                 showSystemWallpaper,
@@ -467,23 +497,31 @@ private fun LauncherShell(
                     }
                 }
             }
-            val systemWallpaperWindowToken = view.windowToken ?: activity.window?.decorView?.windowToken
             LaunchedEffect(
                 showSystemWallpaper,
                 state.settings.wallpaperParallaxEnabled,
                 visibleSystemWallpaperPages,
-                systemWallpaperWindowToken,
+                attachedWindowToken,
             ) {
                 if (!showSystemWallpaper) return@LaunchedEffect
+                val token = attachedWindowToken ?: return@LaunchedEffect
                 val parallaxEnabled = state.settings.wallpaperParallaxEnabled
                 var lastDispatched = Float.NaN
                 snapshotFlow { wallpaperParallaxState.floatValue }.collect { rawFraction ->
                     val normalizedOffset = ((rawFraction + 1f) * 0.5f).coerceIn(0f, 1f)
-                    if (!lastDispatched.isFinite() || abs(normalizedOffset - lastDispatched) >= 0.002f) {
-                        val token = view.windowToken ?: activity.window?.decorView?.windowToken
-                        if (token != null) {
-                            lastDispatched = normalizedOffset
-                            withContext(Dispatchers.IO) {
+                    val isInitialDispatch = !lastDispatched.isFinite()
+                    if (isInitialDispatch || abs(normalizedOffset - lastDispatched) >= 0.002f) {
+                        lastDispatched = normalizedOffset
+                        withContext(Dispatchers.IO) {
+                            if (isInitialDispatch) {
+                                SystemWallpaperParallax.dispatchOffset(
+                                    context = activity,
+                                    windowToken = token,
+                                    pageCount = visibleSystemWallpaperPages,
+                                    parallaxFraction = normalizedOffset,
+                                    parallaxEnabled = parallaxEnabled,
+                                )
+                            } else {
                                 SystemWallpaperParallax.dispatchOffsetOnly(
                                     context = activity,
                                     windowToken = token,
@@ -704,6 +742,7 @@ private fun LauncherShell(
                                 onLongPressEnterEdit = onEnterEdit,
                                 modifier = mod,
                                 onShowMessage = viewModel::showMessage,
+                                onWidgetConfigured = viewModel::markWidgetConfigured,
                                 suggestedApps = state.suggestedApps,
                                 iconLoader = viewModel.iconLoader,
                                 iconPackPackage = state.settings.selectedIconPackPackage,
@@ -719,6 +758,7 @@ private fun LauncherShell(
                                 onUpdateWorldClockZones = viewModel::updateWorldClockZones,
                                 onUpdateCountdownWidget = viewModel::updateCountdownWidget,
                                 onUpdatePhotoWidget = viewModel::updatePhotoWidget,
+                                customAppLabels = state.settings.customAppLabels,
                             )
                         },
                         widgetStackSlot = { stack, isEditMode, isDragging, onEnterEdit, mod ->
@@ -741,6 +781,7 @@ private fun LauncherShell(
                                 onLongPressEnterEdit = onEnterEdit,
                                 modifier = mod,
                                 onShowMessage = viewModel::showMessage,
+                                onWidgetConfigured = viewModel::markWidgetConfigured,
                                 onReorderStack = viewModel::reorderWidgetStack,
                                 onUnstackWidget = { stackId, childWidgetId ->
                                     viewModel.unstackWidget(
@@ -765,6 +806,7 @@ private fun LauncherShell(
                                 onUpdateWorldClockZones = viewModel::updateWorldClockZones,
                                 onUpdateCountdownWidget = viewModel::updateCountdownWidget,
                                 onUpdatePhotoWidget = viewModel::updatePhotoWidget,
+                                customAppLabels = state.settings.customAppLabels,
                             )
                         },
                         appLibrarySlot = {
@@ -821,6 +863,8 @@ private fun LauncherShell(
                     viewModel.closeOverlay()
                 }
             }
+            val homeGridLockedNotice = resources.getString(R.string.home_grid_locked_notice)
+            val biometricUnavailableLockNotice = resources.getString(R.string.biometric_unavailable_lock_notice)
             FolderOverlayModal(
                 folder = activeFolder,
                 catalogByKey = state.catalogByKey,
@@ -833,17 +877,33 @@ private fun LauncherShell(
                 iconPackPackage = state.settings.selectedIconPackPackage,
                 iconLoader = viewModel.iconLoader,
                 onDismiss = viewModel::closeOverlay,
-                onRenameFolder = viewModel::renameFolder,
-                onAppClick = launchHandler,
-                onRemoveChildFromFolder = viewModel::removeChildFromFolder,
-                onSortAlphabetically = { folderId ->
-                    viewModel.sortFolderAlphabetically(folderId)
-                    viewModel.showMessage(resources.getString(R.string.folder_sorted_notice))
+                onRenameFolder = { folderId, title ->
+                    if (state.settings.desktopLocked) {
+                        viewModel.showMessage(homeGridLockedNotice)
+                    } else {
+                        viewModel.renameFolder(folderId, title)
+                    }
                 },
-                onAddAppsToFolder = if (state.settings.desktopLocked) {
-                    null
-                } else {
-                    { folderId, components ->
+                onAppClick = launchHandler,
+                onRemoveChildFromFolder = { childItemId ->
+                    if (state.settings.desktopLocked) {
+                        viewModel.showMessage(homeGridLockedNotice)
+                    } else {
+                        viewModel.removeChildFromFolder(childItemId)
+                    }
+                },
+                onSortAlphabetically = { folderId ->
+                    if (state.settings.desktopLocked) {
+                        viewModel.showMessage(homeGridLockedNotice)
+                    } else {
+                        viewModel.sortFolderAlphabetically(folderId)
+                        viewModel.showMessage(resources.getString(R.string.folder_sorted_notice))
+                    }
+                },
+                onAddAppsToFolder = { folderId, components ->
+                    if (state.settings.desktopLocked) {
+                        viewModel.showMessage(homeGridLockedNotice)
+                    } else {
                         viewModel.addAppsToFolder(folderId, components) { added ->
                             if (added > 0) {
                                 viewModel.showMessage(
@@ -856,7 +916,13 @@ private fun LauncherShell(
                 iconOverrides = state.iconOverrides,
                 onOpenAppInfo = viewModel::openAppInfo,
                 onToggleAppHidden = viewModel::setAppHidden,
-                onToggleAppLocked = viewModel::setAppLocked,
+                onToggleAppLocked = { key, locked ->
+                    viewModel.setAppLocked(
+                        key = key,
+                        locked = locked,
+                        unavailableNotice = biometricUnavailableLockNotice,
+                    )
+                },
                 onShareApp = { key, label ->
                     viewModel.shareApp(
                         key = key,
@@ -880,6 +946,8 @@ private fun LauncherShell(
                 onRenameApp = viewModel::setCustomAppLabel,
                 onOpenIconSettings = viewModel::openIconSettings,
                 onAppClickWithBounds = launchWithBoundsHandler,
+                desktopLocked = state.settings.desktopLocked,
+                isBiometricAvailable = state.isBiometricAvailable,
             )
 
             val activeSpotlight = state.overlay as? ShellOverlay.Spotlight
@@ -944,6 +1012,8 @@ private fun LauncherShell(
                 worldClockZones = state.settings.worldClockZones,
                 countdownWidget = state.settings.countdownWidget,
                 photoWidget = state.settings.photoWidget,
+                customAppLabels = state.settings.customAppLabels,
+                hasSystemAppWidgets = hasSystemAppWidgets,
             )
 
             SettingsOverlay(

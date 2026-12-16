@@ -181,6 +181,9 @@ object AppLibraryClassifier {
     ): LibraryGroup {
         if (userOverride != null) return userOverride
 
+        val normalizedPkg = packageName.lowercase(Locale.ROOT)
+        (exactPackageMap[packageName] ?: exactPackageMapLower[normalizedPkg])?.let { return it }
+
         when (systemCategory) {
             CATEGORY_GAME -> return LibraryGroup.GAMES
             CATEGORY_SOCIAL -> return LibraryGroup.SOCIAL
@@ -191,8 +194,14 @@ object AppLibraryClassifier {
             CATEGORY_ACCESSIBILITY -> return LibraryGroup.UTILITIES
         }
 
-        val normalizedPkg = packageName.lowercase(Locale.ROOT)
-        (exactPackageMap[packageName] ?: exactPackageMapLower[normalizedPkg])?.let { return it }
+        val segments = normalizedPkg.split('.', '_', '-')
+        val hasStoreSegment = segments.any { seg ->
+            seg == "store" || seg == "stores" || seg == "storefront" || seg == "onlinestore"
+        }
+        val hasFileSegment = segments.any { seg ->
+            seg == "file" || seg == "files" || seg == "myfiles" ||
+                seg.startsWith("file") || seg.contains("filemanager") || seg.contains("fileexplorer")
+        }
 
         when {
             normalizedPkg.contains(".game") || normalizedPkg.startsWith("com.supercell.") ||
@@ -212,7 +221,7 @@ object AppLibraryClassifier {
             normalizedPkg == "com.palmstore" || normalizedPkg.startsWith("com.palmstore.") ->
                 return LibraryGroup.UTILITIES
 
-            normalizedPkg.contains("shop") || normalizedPkg.contains("store") && !normalizedPkg.contains("vending") ||
+            normalizedPkg.contains("shop") || (hasStoreSegment && !normalizedPkg.contains("vending")) ||
                 normalizedPkg.contains("ecommerce") ->
                 return LibraryGroup.SHOPPING
 
@@ -230,7 +239,7 @@ object AppLibraryClassifier {
                 return LibraryGroup.SOCIAL
 
             normalizedPkg.contains("settings") || normalizedPkg.contains("calculator") ||
-                normalizedPkg.contains("clock") || normalizedPkg.contains("file") ||
+                normalizedPkg.contains("clock") || hasFileSegment ||
                 normalizedPkg.contains("browser") || normalizedPkg.contains("chrome") ||
                 normalizedPkg.contains("dialer") || normalizedPkg.contains("caller") ||
                 normalizedPkg.contains("recorder") || normalizedPkg.startsWith("com.itel.") ->
@@ -293,8 +302,12 @@ object AppLibraryClassifier {
     fun sectionInitial(label: String, locale: Locale = Locale.getDefault()): String {
         val key = buildSortKey(label, locale)
         val first = key.firstOrNull() ?: return "#"
-        return if (first.isLetter()) {
-            first.toString().uppercase(locale)
+        val upper = when (first) {
+            '\u0131' -> 'I'
+            else -> first.uppercaseChar()
+        }
+        return if (upper in 'A'..'Z') {
+            upper.toString()
         } else {
             "#"
         }

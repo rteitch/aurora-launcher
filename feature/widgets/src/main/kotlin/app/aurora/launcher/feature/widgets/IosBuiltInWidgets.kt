@@ -8,10 +8,13 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.BatteryManager
@@ -20,11 +23,13 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.format.DateFormat as AndroidDateFormat
+import android.util.LruCache
 import android.view.KeyEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -112,6 +117,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -141,6 +147,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -167,6 +174,7 @@ import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
+import app.aurora.launcher.core.designsystem.LocalAuroraSystemClockBattery
 import app.aurora.launcher.core.designsystem.R as DesignR
 import app.aurora.launcher.core.designsystem.SquircleShape
 import app.aurora.launcher.core.designsystem.auroraFocusRing
@@ -178,14 +186,17 @@ import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.PhotoWidgetConfig
 import app.aurora.launcher.core.model.QuickNoteItem
 import app.aurora.launcher.core.platform.DefaultAppResolver
+import app.aurora.launcher.core.platform.DefaultAppRole
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.rememberAppIcon
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -195,6 +206,7 @@ import java.time.temporal.IsoFields
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -320,8 +332,8 @@ internal fun resolveWorldClockZoneIds(
     return padded
 }
 
-internal fun worldClockCityCode(zoneId: String, localZoneId: String): String {
-    if (zoneId == localZoneId) return "LOC"
+internal fun worldClockCityCode(zoneId: String, @Suppress("UNUSED_PARAMETER") localZoneId: String): String {
+    // The local zone gets its real city abbreviation (JKT, not LOC); the UI marks it with an accent dot.
     return when (zoneId) {
         "Asia/Tokyo" -> "TYO"
         "Europe/London" -> "LDN"
@@ -358,6 +370,37 @@ internal fun formatWorldClockHourOffset(targetOffsetSeconds: Int, localOffsetSec
     }
 }
 
+internal fun computeFocusTimerRemainingSeconds(endElapsedRealtimeMs: Long, nowElapsedRealtimeMs: Long): Int =
+    ceil((endElapsedRealtimeMs - nowElapsedRealtimeMs) / 1000.0).toInt().coerceAtLeast(0)
+
+internal fun computeFocusTimerEndElapsedRealtimeMs(nowElapsedRealtimeMs: Long, remainingSeconds: Int): Long =
+    nowElapsedRealtimeMs + remainingSeconds.coerceAtLeast(0) * 1000L
+
+internal fun narrowWeekdayHeadersSundayFirst(locale: Locale): List<String> =
+    listOf(
+        DayOfWeek.SUNDAY,
+        DayOfWeek.MONDAY,
+        DayOfWeek.TUESDAY,
+        DayOfWeek.WEDNESDAY,
+        DayOfWeek.THURSDAY,
+        DayOfWeek.FRIDAY,
+        DayOfWeek.SATURDAY,
+    ).map { it.getDisplayName(java.time.format.TextStyle.NARROW, locale) }
+
+internal fun computeNotesMaxVisibleRows(
+    availableHeightDp: Float,
+    totalNotes: Int,
+    fontScale: Float = 1f,
+): Int {
+    if (totalNotes <= 0) return 0
+    val safeScale = fontScale.coerceIn(0.85f, 2.0f)
+    val rowHeightDp = max(17f, 15f * safeScale) + 11f
+    val allRowsFit = (availableHeightDp / rowHeightDp).toInt()
+    if (allRowsFit >= totalNotes) return totalNotes
+    val overflowFooterDp = 12f * safeScale + 10f
+    return ((availableHeightDp - overflowFooterDp) / rowHeightDp).toInt().coerceIn(1, totalNotes)
+}
+
 internal fun formatFocusTimerSeconds(remainingSeconds: Int): String {
     val safe = remainingSeconds.coerceAtLeast(0)
     val minutes = safe / 60
@@ -375,8 +418,19 @@ internal fun nextFocusTimerPresetMinutes(currentMinutes: Int): Int {
     return if (idx < 0) FocusTimerPresetMinutes.first() else FocusTimerPresetMinutes[(idx + 1) % FocusTimerPresetMinutes.size]
 }
 
-internal fun resolveCountdownTargetEpochDay(configuredEpochDay: Long, todayEpochDay: Long): Long =
-    if (configuredEpochDay == 0L) todayEpochDay + 14L else configuredEpochDay
+private const val MIN_SAFE_COUNTDOWN_EPOCH_DAY = -719_162L // 0001-01-01
+private const val MAX_SAFE_COUNTDOWN_EPOCH_DAY = 2_932_896L // 9999-12-31
+
+internal fun clampCountdownEpochDay(epochDay: Long): Long =
+    epochDay.coerceIn(MIN_SAFE_COUNTDOWN_EPOCH_DAY, MAX_SAFE_COUNTDOWN_EPOCH_DAY)
+
+internal fun safeLocalDateFromEpochDay(epochDay: Long): LocalDate =
+    LocalDate.ofEpochDay(clampCountdownEpochDay(epochDay))
+
+internal fun resolveCountdownTargetEpochDay(configuredEpochDay: Long, todayEpochDay: Long): Long {
+    val raw = if (configuredEpochDay == 0L) todayEpochDay + 14L else configuredEpochDay
+    return clampCountdownEpochDay(raw)
+}
 
 internal fun computeCountdownDayDelta(configuredEpochDay: Long, todayEpochDay: Long): Long =
     resolveCountdownTargetEpochDay(configuredEpochDay, todayEpochDay) - todayEpochDay
@@ -410,6 +464,7 @@ internal fun IosBuiltInWidgetSurface(
     iconLoader: IconCacheAndLoader? = null,
     iconPackPackage: String? = null,
     iconOverrides: Map<ComponentKey, IconOverrideSpec> = emptyMap(),
+    customAppLabels: Map<String, String> = emptyMap(),
     quickNotes: List<QuickNoteItem> = emptyList(),
     onLaunchApp: (ComponentKey, android.graphics.Rect?) -> Unit = { _, _ -> },
     onToggleQuickNote: (String) -> Unit = {},
@@ -460,6 +515,7 @@ internal fun IosBuiltInWidgetSurface(
             iconLoader = iconLoader,
             iconPackPackage = iconPackPackage,
             iconOverrides = iconOverrides,
+            customAppLabels = customAppLabels,
             onLaunchApp = onLaunchApp,
             onLongClick = onLongClick,
             modifier = modifier,
@@ -690,6 +746,11 @@ private fun rememberIosClockSnapshot(
     isPreview: Boolean,
 ): IosClockSnapshot {
     var snapshot by remember { mutableStateOf(captureClockSnapshot(context)) }
+    val shared = LocalAuroraSystemClockBattery.current?.value
+    if (shared != null) {
+        // Single launcher-wide ticker: derive the snapshot instead of registering another receiver.
+        return remember(context, shared.epochMinute, shared.refreshNonce) { captureClockSnapshot(context) }
+    }
     if (isPreview) return snapshot
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1079,6 +1140,10 @@ private fun rememberIosCalendarDate(
     isPreview: Boolean,
 ): LocalDate {
     var today by remember { mutableStateOf(LocalDate.now()) }
+    val shared = LocalAuroraSystemClockBattery.current?.value
+    if (shared != null) {
+        return remember(shared.epochDay, shared.epochMinute, shared.refreshNonce) { LocalDate.now() }
+    }
     if (isPreview) return today
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1096,6 +1161,7 @@ private fun rememberIosCalendarDate(
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 when (intent?.action) {
                     Intent.ACTION_DATE_CHANGED,
+                    Intent.ACTION_TIME_TICK,
                     Intent.ACTION_TIME_CHANGED,
                     Intent.ACTION_TIMEZONE_CHANGED,
                     -> refreshDate()
@@ -1104,6 +1170,7 @@ private fun rememberIosCalendarDate(
         }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_TICK)
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }
@@ -1216,8 +1283,6 @@ private fun launchCalendarApp(context: Context) {
         tryStartWidgetActivity(context, directIntent)
     }
 }
-
-private val WeekdayHeadersSundayFirst = listOf("S", "M", "T", "W", "T", "F", "S")
 
 @Composable
 fun IosCalendarWidget(
@@ -1500,6 +1565,8 @@ private fun IosCalendarMonthGrid(
 ) {
     val palette = AuroraTheme.palette
     val weeks = remember(cells) { cells.chunked(7) }
+    val locale = Locale.getDefault()
+    val weekdayHeaders = remember(locale) { narrowWeekdayHeadersSundayFirst(locale) }
 
     BoxWithConstraints(modifier = modifier) {
         val rowCount = (weeks.size + 1).coerceAtLeast(2)
@@ -1525,7 +1592,7 @@ private fun IosCalendarMonthGrid(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                WeekdayHeadersSundayFirst.forEachIndexed { idx, letter ->
+                weekdayHeaders.forEachIndexed { idx, letter ->
                     val isWeekend = idx == 0 || idx == 6
                     Box(
                         contentAlignment = Alignment.Center,
@@ -1673,23 +1740,47 @@ private fun rememberIosDeviceTelemetry(
     isPreview: Boolean,
     needsSystemStats: Boolean,
 ): IosDeviceTelemetry {
+    val shared = if (isPreview) null else LocalAuroraSystemClockBattery.current?.value
+    val useShared = shared != null
     var telemetry by remember {
-        val sticky = runCatching {
-            ContextCompat.registerReceiver(
-                context,
-                null,
-                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
-                ContextCompat.RECEIVER_NOT_EXPORTED,
+        when {
+            // Static preview values: no Binder/StatFs IPC inside the widget picker.
+            isPreview -> mutableStateOf(
+                IosDeviceTelemetry(
+                    batteryPercent = 85,
+                    isCharging = false,
+                    ramFreeFraction = 0.62f,
+                    ramFreeLabel = "4.8 GB",
+                    storageFreeFraction = 0.54f,
+                    storageFreeLabel = "64 GB",
+                    memoryReady = true,
+                ),
             )
-        }.getOrNull()
-        mutableStateOf(parseBatteryFromIntent(sticky, IosDeviceTelemetry()))
+            shared != null -> mutableStateOf(
+                IosDeviceTelemetry(
+                    batteryPercent = shared.batteryPercent,
+                    isCharging = shared.isCharging,
+                ),
+            )
+            else -> {
+                val sticky = runCatching {
+                    ContextCompat.registerReceiver(
+                        context,
+                        null,
+                        IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                        ContextCompat.RECEIVER_NOT_EXPORTED,
+                    )
+                }.getOrNull()
+                mutableStateOf(parseBatteryFromIntent(sticky, IosDeviceTelemetry()))
+            }
+        }
     }
 
     var onStartRefreshEpoch by remember { mutableIntStateOf(0) }
 
     if (!isPreview) {
         val lifecycleOwner = LocalLifecycleOwner.current
-        DisposableEffect(context, lifecycleOwner) {
+        DisposableEffect(context, lifecycleOwner, useShared) {
             val mainHandler = Handler(Looper.getMainLooper())
             var registered = false
             var lifecycleActive = false
@@ -1706,17 +1797,18 @@ private fun rememberIosDeviceTelemetry(
 
             val registerRunnable = Runnable {
                 if (registered || !lifecycleActive) return@Runnable
-                val sticky = runCatching {
-                    ContextCompat.registerReceiver(
-                        context,
-                        receiver,
-                        filter,
-                        ContextCompat.RECEIVER_NOT_EXPORTED,
-                    )
-                }.getOrNull()
-                registered = true
-                val updated = parseBatteryFromIntent(sticky, telemetry)
-                if (updated != telemetry) telemetry = updated
+                if (!useShared) {
+                    val sticky = runCatching {
+                        ContextCompat.registerReceiver(
+                            context,
+                            receiver,
+                            filter,
+                            ContextCompat.RECEIVER_NOT_EXPORTED,
+                        ).also { registered = true }
+                    }.getOrNull()
+                    val updated = parseBatteryFromIntent(sticky, telemetry)
+                    if (updated != telemetry) telemetry = updated
+                }
                 onStartRefreshEpoch += 1
             }
 
@@ -1753,8 +1845,10 @@ private fun rememberIosDeviceTelemetry(
         }
     }
 
-    LaunchedEffect(needsSystemStats, onStartRefreshEpoch) {
-        if (!needsSystemStats) return@LaunchedEffect
+    LaunchedEffect(needsSystemStats, onStartRefreshEpoch, isPreview) {
+        if (!needsSystemStats || isPreview) return@LaunchedEffect
+        // ON_START bumps the epoch right after composition, so skip the redundant epoch-0 IO pass.
+        if (onStartRefreshEpoch == 0) return@LaunchedEffect
         val (ramFrac, ramLabel, storagePair) = withContext(Dispatchers.IO) {
             readMemoryAndStorageOffMain(context)
         }
@@ -1767,7 +1861,13 @@ private fun rememberIosDeviceTelemetry(
         )
     }
 
-    return telemetry
+    if (shared == null) return telemetry
+    val sharedPercent = shared.batteryPercent ?: telemetry.batteryPercent
+    return telemetry.copy(
+        batteryPercent = sharedPercent,
+        isCharging = shared.isCharging,
+        isFull = shared.isCharging && sharedPercent == 100,
+    )
 }
 
 private fun launchBatterySettings(context: Context) {
@@ -2080,6 +2180,7 @@ fun IosAppSuggestionsWidget(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
     isPreview: Boolean = false,
+    customAppLabels: Map<String, String> = emptyMap(),
 ) {
     val palette = AuroraTheme.palette
     val cdText = stringResource(R.string.ios_widget_suggestions_cd)
@@ -2205,18 +2306,24 @@ fun IosAppSuggestionsWidget(
                                         .fillMaxHeight(),
                                 ) {
                                     if (app != null) {
-                                        IosSuggestedAppTile(
-                                            app = app,
-                                            iconSize = iconSize,
-                                            showLabel = showLabels,
-                                            isEditMode = isEditMode,
-                                            isPreview = isPreview,
-                                            iconLoader = iconLoader,
-                                            iconPackPackage = iconPackPackage,
-                                            overrideSpec = iconOverrides[app.key],
-                                            onLaunchApp = onLaunchApp,
-                                            onLongClick = onLongClick,
-                                        )
+                                        key(app.key) {
+                                            IosSuggestedAppTile(
+                                                app = app,
+                                                label = customAppLabels[app.key.asCompactKey()]
+                                                    ?.trim()
+                                                    ?.takeIf { it.isNotEmpty() }
+                                                    ?: app.label,
+                                                iconSize = iconSize,
+                                                showLabel = showLabels,
+                                                isEditMode = isEditMode,
+                                                isPreview = isPreview,
+                                                iconLoader = iconLoader,
+                                                iconPackPackage = iconPackPackage,
+                                                overrideSpec = iconOverrides[app.key],
+                                                onLaunchApp = onLaunchApp,
+                                                onLongClick = onLongClick,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2232,6 +2339,7 @@ fun IosAppSuggestionsWidget(
 @Composable
 private fun IosSuggestedAppTile(
     app: AppEntry,
+    label: String,
     iconSize: Dp,
     showLabel: Boolean,
     isEditMode: Boolean,
@@ -2259,14 +2367,18 @@ private fun IosSuggestedAppTile(
             key = app.key,
             iconPackPackage = iconPackPackage,
             overrideSpec = overrideSpec,
-            sizePx = IconCacheAndLoader.DEFAULT_ICON_SIZE_PX,
+            sizePx = if (isPreview) {
+                IconCacheAndLoader.MINI_ICON_SIZE_PX
+            } else {
+                IconCacheAndLoader.DEFAULT_ICON_SIZE_PX
+            },
         )
     } else {
         null
     }
 
-    val initial = remember(app.label) {
-        app.label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "A"
+    val initial = remember(label) {
+        label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "A"
     }
 
     Column(
@@ -2283,7 +2395,7 @@ private fun IosSuggestedAppTile(
                             interactionSource = interactionSource,
                             indication = null,
                             role = Role.Button,
-                            onClickLabel = app.label,
+                            onClickLabel = label,
                             onClick = {
                                 val rect = coordsRef.value
                                     ?.takeIf { it.isAttached }
@@ -2305,7 +2417,7 @@ private fun IosSuggestedAppTile(
                 },
             )
             .semantics {
-                if (!isPreview) contentDescription = app.label
+                if (!isPreview) contentDescription = label
             },
     ) {
         Box(
@@ -2341,7 +2453,7 @@ private fun IosSuggestedAppTile(
         if (showLabel) {
             Spacer(Modifier.height(3.dp))
             Text(
-                text = app.label,
+                text = label,
                 style = AuroraTypography.labelSmall.copy(
                     fontSize = 10.sp,
                     lineHeight = 12.sp,
@@ -2388,10 +2500,16 @@ fun IosNotesWidget(
     val titleText = stringResource(R.string.ios_widget_notes_title)
     val addNoteCd = stringResource(R.string.ios_widget_notes_add_cd)
 
-    val maxVisibleRows = when {
-        isPreview -> if (spanY >= 3) 4 else 2
-        spanY >= 3 -> 7
-        else -> 3
+    val fontScale = LocalConfiguration.current.fontScale
+    val bodyClickModifier = if (!isEditMode && !isPreview) {
+        Modifier.combinedClickable(
+            role = Role.Button,
+            onClickLabel = addNoteCd,
+            onClick = { showNotesDialog = true },
+            onLongClick = onLongClick,
+        )
+    } else {
+        Modifier
     }
 
     IosWidgetCardShell(
@@ -2455,32 +2573,30 @@ fun IosNotesWidget(
             }
 
             // Clean ruled notes body
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .then(bodyClickModifier)
                     .padding(
                         horizontal = if (isPreview) 10.dp else 16.dp,
                         vertical = if (isPreview) 5.dp else 7.dp,
                     ),
             ) {
+                val maxVisibleRows = if (isPreview) {
+                    if (spanY >= 3) 4 else 2
+                } else {
+                    computeNotesMaxVisibleRows(
+                        availableHeightDp = maxHeight.value,
+                        totalNotes = quickNotes.size,
+                        fontScale = fontScale,
+                    )
+                }
+                Column(modifier = Modifier.fillMaxSize()) {
                 if (quickNotes.isEmpty()) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (!isEditMode && !isPreview) {
-                                    Modifier.combinedClickable(
-                                        role = Role.Button,
-                                        onClickLabel = addNoteCd,
-                                        onClick = { showNotesDialog = true },
-                                        onLongClick = onLongClick,
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            ),
+                        modifier = Modifier.fillMaxSize(),
                     ) {
                         Text(
                             text = stringResource(R.string.ios_widget_notes_empty_hint),
@@ -2498,14 +2614,16 @@ fun IosNotesWidget(
                     val overflowCount = (quickNotes.size - displayedNotes.size).coerceAtLeast(0)
 
                     displayedNotes.forEachIndexed { index, note ->
-                        IosNoteRowItem(
-                            note = note,
-                            checkGold = checkGold,
-                            compact = isPreview,
-                            interactive = !isEditMode && !isPreview,
-                            onToggle = { onToggleQuickNote(note.id) },
-                            onLongClick = onLongClick,
-                        )
+                        key(note.id) {
+                            IosNoteRowItem(
+                                note = note,
+                                checkGold = checkGold,
+                                compact = isPreview,
+                                interactive = !isEditMode && !isPreview,
+                                onToggle = { onToggleQuickNote(note.id) },
+                                onLongClick = onLongClick,
+                            )
+                        }
                         if (index < displayedNotes.lastIndex || overflowCount > 0) {
                             Box(
                                 modifier = Modifier
@@ -2517,7 +2635,6 @@ fun IosNotesWidget(
                     }
 
                     if (overflowCount > 0) {
-                        Spacer(Modifier.height(3.dp))
                         Text(
                             text = stringResource(R.string.ios_widget_notes_more_count, overflowCount),
                             style = AuroraTypography.labelSmall.copy(
@@ -2526,15 +2643,26 @@ fun IosNotesWidget(
                             ),
                             color = checkGold,
                             maxLines = 1,
-                            modifier = Modifier.then(
-                                if (!isEditMode && !isPreview) {
-                                    Modifier.clickable(role = Role.Button) { showNotesDialog = true }
-                                } else {
-                                    Modifier
-                                },
-                            ),
+                            modifier = Modifier
+                                .then(
+                                    if (!isEditMode && !isPreview) {
+                                        Modifier.combinedClickable(
+                                            role = Role.Button,
+                                            onClick = { showNotesDialog = true },
+                                            onLongClick = onLongClick,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .padding(
+                                    top = if (isPreview) 2.dp else 4.dp,
+                                    bottom = if (isPreview) 0.dp else 4.dp,
+                                    end = if (isPreview) 0.dp else 8.dp,
+                                ),
                         )
                     }
+                }
                 }
             }
         }
@@ -2649,7 +2777,7 @@ private fun IosQuickNotesDialog(
     val isCompactLandscape = configuration.screenWidthDp > configuration.screenHeightDp &&
         configuration.screenHeightDp < 500
     val maxListHeight = (configuration.screenHeightDp * 0.42f).coerceIn(120f, 320f).dp
-    var draftText by remember { mutableStateOf("") }
+    var draftText by rememberSaveable { mutableStateOf("") }
     val checkGold = if (palette.isDark) Color(0xFFF2B705) else Color(0xFFB57C00)
     val deleteCd = stringResource(R.string.ios_widget_notes_delete_cd)
     val completedCount = remember(quickNotes) { quickNotes.count { it.completed } }
@@ -2763,6 +2891,7 @@ private fun IosQuickNotesDialog(
                             .verticalScroll(rememberScrollState()),
                     ) {
                         quickNotes.forEach { note ->
+                          key(note.id) {
                             val rowShape = RoundedCornerShape(AuroraRadii.input)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2830,6 +2959,7 @@ private fun IosQuickNotesDialog(
                                     )
                                 }
                             }
+                          }
                         }
                     }
                 }
@@ -2857,6 +2987,10 @@ private fun rememberIosWorldClockNow(
     isPreview: Boolean,
 ): ZonedDateTime {
     var now by remember { mutableStateOf(ZonedDateTime.now()) }
+    val shared = LocalAuroraSystemClockBattery.current?.value
+    if (shared != null) {
+        return remember(shared.epochMinute, shared.refreshNonce) { ZonedDateTime.now() }
+    }
     if (isPreview) return now
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -2941,6 +3075,7 @@ private data class WorldClockCitySlot(
     val minute: Int,
     val isDaytime: Boolean,
     val formattedDigital: String,
+    val meridiem: String,
     val offsetLabel: String,
 )
 
@@ -2959,18 +3094,19 @@ fun IosWorldClockWidget(
     val palette = AuroraTheme.palette
     val now = rememberIosWorldClockNow(context = context, isPreview = isPreview)
     val locale = Locale.getDefault()
-    val is24Hour = remember(context) {
+    val is24Hour = remember(context, now) {
         runCatching { AndroidDateFormat.is24HourFormat(context) }.getOrDefault(true)
     }
     val timeFormatter = remember(is24Hour, locale) {
         DateTimeFormatter.ofPattern(if (is24Hour) "HH:mm" else "h:mm", locale)
     }
+    val meridiemFormatter = remember(locale) { DateTimeFormatter.ofPattern("a", locale) }
     val localZoneId = now.zone.id
     val localOffsetSeconds = now.offset.totalSeconds
     val zoneIds = remember(worldClockZones, localZoneId) {
         resolveWorldClockZoneIds(worldClockZones, localZoneId)
     }
-    val citySlots = remember(now, zoneIds, timeFormatter) {
+    val citySlots = remember(now, zoneIds, timeFormatter, meridiemFormatter, is24Hour) {
         zoneIds.map { id ->
             val zoned = runCatching { now.withZoneSameInstant(ZoneId.of(id)) }.getOrDefault(now)
             WorldClockCitySlot(
@@ -2980,6 +3116,7 @@ fun IosWorldClockWidget(
                 minute = zoned.minute,
                 isDaytime = isWorldClockDaytime(zoned.hour),
                 formattedDigital = zoned.format(timeFormatter),
+                meridiem = if (is24Hour) "" else zoned.format(meridiemFormatter).uppercase(locale),
                 offsetLabel = formatWorldClockHourOffset(zoned.offset.totalSeconds, localOffsetSeconds),
             )
         }
@@ -3006,10 +3143,11 @@ fun IosWorldClockWidget(
             val availW = maxWidth
             val availH = maxHeight
             if (isWide) {
-                val dialSize = minOf(availH * 0.56f, (availW / 4f) - if (isPreview) 4.dp else 8.dp)
-                    .coerceIn(24.dp, 68.dp)
-                val codeSp = if (isPreview || availH < 94.dp) 8.5.sp else 11.5.sp
-                val offsetSp = if (isPreview || availH < 94.dp) 7.5.sp else 10.sp
+                val isTightWide = isPreview || availH < 94.dp || availW < 270.dp
+                val dialSize = minOf(availH * 0.54f, (availW / 4f) - if (isTightWide) 6.dp else 10.dp)
+                    .coerceIn(22.dp, 68.dp)
+                val codeSp = if (isTightWide) 8.5.sp else 11.5.sp
+                val offsetSp = if (isTightWide) 7.5.sp else 9.5.sp
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceEvenly,
@@ -3019,7 +3157,9 @@ fun IosWorldClockWidget(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = if (isTightWide) 1.dp else 2.dp),
                         ) {
                             IosMiniWorldClockDial(
                                 hour24 = slot.hour24,
@@ -3028,43 +3168,41 @@ fun IosWorldClockWidget(
                                 modifier = Modifier.size(dialSize),
                             )
                             Spacer(Modifier.height(if (isPreview) 3.dp else 6.dp))
-                            Text(
-                                text = slot.code,
-                                style = AuroraTypography.labelMedium.copy(
-                                    fontSize = codeSp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.4.sp,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                color = palette.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip,
+                            val isLocalSlot = slot.zoneId == localZoneId
+                            WorldClockCodeLabel(
+                                code = slot.code,
+                                isLocal = isLocalSlot,
+                                fontSize = codeSp,
+                                letterSpacing = 0.4.sp,
+                                isDark = palette.isDark,
+                                textColor = palette.onSurface,
                             )
                             Text(
                                 text = slot.offsetLabel,
                                 style = AuroraTypography.labelSmall.copy(
                                     fontSize = offsetSp,
+                                    lineHeight = (offsetSp.value * 1.2f).sp,
                                     fontWeight = FontWeight.Medium,
                                     fontFeatureSettings = "tnum",
                                 ),
-                                color = if (slot.zoneId == localZoneId) {
+                                color = if (isLocalSlot) {
                                     if (palette.isDark) IosClockOrange else IosClockOrangeLightText
                                 } else {
                                     palette.onSurfaceSecondary
                                 },
                                 maxLines = 1,
                                 softWrap = false,
-                                overflow = TextOverflow.Clip,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
             } else {
-                val dialSize = (availH * 0.34f).coerceIn(24.dp, 46.dp)
-                val codeSp = if (isPreview || availH < 96.dp) 9.sp else 12.sp
-                val offsetSp = if (isPreview || availH < 96.dp) 7.5.sp else 10.sp
-                val timeSp = if (isPreview || availH < 96.dp) 12.sp else 16.sp
+                val isTightSquare = isPreview || availH < 96.dp || availW < 130.dp
+                val dialSize = minOf(availH * 0.34f, availW * 0.28f).coerceIn(22.dp, 46.dp)
+                val codeSp = if (isTightSquare) 9.sp else 12.sp
+                val offsetSp = if (isTightSquare) 7.5.sp else 9.5.sp
+                val timeSp = if (isTightSquare) 12.sp else 15.5.sp
                 val ruleColor = palette.outline.copy(alpha = 0.22f)
                 val dualSlots = citySlots.take(2)
                 Column(
@@ -3074,7 +3212,7 @@ fun IosWorldClockWidget(
                     dualSlots.forEachIndexed { idx, slot ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(if (isPreview) 5.dp else 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isTightSquare) 4.dp else 8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f),
@@ -3089,43 +3227,60 @@ fun IosWorldClockWidget(
                                 verticalArrangement = Arrangement.Center,
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text(
-                                    text = if (slot.zoneId == localZoneId && !isPreview) localLabel else slot.code,
-                                    style = AuroraTypography.labelMedium.copy(
-                                        fontSize = codeSp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.3.sp,
-                                    ),
-                                    color = palette.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                val isLocalSlot = slot.zoneId == localZoneId
+                                WorldClockCodeLabel(
+                                    code = slot.code,
+                                    isLocal = isLocalSlot,
+                                    fontSize = codeSp,
+                                    letterSpacing = 0.3.sp,
+                                    isDark = palette.isDark,
+                                    textColor = palette.onSurface,
+                                    centered = false,
                                 )
                                 Text(
                                     text = slot.offsetLabel,
                                     style = AuroraTypography.labelSmall.copy(
                                         fontSize = offsetSp,
+                                        lineHeight = (offsetSp.value * 1.2f).sp,
                                         fontWeight = FontWeight.Medium,
                                         fontFeatureSettings = "tnum",
                                     ),
-                                    color = if (slot.zoneId == localZoneId) {
+                                    color = if (isLocalSlot) {
                                         if (palette.isDark) IosClockOrange else IosClockOrangeLightText
                                     } else {
                                         palette.onSurfaceSecondary
                                     },
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Text(
-                                text = slot.formattedDigital,
-                                style = AuroraTypography.titleSmall.copy(
-                                    fontSize = timeSp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                color = palette.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = slot.formattedDigital,
+                                    style = AuroraTypography.titleSmall.copy(
+                                        fontSize = timeSp,
+                                        lineHeight = (timeSp.value * 1.1f).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = palette.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                if (slot.meridiem.isNotEmpty()) {
+                                    Text(
+                                        text = slot.meridiem,
+                                        style = AuroraTypography.labelSmall.copy(
+                                            fontSize = (offsetSp.value).sp,
+                                            lineHeight = (offsetSp.value * 1.1f).sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = palette.onSurfaceSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
                         }
                         if (idx == 0 && dualSlots.size > 1) {
                             Box(
@@ -3154,6 +3309,46 @@ fun IosWorldClockWidget(
                 launchClockApp(context)
             },
             onDismiss = { showCityDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun WorldClockCodeLabel(
+    code: String,
+    isLocal: Boolean,
+    fontSize: TextUnit,
+    letterSpacing: TextUnit,
+    isDark: Boolean,
+    textColor: Color,
+    centered: Boolean = true,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
+    ) {
+        if (isLocal) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(if (isDark) IosClockOrange else IosClockOrangeLightText),
+            )
+            Spacer(Modifier.width(3.dp))
+        }
+        Text(
+            text = code,
+            style = AuroraTypography.labelMedium.copy(
+                fontSize = fontSize,
+                lineHeight = (fontSize.value * 1.2f).sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = letterSpacing,
+                fontFeatureSettings = "tnum",
+            ),
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -3367,22 +3562,98 @@ private val AuroraPhotoStarCoords = listOf(
     Triple(0.91f, 0.10f, 1.2f),
 )
 
-private fun decodeWidgetPhotoOffMain(path: String): ImageBitmap? = runCatching {
+private const val WIDGET_PHOTO_CACHE_MAX_BYTES = 5 * 1024 * 1024
+
+private val WidgetPhotoBitmapCache = object : LruCache<String, ImageBitmap>(WIDGET_PHOTO_CACHE_MAX_BYTES) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        (value.width * value.height * 4).coerceAtLeast(1)
+}
+
+internal fun bucketWidgetPhotoDecodePx(rawMaxPx: Int): Int = when {
+    rawMaxPx <= 0 -> 512
+    rawMaxPx <= 420 -> 420
+    rawMaxPx <= 640 -> 640
+    rawMaxPx <= 840 -> 840
+    else -> MAX_WIDGET_PHOTO_DIMENSION_PX
+}
+
+private fun deleteWidgetPhotoFileIfOwned(context: Context, path: String?) {
+    if (path.isNullOrBlank()) return
+    runCatching {
+        val photosDir = File(context.filesDir, "widget_photos").canonicalFile
+        val candidate = File(path).canonicalFile
+        if (candidate.parentFile == photosDir && candidate.isFile) {
+            candidate.delete()
+        }
+    }
+}
+
+private fun decodeWidgetPhotoOffMain(
+    path: String,
+    updatedAtEpochMs: Long,
+    maxDecodePx: Int,
+): ImageBitmap? = runCatching {
+    val safeMaxPx = maxDecodePx.coerceIn(256, MAX_WIDGET_PHOTO_DIMENSION_PX)
+    val cacheKey = "$path|$updatedAtEpochMs|$safeMaxPx"
+    WidgetPhotoBitmapCache.get(cacheKey)?.let { return@runCatching it }
+
     val file = File(path)
     if (!file.isFile || file.length() <= 0L) return@runCatching null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.absolutePath, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-    val sampleSize = computePhotoInSampleSize(bounds.outWidth, bounds.outHeight, MAX_WIDGET_PHOTO_DIMENSION_PX)
+    val sampleSize = computePhotoInSampleSize(bounds.outWidth, bounds.outHeight, safeMaxPx)
     val decoded = BitmapFactory.decodeFile(
         file.absolutePath,
         BitmapFactory.Options().apply { inSampleSize = sampleSize },
     ) ?: return@runCatching null
-    decoded.asImageBitmap()
+    val imageBitmap = decoded.asImageBitmap()
+    WidgetPhotoBitmapCache.put(cacheKey, imageBitmap)
+    imageBitmap
 }.getOrNull()
 
+private fun decodeImportedPhotoBitmap(tempFile: File): Bitmap? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val decodedViaImageDecoder = runCatching {
+            val source = ImageDecoder.createSource(tempFile)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val srcW = info.size.width
+                val srcH = info.size.height
+                val longest = max(srcW, srcH)
+                if (longest > MAX_WIDGET_PHOTO_DIMENSION_PX && srcW > 0 && srcH > 0) {
+                    val ratio = MAX_WIDGET_PHOTO_DIMENSION_PX.toFloat() / longest.toFloat()
+                    val targetW = (srcW * ratio).roundToInt().coerceAtLeast(1)
+                    val targetH = (srcH * ratio).roundToInt().coerceAtLeast(1)
+                    decoder.setTargetSize(targetW, targetH)
+                }
+            }
+        }.getOrNull()
+        if (decodedViaImageDecoder != null) return decodedViaImageDecoder
+    }
+
+    val orientation = runCatching {
+        ExifInterface(tempFile.absolutePath).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    val sampleSize = computePhotoInSampleSize(bounds.outWidth, bounds.outHeight, MAX_WIDGET_PHOTO_DIMENSION_PX)
+    val decoded = BitmapFactory.decodeFile(
+        tempFile.absolutePath,
+        BitmapFactory.Options().apply { inSampleSize = sampleSize },
+    ) ?: return null
+
+    return applyWidgetPhotoExif(decoded, orientation)
+}
+
 private fun importWidgetPhotoFromUriOffMain(context: Context, uri: Uri): String? = runCatching {
-    val tempFile = File(context.cacheDir, "ios_photo_widget_staging.tmp")
+    val tempFile = File(context.cacheDir, "ios_photo_widget_staging_${System.currentTimeMillis()}.tmp")
     try {
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(tempFile).use { output ->
@@ -3400,24 +3671,7 @@ private fun importWidgetPhotoFromUriOffMain(context: Context, uri: Uri): String?
             }
         } ?: return@runCatching null
 
-        val orientation = runCatching {
-            ExifInterface(tempFile.absolutePath).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL,
-            )
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-
-        val sampleSize = computePhotoInSampleSize(bounds.outWidth, bounds.outHeight, MAX_WIDGET_PHOTO_DIMENSION_PX)
-        val decoded = BitmapFactory.decodeFile(
-            tempFile.absolutePath,
-            BitmapFactory.Options().apply { inSampleSize = sampleSize },
-        ) ?: return@runCatching null
-
-        val oriented = applyWidgetPhotoExif(decoded, orientation)
+        val oriented = decodeImportedPhotoBitmap(tempFile) ?: return@runCatching null
         val longest = max(oriented.width, oriented.height)
         val finalBitmap = if (longest > MAX_WIDGET_PHOTO_DIMENSION_PX) {
             val ratio = MAX_WIDGET_PHOTO_DIMENSION_PX.toFloat() / longest.toFloat()
@@ -3431,8 +3685,9 @@ private fun importWidgetPhotoFromUriOffMain(context: Context, uri: Uri): String?
         }
 
         val targetDir = File(context.filesDir, "widget_photos").apply { mkdirs() }
-        val targetFile = File(targetDir, "ios_photo_widget.jpg")
-        val stagingOut = File(targetDir, "ios_photo_widget.jpg.tmp")
+        val fileStamp = System.currentTimeMillis()
+        val targetFile = File(targetDir, "widget_photo_${fileStamp}.jpg")
+        val stagingOut = File(targetDir, "widget_photo_${fileStamp}.jpg.tmp")
         try {
             FileOutputStream(stagingOut).use { out ->
                 val ok = finalBitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
@@ -3445,6 +3700,13 @@ private fun importWidgetPhotoFromUriOffMain(context: Context, uri: Uri): String?
                 stagingOut.copyTo(targetFile, overwrite = true)
                 stagingOut.delete()
             }
+            // Remove older photos inside our private widget_photos folder to avoid storage bloat.
+            targetDir.listFiles()?.forEach { existing ->
+                if (existing.isFile && existing.absolutePath != targetFile.absolutePath) {
+                    runCatching { existing.delete() }
+                }
+            }
+            WidgetPhotoBitmapCache.evictAll()
             targetFile.absolutePath
         } finally {
             if (!finalBitmap.isRecycled) {
@@ -3514,19 +3776,6 @@ fun IosPhotosWidget(
     val cdText = stringResource(DesignR.string.ios_widget_photos_title)
 
     var showPhotoDialog by remember { mutableStateOf(false) }
-    var photoReloadEpoch by remember { mutableIntStateOf(0) }
-    var decodedPhoto by remember(photoWidget.imagePath) { mutableStateOf<ImageBitmap?>(null) }
-
-    LaunchedEffect(photoWidget.imagePath, isPreview, photoReloadEpoch) {
-        val path = photoWidget.imagePath?.trim()
-        if (isPreview || path.isNullOrEmpty()) {
-            decodedPhoto = null
-            return@LaunchedEffect
-        }
-        decodedPhoto = withContext(Dispatchers.IO) {
-            decodeWidgetPhotoOffMain(path)
-        }
-    }
 
     val legibilityScrim = remember {
         Brush.verticalGradient(
@@ -3545,7 +3794,38 @@ fun IosPhotosWidget(
         onLongClick = onLongClick,
         modifier = modifier,
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val density = LocalDensity.current
+            val maxDecodePx = remember(maxWidth, maxHeight, density) {
+                val rawPx = with(density) { maxOf(maxWidth.roundToPx(), maxHeight.roundToPx()) }
+                bucketWidgetPhotoDecodePx(rawPx)
+            }
+            val photoPath = photoWidget.imagePath?.trim().takeIf { !it.isNullOrEmpty() }
+            val cacheKey = if (!isPreview && photoPath != null) {
+                "$photoPath|${photoWidget.updatedAtEpochMs}|$maxDecodePx"
+            } else {
+                null
+            }
+            var decodedPhoto by remember(cacheKey) {
+                mutableStateOf(cacheKey?.let { WidgetPhotoBitmapCache.get(it) })
+            }
+
+            LaunchedEffect(photoWidget.imagePath, photoWidget.updatedAtEpochMs, maxDecodePx, isPreview) {
+                val path = photoWidget.imagePath?.trim()
+                if (isPreview || path.isNullOrEmpty()) {
+                    decodedPhoto = null
+                    return@LaunchedEffect
+                }
+                val loaded = withContext(Dispatchers.IO) {
+                    decodeWidgetPhotoOffMain(
+                        path = path,
+                        updatedAtEpochMs = photoWidget.updatedAtEpochMs,
+                        maxDecodePx = maxDecodePx,
+                    )
+                }
+                decodedPhoto = loaded
+            }
+
             val img = decodedPhoto
             if (img != null && !isPreview) {
                 Image(
@@ -3606,7 +3886,6 @@ fun IosPhotosWidget(
     if (showPhotoDialog && !isPreview) {
         IosPhotosConfigDialog(
             initialConfig = photoWidget,
-            onPhotoSaved = { photoReloadEpoch += 1 },
             onSave = { updated ->
                 onUpdatePhotoWidget(updated)
                 showPhotoDialog = false
@@ -3737,7 +4016,6 @@ private fun AuroraScenicPhotoArtwork(modifier: Modifier = Modifier) {
 @Composable
 private fun IosPhotosConfigDialog(
     initialConfig: PhotoWidgetConfig,
-    onPhotoSaved: () -> Unit,
     onSave: (PhotoWidgetConfig) -> Unit,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -3761,11 +4039,11 @@ private fun IosPhotosConfigDialog(
             isImporting = false
             if (savedPath != null) {
                 draftImagePath = savedPath
-                onPhotoSaved()
                 onSave(
                     PhotoWidgetConfig(
                         imagePath = savedPath,
                         caption = draftCaption.trim(),
+                        updatedAtEpochMs = System.currentTimeMillis(),
                     ),
                 )
             } else {
@@ -3775,7 +4053,7 @@ private fun IosPhotosConfigDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isImporting) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
         containerColor = palette.surface,
         modifier = Modifier
@@ -3801,6 +4079,8 @@ private fun IosPhotosConfigDialog(
                             mediaPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                             )
+                        }.onFailure {
+                            onShowMessage(context.getString(DesignR.string.ios_widget_photos_picker_unavailable))
                         }
                     },
                     enabled = !isImporting,
@@ -3829,11 +4109,17 @@ private fun IosPhotosConfigDialog(
                 if (!draftImagePath.isNullOrBlank()) {
                     OutlinedButton(
                         onClick = {
+                            val previousPath = draftImagePath
                             draftImagePath = null
+                            scope.launch(Dispatchers.IO) {
+                                deleteWidgetPhotoFileIfOwned(context, previousPath)
+                                WidgetPhotoBitmapCache.evictAll()
+                            }
                             onSave(
                                 PhotoWidgetConfig(
                                     imagePath = null,
                                     caption = draftCaption.trim(),
+                                    updatedAtEpochMs = System.currentTimeMillis(),
                                 ),
                             )
                         },
@@ -3855,6 +4141,7 @@ private fun IosPhotosConfigDialog(
                 OutlinedTextField(
                     value = draftCaption,
                     onValueChange = { draftCaption = it.take(60) },
+                    enabled = !isImporting,
                     label = {
                         Text(
                             text = stringResource(DesignR.string.ios_widget_photos_caption_hint),
@@ -3875,7 +4162,10 @@ private fun IosPhotosConfigDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                enabled = !isImporting,
+                onClick = onDismiss,
+            ) {
                 Text(
                     text = stringResource(DesignR.string.action_cancel),
                     color = palette.onSurfaceSecondary,
@@ -3890,6 +4180,11 @@ private fun IosPhotosConfigDialog(
                         PhotoWidgetConfig(
                             imagePath = draftImagePath,
                             caption = draftCaption.trim(),
+                            updatedAtEpochMs = if (draftImagePath != initialConfig.imagePath) {
+                                System.currentTimeMillis()
+                            } else {
+                                initialConfig.updatedAtEpochMs
+                            },
                         ),
                     )
                 },
@@ -3908,16 +4203,30 @@ private fun IosPhotosConfigDialog(
 // 8. iOS MEDIA CONTROLS WIDGET (2x2 & 4x2)
 // ============================================================================
 
-private fun readIsMusicActive(context: Context): Boolean = runCatching {
-    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    am?.isMusicActive == true
+private fun hasMediaPlaybackUsage(configs: List<AudioPlaybackConfiguration>?): Boolean =
+    configs.orEmpty().any { cfg ->
+        val usage = cfg.audioAttributes.usage
+        usage == AudioAttributes.USAGE_MEDIA ||
+            usage == AudioAttributes.USAGE_GAME ||
+            usage == AudioAttributes.USAGE_UNKNOWN
+    }
+
+private fun readIsMusicActive(
+    context: Context,
+    configs: List<AudioPlaybackConfiguration>? = null,
+): Boolean = runCatching {
+    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching false
+    if (!am.isMusicActive) return@runCatching false
+    val activeConfigs = configs ?: runCatching { am.activePlaybackConfigurations }.getOrNull()
+    if (activeConfigs.isNullOrEmpty()) true else hasMediaPlaybackUsage(activeConfigs)
 }.getOrDefault(false)
 
 private fun dispatchMediaKey(context: Context, keyCode: Int) {
     runCatching {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching
-        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        val now = SystemClock.uptimeMillis()
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
     }
 }
 
@@ -3961,18 +4270,57 @@ fun IosMediaControlsWidget(
     var isMusicActive by remember {
         mutableStateOf(if (isPreview) false else readIsMusicActive(context))
     }
+    val probeJobRef = remember { WidgetPlainRef<Job?>(null) }
 
     if (!isPreview) {
         val lifecycleOwner = LocalLifecycleOwner.current
         DisposableEffect(context, lifecycleOwner) {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val mainHandler = Handler(Looper.getMainLooper())
+            var callbackRegistered = false
+
+            val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+                override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                    val active = readIsMusicActive(context, configs)
+                    if (isMusicActive != active) {
+                        isMusicActive = active
+                    }
+                }
+            }
+
+            fun startObserving() {
+                if (!callbackRegistered && audioManager != null) {
+                    runCatching {
+                        audioManager.registerAudioPlaybackCallback(playbackCallback, mainHandler)
+                        callbackRegistered = true
+                    }
+                }
+                isMusicActive = readIsMusicActive(context)
+            }
+
+            fun stopObserving() {
+                probeJobRef.value?.cancel()
+                probeJobRef.value = null
+                if (callbackRegistered && audioManager != null) {
+                    runCatching { audioManager.unregisterAudioPlaybackCallback(playbackCallback) }
+                    callbackRegistered = false
+                }
+            }
+
             val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    isMusicActive = readIsMusicActive(context)
+                when (event) {
+                    Lifecycle.Event.ON_START -> startObserving()
+                    Lifecycle.Event.ON_STOP -> stopObserving()
+                    else -> Unit
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                startObserving()
+            }
             onDispose {
                 lifecycleOwner.lifecycle.removeObserver(observer)
+                stopObserving()
             }
         }
     }
@@ -4002,8 +4350,11 @@ fun IosMediaControlsWidget(
         if (optimisticToggle) {
             isMusicActive = !isMusicActive
         }
-        scope.launch {
-            delay(240L)
+        probeJobRef.value?.cancel()
+        probeJobRef.value = scope.launch {
+            delay(280L)
+            isMusicActive = readIsMusicActive(context)
+            delay(420L)
             isMusicActive = readIsMusicActive(context)
         }
     }
@@ -4164,6 +4515,18 @@ fun IosMediaControlsWidget(
                         )
                     }
 
+                    val slotWidth = this@BoxWithConstraints.maxWidth / 3f
+                    val centerVisualSize = if (isPreview) {
+                        minOf(24.dp, (slotWidth - 3.dp).coerceAtLeast(18.dp))
+                    } else {
+                        minOf(42.dp, (slotWidth - 4.dp).coerceAtLeast(24.dp))
+                    }
+                    val sideVisualSize = if (isPreview) {
+                        minOf(20.dp, (slotWidth - 4.dp).coerceAtLeast(16.dp))
+                    } else {
+                        minOf(36.dp, (slotWidth - 6.dp).coerceAtLeast(22.dp))
+                    }
+                    val slotMinWidth = if (isPreview) 24.dp else minOf(44.dp, slotWidth)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -4177,6 +4540,8 @@ fun IosMediaControlsWidget(
                             interactive = interactive,
                             onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
                             onLongClick = onLongClick,
+                            visualSizeOverride = sideVisualSize,
+                            minTouchWidth = slotMinWidth,
                             modifier = Modifier.weight(1f),
                         )
                         IosMediaTransportButton(
@@ -4187,6 +4552,8 @@ fun IosMediaControlsWidget(
                             interactive = interactive,
                             onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, optimisticToggle = true) },
                             onLongClick = onLongClick,
+                            visualSizeOverride = centerVisualSize,
+                            minTouchWidth = slotMinWidth,
                             modifier = Modifier.weight(1f),
                         )
                         IosMediaTransportButton(
@@ -4197,6 +4564,8 @@ fun IosMediaControlsWidget(
                             interactive = interactive,
                             onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_NEXT) },
                             onLongClick = onLongClick,
+                            visualSizeOverride = sideVisualSize,
+                            minTouchWidth = slotMinWidth,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -4217,15 +4586,19 @@ private fun IosMediaTransportButton(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
+    visualSizeOverride: Dp? = null,
+    minTouchWidth: Dp? = null,
 ) {
-    val touchSize = if (compact) 26.dp else 44.dp
-    val visualSize = when {
+    val touchHeight = if (compact) 26.dp else 44.dp
+    val touchWidth = minTouchWidth ?: touchHeight
+    val visualSize = visualSizeOverride ?: when {
         compact && prominent -> 24.dp
         compact -> 20.dp
         prominent -> 44.dp
         else -> 36.dp
     }
     val iconSize = when {
+        visualSizeOverride != null -> (visualSize * 0.58f).coerceIn(13.dp, if (prominent) 25.dp else 21.dp)
         compact && prominent -> 15.dp
         compact -> 13.dp
         prominent -> 25.dp
@@ -4235,7 +4608,7 @@ private fun IosMediaTransportButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .defaultMinSize(minWidth = touchSize, minHeight = touchSize)
+            .defaultMinSize(minWidth = touchWidth, minHeight = touchHeight)
             .clip(CircleShape)
             .then(
                 if (interactive) {
@@ -4291,17 +4664,69 @@ fun IosFocusTimerWidget(
     var totalMinutes by rememberSaveable { mutableIntStateOf(25) }
     var remainingSeconds by rememberSaveable { mutableIntStateOf(25 * 60) }
     var isRunning by rememberSaveable { mutableStateOf(false) }
+    var endElapsedRealtimeMs by rememberSaveable { mutableLongStateOf(0L) }
 
-    // Runs ONLY while active; zero CPU/wakeups when idle, paused, or in preview.
-    LaunchedEffect(isRunning, isPreview) {
-        if (!isRunning || isPreview) return@LaunchedEffect
-        while (isRunning && remainingSeconds > 0) {
-            delay(1_000L)
-            val next = (remainingSeconds - 1).coerceAtLeast(0)
-            remainingSeconds = next
-            if (next == 0) {
-                isRunning = false
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleStarted by remember(isPreview, lifecycleOwner) {
+        mutableStateOf(!isPreview && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+
+    if (!isPreview) {
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> {
+                        isLifecycleStarted = true
+                        if (isRunning && endElapsedRealtimeMs > 0L) {
+                            val recomputed = computeFocusTimerRemainingSeconds(
+                                endElapsedRealtimeMs = endElapsedRealtimeMs,
+                                nowElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                            )
+                            remainingSeconds = recomputed
+                            if (recomputed == 0) {
+                                isRunning = false
+                                endElapsedRealtimeMs = 0L
+                            }
+                        }
+                    }
+
+                    Lifecycle.Event.ON_STOP -> {
+                        isLifecycleStarted = false
+                    }
+
+                    else -> Unit
+                }
             }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            isLifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+    }
+
+    // Runs ONLY while active AND foregrounded (ON_START..ON_STOP); anchored to monotonic elapsedRealtime.
+    LaunchedEffect(isRunning, isLifecycleStarted, endElapsedRealtimeMs, isPreview) {
+        if (!isRunning || !isLifecycleStarted || isPreview) return@LaunchedEffect
+        val deadlineMs = if (endElapsedRealtimeMs > 0L) {
+            endElapsedRealtimeMs
+        } else {
+            computeFocusTimerEndElapsedRealtimeMs(SystemClock.elapsedRealtime(), remainingSeconds).also {
+                endElapsedRealtimeMs = it
+            }
+        }
+        while (isRunning && isLifecycleStarted) {
+            val nowMs = SystemClock.elapsedRealtime()
+            val next = computeFocusTimerRemainingSeconds(deadlineMs, nowMs)
+            remainingSeconds = next
+            if (next <= 0) {
+                isRunning = false
+                endElapsedRealtimeMs = 0L
+                break
+            }
+            val msLeft = (deadlineMs - nowMs).coerceAtLeast(0L)
+            val delayMs = ((msLeft - 1L) % 1_000L + 1L).coerceIn(50L, 1_000L)
+            delay(delayMs)
         }
     }
 
@@ -4330,21 +4755,35 @@ fun IosFocusTimerWidget(
 
     fun selectPreset(minutes: Int) {
         isRunning = false
+        endElapsedRealtimeMs = 0L
         totalMinutes = minutes
         remainingSeconds = minutes * 60
     }
 
     fun toggleStartPause() {
-        if (remainingSeconds <= 0) {
-            remainingSeconds = totalMinutes * 60
-            isRunning = true
+        if (isRunning) {
+            if (endElapsedRealtimeMs > 0L) {
+                remainingSeconds = computeFocusTimerRemainingSeconds(
+                    endElapsedRealtimeMs = endElapsedRealtimeMs,
+                    nowElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                )
+            }
+            isRunning = false
+            endElapsedRealtimeMs = 0L
         } else {
-            isRunning = !isRunning
+            val startFrom = if (remainingSeconds <= 0) totalMinutes * 60 else remainingSeconds
+            remainingSeconds = startFrom
+            endElapsedRealtimeMs = computeFocusTimerEndElapsedRealtimeMs(
+                nowElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                remainingSeconds = startFrom,
+            )
+            isRunning = true
         }
     }
 
     fun resetTimer() {
         isRunning = false
+        endElapsedRealtimeMs = 0L
         remainingSeconds = totalMinutes * 60
     }
 
@@ -4768,7 +5207,7 @@ fun IosCountdownWidget(
     val locale = Locale.getDefault()
     val todayEpochDay = today.toEpochDay()
     val targetEpochDay = resolveCountdownTargetEpochDay(countdownWidget.targetEpochDay, todayEpochDay)
-    val targetDate = remember(targetEpochDay) { LocalDate.ofEpochDay(targetEpochDay) }
+    val targetDate = remember(targetEpochDay) { safeLocalDateFromEpochDay(targetEpochDay) }
     val deltaDays = computeCountdownDayDelta(countdownWidget.targetEpochDay, todayEpochDay)
     val formattedTargetDate = remember(targetDate, locale) {
         targetDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy", locale))
@@ -4990,14 +5429,14 @@ private fun IosCountdownConfigDialog(
     val palette = AuroraTheme.palette
     val locale = Locale.getDefault()
     var draftTitle by remember(initialConfig) { mutableStateOf(initialConfig.title) }
-    var draftEpochDay by remember(initialConfig, todayEpochDay) {
+    var draftEpochDay by remember(initialConfig) {
         mutableLongStateOf(resolveCountdownTargetEpochDay(initialConfig.targetEpochDay, todayEpochDay))
     }
     var draftAccentIndex by remember(initialConfig) {
         mutableIntStateOf(normalizeCountdownAccentIndex(initialConfig.accentIndex))
     }
 
-    val draftDate = remember(draftEpochDay) { LocalDate.ofEpochDay(draftEpochDay) }
+    val draftDate = remember(draftEpochDay) { safeLocalDateFromEpochDay(draftEpochDay) }
     val draftFormattedDate = remember(draftDate, locale) {
         draftDate.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", locale))
     }
@@ -5072,12 +5511,12 @@ private fun IosCountdownConfigDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         val adjustments = listOf(
-                            "-7d" to { draftEpochDay -= 7L },
-                            "-1d" to { draftEpochDay -= 1L },
-                            todayChipLabel to { draftEpochDay = todayEpochDay },
-                            "+1d" to { draftEpochDay += 1L },
-                            "+7d" to { draftEpochDay += 7L },
-                            "+30d" to { draftEpochDay += 30L },
+                            "-7d" to { draftEpochDay = clampCountdownEpochDay(draftEpochDay - 7L) },
+                            "-1d" to { draftEpochDay = clampCountdownEpochDay(draftEpochDay - 1L) },
+                            todayChipLabel to { draftEpochDay = clampCountdownEpochDay(todayEpochDay) },
+                            "+1d" to { draftEpochDay = clampCountdownEpochDay(draftEpochDay + 1L) },
+                            "+7d" to { draftEpochDay = clampCountdownEpochDay(draftEpochDay + 7L) },
+                            "+30d" to { draftEpochDay = clampCountdownEpochDay(draftEpochDay + 30L) },
                         )
                         adjustments.forEach { (label, action) ->
                             val chipShape = RoundedCornerShape(AuroraRadii.input)
@@ -5201,9 +5640,62 @@ private fun launchShortcutSettings(context: Context, primaryAction: String, fall
     tryStartWidgetActivity(context, Intent(Settings.ACTION_SETTINGS))
 }
 
-private fun launchShortcutCamera(context: Context) {
+private fun resolveShortcutCameraComponentOffMain(context: Context): ComponentKey? = runCatching {
+    val pm = context.packageManager
+    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val infos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0L))
+    } else {
+        @Suppress("DEPRECATION")
+        pm.queryIntentActivities(launcherIntent, 0)
+    }
+    val entries = infos.mapNotNull { info ->
+        val act = info.activityInfo ?: return@mapNotNull null
+        val pkg = act.packageName ?: return@mapNotNull null
+        val cls = act.name ?: return@mapNotNull null
+        val label = runCatching { info.loadLabel(pm)?.toString() }.getOrNull().orEmpty().ifBlank { pkg }
+        val isSys = (act.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+        AppEntry(
+            key = ComponentKey(packageName = pkg, activityClass = cls),
+            label = label,
+            sortKey = label.lowercase(Locale.ROOT),
+            isSystemApp = isSys,
+        )
+    }
+    DefaultAppResolver(context).resolveDefaultAppForRole(DefaultAppRole.CAMERA, entries)
+}.getOrNull()
+
+private fun launchShortcutCameraResolved(
+    context: Context,
+    resolvedKey: ComponentKey?,
+    onShowMessage: (String) -> Unit,
+) {
+    if (resolvedKey != null) {
+        val direct = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClassName(resolvedKey.packageName, resolvedKey.activityClass)
+        if (tryStartWidgetActivity(context, direct)) return
+        val pkgLaunch = runCatching { context.packageManager.getLaunchIntentForPackage(resolvedKey.packageName) }.getOrNull()
+        if (pkgLaunch != null && tryStartWidgetActivity(context, pkgLaunch)) return
+    }
     if (tryStartWidgetActivity(context, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))) return
-    tryStartWidgetActivity(context, Intent(MediaStore.ACTION_IMAGE_CAPTURE))
+    onShowMessage(
+        context.getString(
+            DesignR.string.home_launch_failed_notice,
+            context.getString(DesignR.string.ios_widget_shortcut_camera),
+        ),
+    )
+}
+
+private fun launchShortcutVolume(context: Context) {
+    val shown = runCatching {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching false
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
+        true
+    }.getOrDefault(false)
+    if (!shown) {
+        launchShortcutSettings(context, Settings.ACTION_SOUND_SETTINGS)
+    }
 }
 
 @Immutable
@@ -5229,6 +5721,7 @@ fun IosShortcutsWidget(
     isPreview: Boolean = false,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val cameraManager = remember(context, isPreview) {
         if (isPreview) null else runCatching { context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager }.getOrNull()
     }
@@ -5242,41 +5735,85 @@ fun IosShortcutsWidget(
         }
     }
 
-    if (!isPreview && cameraManager != null) {
-        DisposableEffect(cameraManager) {
+    val resolvedTorchId = torchCameraId
+    if (!isPreview && cameraManager != null && resolvedTorchId != null) {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(cameraManager, resolvedTorchId, lifecycleOwner) {
+            val mainHandler = Handler(Looper.getMainLooper())
+            var registered = false
             val callback = object : CameraManager.TorchCallback() {
                 override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
-                    val tracked = torchCameraId
-                    if (tracked == null || tracked == cameraId) {
+                    if (cameraId == resolvedTorchId) {
                         isTorchOn = enabled
                     }
                 }
+
+                override fun onTorchModeUnavailable(cameraId: String) {
+                    if (cameraId == resolvedTorchId) {
+                        isTorchOn = false
+                    }
+                }
             }
-            val registered = runCatching {
-                cameraManager.registerTorchCallback(callback, Handler(Looper.getMainLooper()))
-                true
-            }.getOrDefault(false)
+
+            fun registerIfNeeded() {
+                if (registered) return
+                runCatching {
+                    cameraManager.registerTorchCallback(callback, mainHandler)
+                    registered = true
+                }
+            }
+
+            fun unregisterIfNeeded() {
+                if (!registered) return
+                runCatching { cameraManager.unregisterTorchCallback(callback) }
+                registered = false
+            }
+
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> registerIfNeeded()
+                    Lifecycle.Event.ON_STOP -> unregisterIfNeeded()
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                registerIfNeeded()
+            }
 
             onDispose {
-                if (registered) {
-                    runCatching { cameraManager.unregisterTorchCallback(callback) }
-                }
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                unregisterIfNeeded()
             }
         }
     }
 
     fun toggleTorch() {
-        val mgr = cameraManager ?: return
-        val camId = torchCameraId ?: findTorchCameraId(mgr)?.also { torchCameraId = it } ?: return
+        val mgr = cameraManager
+        if (mgr == null) {
+            onShowMessage(context.getString(DesignR.string.ios_widget_shortcut_torch_unavailable))
+            return
+        }
         val next = !isTorchOn
-        val ok = runCatching {
-            mgr.setTorchMode(camId, next)
-            true
-        }.getOrDefault(false)
-        if (ok) {
-            isTorchOn = next
-        } else {
-            onShowMessage(context.getString(DesignR.string.ios_widget_shortcut_torch))
+        scope.launch {
+            val camId = torchCameraId ?: withContext(Dispatchers.IO) {
+                findTorchCameraId(mgr)
+            }?.also { torchCameraId = it }
+            if (camId == null) {
+                onShowMessage(context.getString(DesignR.string.ios_widget_shortcut_torch_unavailable))
+                return@launch
+            }
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    mgr.setTorchMode(camId, next)
+                    true
+                }.getOrDefault(false)
+            }
+            if (ok) {
+                isTorchOn = next
+            } else {
+                onShowMessage(context.getString(DesignR.string.ios_widget_shortcut_torch_unavailable))
+            }
         }
     }
 
@@ -5333,7 +5870,14 @@ fun IosShortcutsWidget(
             icon = Icons.Rounded.PhotoCamera,
             startColor = Color(0xFF34C4E8),
             endColor = Color(0xFF0F82B8),
-            onClick = { launchShortcutCamera(context) },
+            onClick = {
+                scope.launch {
+                    val resolved = withContext(Dispatchers.IO) {
+                        resolveShortcutCameraComponentOffMain(context)
+                    }
+                    launchShortcutCameraResolved(context, resolved, onShowMessage)
+                }
+            },
         ),
         IosShortcutTileSpec(
             id = "volume",
@@ -5341,17 +5885,7 @@ fun IosShortcutsWidget(
             icon = Icons.AutoMirrored.Rounded.VolumeUp,
             startColor = Color(0xFFFF4D73),
             endColor = Color(0xFFD61F4D),
-            onClick = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    launchShortcutSettings(
-                        context = context,
-                        primaryAction = Settings.Panel.ACTION_VOLUME,
-                        fallbackAction = Settings.ACTION_SOUND_SETTINGS,
-                    )
-                } else {
-                    launchShortcutSettings(context, Settings.ACTION_SOUND_SETTINGS)
-                }
-            },
+            onClick = { launchShortcutVolume(context) },
         ),
         IosShortcutTileSpec(
             id = "display",

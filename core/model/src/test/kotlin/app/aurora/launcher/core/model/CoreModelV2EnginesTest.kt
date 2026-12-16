@@ -422,6 +422,89 @@ class CoreModelV2EnginesTest {
         assertTrue(packOverride.isIconPackDrawable)
     }
 
+    @Test
+    fun `SpotlightSearchEngine drops shortcuts whose package-user is absent from visible apps (Private Space lock or uninstall)`() {
+        val personalMail = AppEntry(
+            key = ComponentKey("com.google.android.gm", "Main", 0L),
+            label = "Gmail",
+            sortKey = "gmail",
+        )
+        val personalShortcut = ShortcutSearchResult(
+            shortcut = AppShortcutItem(
+                id = "compose_personal",
+                packageName = "com.google.android.gm",
+                userSerial = 0L,
+                shortLabel = "Compose Personal",
+                longLabel = "Compose Personal Email",
+                isDynamic = true,
+            ),
+            appLabel = "Gmail",
+        )
+        val privateSamePackageShortcut = ShortcutSearchResult(
+            shortcut = AppShortcutItem(
+                id = "compose_private",
+                packageName = "com.google.android.gm",
+                userSerial = 20L,
+                shortLabel = "Compose Private",
+                longLabel = "Compose Private Email",
+                isDynamic = true,
+            ),
+            appLabel = "Gmail",
+        )
+        val removedPrivateAppShortcut = ShortcutSearchResult(
+            shortcut = AppShortcutItem(
+                id = "compose_vault",
+                packageName = "com.private.vault",
+                userSerial = 20L,
+                shortLabel = "Compose Vault",
+                longLabel = "Compose Vault Note",
+                isDynamic = true,
+            ),
+            appLabel = "Vault",
+        )
+
+        val result = SpotlightSearchEngine.search(
+            query = "compose",
+            apps = listOf(personalMail),
+            shortcuts = listOf(personalShortcut, privateSamePackageShortcut, removedPrivateAppShortcut),
+        )
+
+        assertEquals(listOf(personalShortcut), result.matchingShortcuts)
+    }
+
+    @Test
+    fun `SpotlightSearchEngine preserves valid CONTENT_FILTER_URI contacts matched by phone, email, nickname, or reversed name`() {
+        val byPhone = ContactSearchResult(
+            id = 1L,
+            displayName = "Alice Tan",
+            lookupUri = "content://contacts/lookup/1",
+        )
+        val byDirectName = ContactSearchResult(
+            id = 2L,
+            displayName = "0812 Hotline",
+            lookupUri = "content://contacts/lookup/2",
+        )
+        val blankInvalid = ContactSearchResult(
+            id = 3L,
+            displayName = "   ",
+            lookupUri = "content://contacts/lookup/3",
+        )
+        val duplicatePhone = ContactSearchResult(
+            id = 1L,
+            displayName = "Alice Tan",
+            lookupUri = "content://contacts/lookup/1",
+        )
+
+        val result = SpotlightSearchEngine.search(
+            query = "0812",
+            apps = emptyList(),
+            contacts = listOf(byPhone, byDirectName, blankInvalid, duplicatePhone),
+        )
+
+        // Direct display-name match ranks first; phone/nickname/reversed-name match is preserved (not dropped); blank/dup filtered.
+        assertEquals(listOf(byDirectName, byPhone), result.matchingContacts)
+    }
+
     private fun sampleWidget(
         id: Long,
         widgetId: Int,

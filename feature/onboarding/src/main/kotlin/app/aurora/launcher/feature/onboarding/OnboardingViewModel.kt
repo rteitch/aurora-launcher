@@ -16,9 +16,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 data class OnboardingUiState(
@@ -34,11 +38,24 @@ class OnboardingViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val isDefaultFlow = MutableStateFlow(false)
+    @Volatile
     private var userExplicitlyPickedWallpaper: Boolean = false
-    private var completionDispatched: Boolean = false
+    private val completionInFlight = AtomicBoolean(false)
+    private var lastObservedOnboardingCompleted: Boolean = false
 
     init {
         refreshDefaultRoleState()
+        viewModelScope.launch {
+            settingsRepository.settings
+                .map { it.onboardingCompleted }
+                .distinctUntilChanged()
+                .collect { completed ->
+                    if (!completed && lastObservedOnboardingCompleted) {
+                        userExplicitlyPickedWallpaper = false
+                    }
+                    lastObservedOnboardingCompleted = completed
+                }
+        }
     }
 
     val uiState: StateFlow<OnboardingUiState> = combine(
@@ -110,10 +127,12 @@ class OnboardingViewModel @Inject constructor(
     }
 
     fun completeOnboarding(onDone: () -> Unit) {
-        if (completionDispatched) return
-        completionDispatched = true
+        if (!completionInFlight.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
+                val current = settingsRepository.currentSettingsOrNull()
+                    ?: settingsRepository.settings.first()
+                if (current.onboardingCompleted) return@launch
                 isDefaultFlow.value = withContext(dispatchers.io) {
                     roleGateway.isDefaultHomeLauncher()
                 }
@@ -124,9 +143,8 @@ class OnboardingViewModel @Inject constructor(
                     )
                 }
                 onDone()
-            } catch (t: Throwable) {
-                completionDispatched = false
-                throw t
+            } finally {
+                completionInFlight.set(false)
             }
         }
     }

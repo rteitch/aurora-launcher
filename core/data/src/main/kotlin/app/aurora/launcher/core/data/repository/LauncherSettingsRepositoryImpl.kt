@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.aurora.launcher.core.common.AuroraDispatchers
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
@@ -73,9 +75,12 @@ class LauncherSettingsRepositoryImpl internal constructor(
     private data class DecodedPrefsFingerprint(
         val cloudJson: String?,
         val localMigrated: Boolean?,
+        val localPhotoMigrated: Boolean?,
         val localBiometric: Boolean?,
         val localWallpaperPath: String?,
         val localWallpaperIsLight: Boolean?,
+        val localPhotoWidgetPath: String?,
+        val localPhotoWidgetUpdatedAt: Long?,
     )
 
     private val repoScope = CoroutineScope(SupervisorJob() + dispatchers.io)
@@ -91,9 +96,12 @@ class LauncherSettingsRepositoryImpl internal constructor(
         DecodedPrefsFingerprint(
             cloudJson = cloudPrefs[SETTINGS_JSON_KEY],
             localMigrated = localPrefs[LOCAL_MIGRATED_KEY],
+            localPhotoMigrated = localPrefs[LOCAL_PHOTO_WIDGET_MIGRATED_KEY],
             localBiometric = localPrefs[LOCAL_BIOMETRIC_LOCK_KEY],
             localWallpaperPath = localPrefs[LOCAL_CUSTOM_WALLPAPER_PATH_KEY]?.takeIf { it.isNotBlank() },
             localWallpaperIsLight = localPrefs[LOCAL_CUSTOM_WALLPAPER_IS_LIGHT_KEY],
+            localPhotoWidgetPath = localPrefs[LOCAL_PHOTO_WIDGET_PATH_KEY]?.takeIf { it.isNotBlank() },
+            localPhotoWidgetUpdatedAt = localPrefs[LOCAL_PHOTO_WIDGET_UPDATED_AT_KEY],
         )
 
     private suspend fun readBothPrefsParallel(): Pair<Preferences, Preferences> = withContext(dispatchers.io) {
@@ -125,17 +133,47 @@ class LauncherSettingsRepositoryImpl internal constructor(
 
                     val resolved: LauncherSettings
                     val finalFingerprint: DecodedPrefsFingerprint
-                    if (localPrefs[LOCAL_MIGRATED_KEY] == true) {
+                    val baseMigrated = localPrefs[LOCAL_MIGRATED_KEY] == true
+                    val photoMigrated = localPrefs[LOCAL_PHOTO_WIDGET_MIGRATED_KEY] == true
+                    if (baseMigrated && photoMigrated) {
                         localMigrationVerified = true
-                        resolved = applyLocalOverrides(cloudSettings, localPrefs, migrated = true)
+                        resolved = applyLocalOverrides(cloudSettings, localPrefs, migrated = true, photoMigrated = true)
                         finalFingerprint = fingerprintOf(cloudPrefs, localPrefs)
                     } else {
-                        val effectiveBiometric = localPrefs[LOCAL_BIOMETRIC_LOCK_KEY] ?: cloudSettings.biometricAppLockEnabled
-                        val effectivePath = localPrefs[LOCAL_CUSTOM_WALLPAPER_PATH_KEY]?.takeIf { it.isNotBlank() }
-                            ?: cloudSettings.customWallpaperPath?.takeIf { it.isNotBlank() }
-                        val effectiveIsLight = localPrefs[LOCAL_CUSTOM_WALLPAPER_IS_LIGHT_KEY] ?: cloudSettings.customWallpaperIsLight
-                        val needsCloudScrub = !rawCloud.isNullOrBlank() &&
-                            (cloudSettings.biometricAppLockEnabled || !cloudSettings.customWallpaperPath.isNullOrBlank() || cloudSettings.customWallpaperIsLight)
+                        val effectiveBiometric = if (baseMigrated) {
+                            localPrefs[LOCAL_BIOMETRIC_LOCK_KEY] ?: false
+                        } else {
+                            localPrefs[LOCAL_BIOMETRIC_LOCK_KEY] ?: cloudSettings.biometricAppLockEnabled
+                        }
+                        val effectivePath = if (baseMigrated) {
+                            localPrefs[LOCAL_CUSTOM_WALLPAPER_PATH_KEY]?.takeIf { it.isNotBlank() }
+                        } else {
+                            localPrefs[LOCAL_CUSTOM_WALLPAPER_PATH_KEY]?.takeIf { it.isNotBlank() }
+                                ?: cloudSettings.customWallpaperPath?.takeIf { it.isNotBlank() }
+                        }
+                        val effectiveIsLight = if (baseMigrated) {
+                            localPrefs[LOCAL_CUSTOM_WALLPAPER_IS_LIGHT_KEY] ?: false
+                        } else {
+                            localPrefs[LOCAL_CUSTOM_WALLPAPER_IS_LIGHT_KEY] ?: cloudSettings.customWallpaperIsLight
+                        }
+                        val effectivePhotoPath = if (photoMigrated) {
+                            localPrefs[LOCAL_PHOTO_WIDGET_PATH_KEY]?.takeIf { it.isNotBlank() }
+                        } else {
+                            localPrefs[LOCAL_PHOTO_WIDGET_PATH_KEY]?.takeIf { it.isNotBlank() }
+                                ?: cloudSettings.photoWidget.imagePath?.takeIf { it.isNotBlank() }
+                        }
+                        val effectivePhotoUpdatedAt = if (photoMigrated) {
+                            localPrefs[LOCAL_PHOTO_WIDGET_UPDATED_AT_KEY] ?: 0L
+                        } else {
+                            localPrefs[LOCAL_PHOTO_WIDGET_UPDATED_AT_KEY] ?: cloudSettings.photoWidget.updatedAtEpochMs
+                        }
+                        val needsCloudScrub = !rawCloud.isNullOrBlank() && (
+                            cloudSettings.biometricAppLockEnabled ||
+                                !cloudSettings.customWallpaperPath.isNullOrBlank() ||
+                                cloudSettings.customWallpaperIsLight ||
+                                !cloudSettings.photoWidget.imagePath.isNullOrBlank() ||
+                                cloudSettings.photoWidget.updatedAtEpochMs != 0L
+                            )
                         val scrubbedCloudJson = if (needsCloudScrub) {
                             json.encodeToString(stripLocalOnlyFields(cloudSettings))
                         } else {
@@ -151,7 +189,18 @@ class LauncherSettingsRepositoryImpl internal constructor(
                                     prefs.remove(LOCAL_CUSTOM_WALLPAPER_PATH_KEY)
                                 }
                                 prefs[LOCAL_CUSTOM_WALLPAPER_IS_LIGHT_KEY] = effectiveIsLight
+                                if (effectivePhotoPath != null) {
+                                    prefs[LOCAL_PHOTO_WIDGET_PATH_KEY] = effectivePhotoPath
+                                } else {
+                                    prefs.remove(LOCAL_PHOTO_WIDGET_PATH_KEY)
+                                }
+                                if (effectivePhotoUpdatedAt != 0L) {
+                                    prefs[LOCAL_PHOTO_WIDGET_UPDATED_AT_KEY] = effectivePhotoUpdatedAt
+                                } else {
+                                    prefs.remove(LOCAL_PHOTO_WIDGET_UPDATED_AT_KEY)
+                                }
                                 prefs[LOCAL_MIGRATED_KEY] = true
+                                prefs[LOCAL_PHOTO_WIDGET_MIGRATED_KEY] = true
                             }
                             if (needsCloudScrub && scrubbedCloudJson != null) {
                                 cloudDataStore.edit { prefs ->
@@ -171,13 +220,20 @@ class LauncherSettingsRepositoryImpl internal constructor(
                             biometricAppLockEnabled = effectiveBiometric,
                             customWallpaperPath = effectivePath,
                             customWallpaperIsLight = effectiveIsLight,
+                            photoWidget = cloudSettings.photoWidget.copy(
+                                imagePath = effectivePhotoPath,
+                                updatedAtEpochMs = effectivePhotoUpdatedAt,
+                            ),
                         )
                         finalFingerprint = DecodedPrefsFingerprint(
                             cloudJson = scrubbedCloudJson,
                             localMigrated = true,
+                            localPhotoMigrated = true,
                             localBiometric = effectiveBiometric,
                             localWallpaperPath = effectivePath,
                             localWallpaperIsLight = effectiveIsLight,
+                            localPhotoWidgetPath = effectivePhotoPath,
+                            localPhotoWidgetUpdatedAt = effectivePhotoUpdatedAt.takeIf { it != 0L },
                         )
                     }
                     lastDecodedFingerprint = finalFingerprint
@@ -207,20 +263,22 @@ class LauncherSettingsRepositoryImpl internal constructor(
                     }
                 },
             ) { cloudPrefs, localPrefs ->
-                val fp = fingerprintOf(cloudPrefs, localPrefs)
-                val existing = cachedSettings.value
-                if (existing != null && fp == lastDecodedFingerprint) {
-                    existing
-                } else {
-                    mergePreferences(cloudPrefs, localPrefs, json).also {
-                        lastDecodedFingerprint = fp
-                    }
-                }
+                fingerprintOf(cloudPrefs, localPrefs)
             }
                 .distinctUntilChanged()
+                .conflate()
                 .flowOn(dispatchers.io)
-                .collect { merged ->
-                    cachedSettings.value = merged
+                .collect {
+                    settingsMutex.withLock {
+                        val (latestCloud, latestLocal) = readBothPrefsParallel()
+                        val latestFp = fingerprintOf(latestCloud, latestLocal)
+                        if (cachedSettings.value != null && latestFp == lastDecodedFingerprint) {
+                            return@withLock
+                        }
+                        val merged = mergePreferences(latestCloud, latestLocal, json)
+                        lastDecodedFingerprint = latestFp
+                        cachedSettings.value = merged
+                    }
                 }
         }
     }
@@ -254,22 +312,26 @@ class LauncherSettingsRepositoryImpl internal constructor(
             val updatedCloudSafe = stripLocalOnlyFields(updated)
             val currentCustomPath = current.customWallpaperPath?.takeIf { it.isNotBlank() }
             val updatedCustomPath = updated.customWallpaperPath?.takeIf { it.isNotBlank() }
+            val currentPhotoPath = current.photoWidget.imagePath?.takeIf { it.isNotBlank() }
+            val updatedPhotoPath = updated.photoWidget.imagePath?.takeIf { it.isNotBlank() }
+            val currentPhotoUpdatedAt = current.photoWidget.updatedAtEpochMs
+            val updatedPhotoUpdatedAt = updated.photoWidget.updatedAtEpochMs
             val cloudChanged = updatedCloudSafe != currentCloudSafe || cloudPrefs[SETTINGS_JSON_KEY].isNullOrBlank()
             val localChanged = localPrefs[LOCAL_MIGRATED_KEY] != true ||
+                localPrefs[LOCAL_PHOTO_WIDGET_MIGRATED_KEY] != true ||
                 updated.biometricAppLockEnabled != current.biometricAppLockEnabled ||
                 updatedCustomPath != currentCustomPath ||
-                updated.customWallpaperIsLight != current.customWallpaperIsLight
+                updated.customWallpaperIsLight != current.customWallpaperIsLight ||
+                updatedPhotoPath != currentPhotoPath ||
+                updatedPhotoUpdatedAt != currentPhotoUpdatedAt
 
             val encodedCloud = if (cloudChanged) json.encodeToString(updatedCloudSafe) else cloudPrefs[SETTINGS_JSON_KEY]
             withContext(dispatchers.io) {
-                if (cloudChanged && encodedCloud != null) {
-                    cloudDataStore.edit { prefs ->
-                        prefs[SETTINGS_JSON_KEY] = encodedCloud
-                    }
-                }
+                // Write localDataStore BEFORE cloudDataStore so device-local paths exist before cloud styles reference them.
                 if (localChanged) {
                     localDataStore.edit { prefs ->
                         prefs[LOCAL_MIGRATED_KEY] = true
+                        prefs[LOCAL_PHOTO_WIDGET_MIGRATED_KEY] = true
                         prefs[LOCAL_BIOMETRIC_LOCK_KEY] = updated.biometricAppLockEnabled
                         if (updatedCustomPath != null) {
                             prefs[LOCAL_CUSTOM_WALLPAPER_PATH_KEY] = updatedCustomPath
@@ -277,17 +339,42 @@ class LauncherSettingsRepositoryImpl internal constructor(
                             prefs.remove(LOCAL_CUSTOM_WALLPAPER_PATH_KEY)
                         }
                         prefs[LOCAL_CUSTOM_WALLPAPER_IS_LIGHT_KEY] = updated.customWallpaperIsLight
+                        if (updatedPhotoPath != null) {
+                            prefs[LOCAL_PHOTO_WIDGET_PATH_KEY] = updatedPhotoPath
+                        } else {
+                            prefs.remove(LOCAL_PHOTO_WIDGET_PATH_KEY)
+                        }
+                        if (updatedPhotoUpdatedAt != 0L) {
+                            prefs[LOCAL_PHOTO_WIDGET_UPDATED_AT_KEY] = updatedPhotoUpdatedAt
+                        } else {
+                            prefs.remove(LOCAL_PHOTO_WIDGET_UPDATED_AT_KEY)
+                        }
+                    }
+                }
+                if (cloudChanged && encodedCloud != null) {
+                    cloudDataStore.edit { prefs ->
+                        prefs[SETTINGS_JSON_KEY] = encodedCloud
                     }
                 }
             }
+            val normalizedUpdated = updated.copy(
+                customWallpaperPath = updatedCustomPath,
+                photoWidget = updated.photoWidget.copy(
+                    imagePath = updatedPhotoPath,
+                    updatedAtEpochMs = updatedPhotoUpdatedAt,
+                ),
+            )
             lastDecodedFingerprint = DecodedPrefsFingerprint(
                 cloudJson = encodedCloud,
                 localMigrated = true,
-                localBiometric = updated.biometricAppLockEnabled,
+                localPhotoMigrated = true,
+                localBiometric = normalizedUpdated.biometricAppLockEnabled,
                 localWallpaperPath = updatedCustomPath,
-                localWallpaperIsLight = updated.customWallpaperIsLight,
+                localWallpaperIsLight = normalizedUpdated.customWallpaperIsLight,
+                localPhotoWidgetPath = updatedPhotoPath,
+                localPhotoWidgetUpdatedAt = updatedPhotoUpdatedAt.takeIf { it != 0L },
             )
-            cachedSettings.value = updated.copy(customWallpaperPath = updatedCustomPath)
+            cachedSettings.value = normalizedUpdated
         }
         startSharedObserverIfNeeded()
     }
@@ -301,15 +388,19 @@ class LauncherSettingsRepositoryImpl internal constructor(
                 localDataStore.edit { prefs ->
                     prefs.clear()
                     prefs[LOCAL_MIGRATED_KEY] = true
+                    prefs[LOCAL_PHOTO_WIDGET_MIGRATED_KEY] = true
                 }
             }
             localMigrationVerified = true
             lastDecodedFingerprint = DecodedPrefsFingerprint(
                 cloudJson = null,
                 localMigrated = true,
+                localPhotoMigrated = true,
                 localBiometric = null,
                 localWallpaperPath = null,
                 localWallpaperIsLight = null,
+                localPhotoWidgetPath = null,
+                localPhotoWidgetUpdatedAt = null,
             )
             cachedSettings.value = LauncherSettings()
         }
@@ -319,34 +410,61 @@ class LauncherSettingsRepositoryImpl internal constructor(
     companion object {
         internal val SETTINGS_JSON_KEY = stringPreferencesKey("launcher_settings_v1")
         internal val LOCAL_MIGRATED_KEY = booleanPreferencesKey("local_prefs_migrated_v1")
+        internal val LOCAL_PHOTO_WIDGET_MIGRATED_KEY = booleanPreferencesKey("local_photo_widget_migrated_v1")
         internal val LOCAL_BIOMETRIC_LOCK_KEY = booleanPreferencesKey("biometric_app_lock_enabled")
         internal val LOCAL_CUSTOM_WALLPAPER_PATH_KEY = stringPreferencesKey("custom_wallpaper_path")
         internal val LOCAL_CUSTOM_WALLPAPER_IS_LIGHT_KEY = booleanPreferencesKey("custom_wallpaper_is_light")
+        internal val LOCAL_PHOTO_WIDGET_PATH_KEY = stringPreferencesKey("photo_widget_image_path")
+        internal val LOCAL_PHOTO_WIDGET_UPDATED_AT_KEY = longPreferencesKey("photo_widget_updated_at")
 
         internal fun stripLocalOnlyFields(settings: LauncherSettings): LauncherSettings = settings.copy(
             biometricAppLockEnabled = false,
             customWallpaperPath = null,
             customWallpaperIsLight = false,
+            photoWidget = settings.photoWidget.copy(
+                imagePath = null,
+                updatedAtEpochMs = 0L,
+            ),
         )
 
         private fun applyLocalOverrides(
             cloudSettings: LauncherSettings,
             localPrefs: Preferences,
             migrated: Boolean,
-        ): LauncherSettings = if (migrated) {
-            cloudSettings.copy(
-                biometricAppLockEnabled = localPrefs[LOCAL_BIOMETRIC_LOCK_KEY] ?: false,
-                customWallpaperPath = localPrefs[LOCAL_CUSTOM_WALLPAPER_PATH_KEY]?.takeIf { it.isNotBlank() },
-                customWallpaperIsLight = localPrefs[LOCAL_CUSTOM_WALLPAPER_IS_LIGHT_KEY] ?: false,
+            photoMigrated: Boolean = localPrefs[LOCAL_PHOTO_WIDGET_MIGRATED_KEY] == true,
+        ): LauncherSettings {
+            val effectivePhotoPath = if (photoMigrated) {
+                localPrefs[LOCAL_PHOTO_WIDGET_PATH_KEY]?.takeIf { it.isNotBlank() }
+            } else {
+                localPrefs[LOCAL_PHOTO_WIDGET_PATH_KEY]?.takeIf { it.isNotBlank() }
+                    ?: cloudSettings.photoWidget.imagePath?.takeIf { it.isNotBlank() }
+            }
+            val effectivePhotoUpdatedAt = if (photoMigrated) {
+                localPrefs[LOCAL_PHOTO_WIDGET_UPDATED_AT_KEY] ?: 0L
+            } else {
+                localPrefs[LOCAL_PHOTO_WIDGET_UPDATED_AT_KEY] ?: cloudSettings.photoWidget.updatedAtEpochMs
+            }
+            val resolvedPhotoWidget = cloudSettings.photoWidget.copy(
+                imagePath = effectivePhotoPath,
+                updatedAtEpochMs = effectivePhotoUpdatedAt,
             )
-        } else {
-            cloudSettings.copy(
-                biometricAppLockEnabled = localPrefs[LOCAL_BIOMETRIC_LOCK_KEY] ?: cloudSettings.biometricAppLockEnabled,
-                customWallpaperPath = localPrefs[LOCAL_CUSTOM_WALLPAPER_PATH_KEY]?.takeIf { it.isNotBlank() }
-                    ?: cloudSettings.customWallpaperPath,
-                customWallpaperIsLight = localPrefs[LOCAL_CUSTOM_WALLPAPER_IS_LIGHT_KEY]
-                    ?: cloudSettings.customWallpaperIsLight,
-            )
+            return if (migrated) {
+                cloudSettings.copy(
+                    biometricAppLockEnabled = localPrefs[LOCAL_BIOMETRIC_LOCK_KEY] ?: false,
+                    customWallpaperPath = localPrefs[LOCAL_CUSTOM_WALLPAPER_PATH_KEY]?.takeIf { it.isNotBlank() },
+                    customWallpaperIsLight = localPrefs[LOCAL_CUSTOM_WALLPAPER_IS_LIGHT_KEY] ?: false,
+                    photoWidget = resolvedPhotoWidget,
+                )
+            } else {
+                cloudSettings.copy(
+                    biometricAppLockEnabled = localPrefs[LOCAL_BIOMETRIC_LOCK_KEY] ?: cloudSettings.biometricAppLockEnabled,
+                    customWallpaperPath = localPrefs[LOCAL_CUSTOM_WALLPAPER_PATH_KEY]?.takeIf { it.isNotBlank() }
+                        ?: cloudSettings.customWallpaperPath,
+                    customWallpaperIsLight = localPrefs[LOCAL_CUSTOM_WALLPAPER_IS_LIGHT_KEY]
+                        ?: cloudSettings.customWallpaperIsLight,
+                    photoWidget = resolvedPhotoWidget,
+                )
+            }
         }
 
         internal fun mergePreferences(
@@ -361,7 +479,8 @@ class LauncherSettingsRepositoryImpl internal constructor(
                 decodeSettingsResilient(raw, json)
             }
             val migrated = localPrefs[LOCAL_MIGRATED_KEY] == true
-            return applyLocalOverrides(cloudSettings, localPrefs, migrated)
+            val photoMigrated = localPrefs[LOCAL_PHOTO_WIDGET_MIGRATED_KEY] == true
+            return applyLocalOverrides(cloudSettings, localPrefs, migrated, photoMigrated)
         }
 
         /**

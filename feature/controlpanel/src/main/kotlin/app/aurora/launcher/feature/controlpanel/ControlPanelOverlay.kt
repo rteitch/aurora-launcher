@@ -54,6 +54,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.BrightnessMedium
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DoNotDisturbOn
@@ -73,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -118,6 +120,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.aurora.launcher.core.common.AuroraDispatchers
+import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSpacing
@@ -132,6 +135,7 @@ import app.aurora.launcher.core.platform.ControlPanelGateway
 import app.aurora.launcher.core.platform.ControlPanelSnapshot
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -179,6 +183,11 @@ internal fun computeBrightnessPercent(brightness: Int): Int {
     return (((brightness.coerceIn(10, 255) - 10).toFloat() / 245f) * 100f).roundToInt().coerceIn(0, 100)
 }
 
+internal fun computeBrightnessFractionPercent(fraction: Float): Int {
+    val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
+    return (safeFraction * 100f).roundToInt().coerceIn(0, 100)
+}
+
 internal fun computeBatteryPercent(level: Int, scale: Int): Int? {
     if (level < 0 || scale <= 0) return null
     return ((level * 100f) / scale.toFloat()).roundToInt().coerceIn(0, 100)
@@ -212,25 +221,49 @@ class ControlPanelViewModel @Inject constructor(
     val iconLoader: IconCacheAndLoader = IconCacheAndLoader(),
     private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
 ) : ViewModel() {
+    private data class VolumeRequest(
+        val volume: Int,
+        val onCommitted: (() -> Unit)? = null,
+    )
+
+    private sealed interface BrightnessRequest {
+        val onCommitted: (() -> Unit)?
+
+        data class Normalized(
+            val value: Int,
+            override val onCommitted: (() -> Unit)? = null,
+        ) : BrightnessRequest
+
+        data class Fraction(
+            val fraction: Float,
+            override val onCommitted: (() -> Unit)? = null,
+        ) : BrightnessRequest
+    }
+
     val state: StateFlow<ControlPanelSnapshot> = gateway.state
     private val isTrimmingCache = AtomicBoolean(false)
     private var refreshJob: Job? = null
-    private val pendingVolumeChannel = Channel<Int>(Channel.CONFLATED)
-    private val pendingBrightnessChannel = Channel<Int>(Channel.CONFLATED)
+    private val pendingVolumeChannel = Channel<VolumeRequest>(Channel.CONFLATED)
+    private val pendingBrightnessChannel = Channel<BrightnessRequest>(Channel.CONFLATED)
 
     init {
         viewModelScope.launch {
-            for (volume in pendingVolumeChannel) {
+            for (req in pendingVolumeChannel) {
                 withContext(dispatchers.io) {
-                    gateway.setMediaVolume(volume)
+                    gateway.setMediaVolume(req.volume)
                 }
+                req.onCommitted?.invoke()
             }
         }
         viewModelScope.launch {
-            for (brightness in pendingBrightnessChannel) {
+            for (req in pendingBrightnessChannel) {
                 withContext(dispatchers.io) {
-                    gateway.setScreenBrightness(brightness)
+                    when (req) {
+                        is BrightnessRequest.Normalized -> gateway.setScreenBrightness(req.value)
+                        is BrightnessRequest.Fraction -> gateway.setScreenBrightnessFraction(req.fraction)
+                    }
                 }
+                req.onCommitted?.invoke()
             }
         }
     }
@@ -238,7 +271,7 @@ class ControlPanelViewModel @Inject constructor(
     fun boostRam(): Long {
         val runtime = Runtime.getRuntime()
         val memBefore = runtime.totalMemory() - runtime.freeMemory()
-        iconLoader.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        iconLoader.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
         val memAfter = runtime.totalMemory() - runtime.freeMemory()
         val freedBytes = (memBefore - memAfter).coerceAtLeast(0L)
         return (freedBytes / (1024L * 1024L)).coerceAtLeast(1L)
@@ -248,7 +281,8 @@ class ControlPanelViewModel @Inject constructor(
         if (!isTrimmingCache.compareAndSet(false, true)) return
         viewModelScope.launch(dispatchers.default) {
             try {
-                iconLoader.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+                // Trim least-recently-used half of memory cache without nuking active Home icons.
+                iconLoader.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
                 withContext(dispatchers.main) {
                     onComplete()
                 }
@@ -265,19 +299,67 @@ class ControlPanelViewModel @Inject constructor(
         }
     }
 
-    fun toggleTorch() {
-        viewModelScope.launch(dispatchers.io) {
-            gateway.toggleTorch()
+    fun toggleTorch(onFailure: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            val result = withContext(dispatchers.io) {
+                gateway.toggleTorch()
+            }
+            if (result is SystemResult.Failure) {
+                onFailure?.invoke()
+            }
+        }
+    }
+
+    fun setAdaptiveBrightness(
+        enabled: Boolean,
+        onFailure: ((String) -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            val result = withContext(dispatchers.io) {
+                gateway.setAdaptiveBrightnessEnabled(enabled)
+            }
+            if (result is SystemResult.Failure) {
+                onFailure?.invoke(result.reason)
+            }
         }
     }
 
     fun setVolume(volume: Int) {
         val maxVol = state.value.maxMediaVolume.coerceAtLeast(1)
-        pendingVolumeChannel.trySend(volume.coerceIn(0, maxVol))
+        pendingVolumeChannel.trySend(VolumeRequest(volume = volume.coerceIn(0, maxVol)))
+    }
+
+    fun commitVolume(volume: Int, onCommitted: () -> Unit) {
+        val maxVol = state.value.maxMediaVolume.coerceAtLeast(1)
+        pendingVolumeChannel.trySend(
+            VolumeRequest(
+                volume = volume.coerceIn(0, maxVol),
+                onCommitted = onCommitted,
+            ),
+        )
     }
 
     fun setBrightness(value: Int) {
-        pendingBrightnessChannel.trySend(value.coerceIn(10, 255))
+        pendingBrightnessChannel.trySend(
+            BrightnessRequest.Normalized(value = value.coerceIn(10, 255)),
+        )
+    }
+
+    fun setBrightnessFraction(fraction: Float) {
+        val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0.5f
+        pendingBrightnessChannel.trySend(
+            BrightnessRequest.Fraction(fraction = safeFraction),
+        )
+    }
+
+    fun commitBrightnessFraction(fraction: Float, onCommitted: () -> Unit) {
+        val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0.5f
+        pendingBrightnessChannel.trySend(
+            BrightnessRequest.Fraction(
+                fraction = safeFraction,
+                onCommitted = onCommitted,
+            ),
+        )
     }
 
     fun requestBrightnessPermission() = gateway.openWriteSettingsPermission()
@@ -335,6 +417,7 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
         )
     }
     val ramBoostCleanMsg = stringResource(R.string.control_ram_boost_clean)
+    val torchUnavailableMsg = stringResource(R.string.control_panel_torch_unavailable)
     val swipeUpCd = stringResource(R.string.control_swipe_up_dismiss_cd)
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -345,15 +428,22 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
     val dragOffsetY = remember { Animatable(0f) }
     val dismissUpThresholdPx = with(density) { 64.dp.toPx() }
     var dragVolume by remember { mutableStateOf<Float?>(null) }
-    var dragBrightness by remember { mutableStateOf<Float?>(null) }
+    var volumeDragSeq by remember { mutableIntStateOf(0) }
+    var dragBrightnessFraction by remember { mutableStateOf<Float?>(null) }
+    var brightnessDragSeq by remember { mutableIntStateOf(0) }
     var statusTimeText by remember { mutableStateOf("") }
     var batteryPercent by remember { mutableStateOf<Int?>(null) }
 
-    val refreshLiveStatus: () -> Unit = {
-        statusTimeText = runCatching {
-            DateFormat.getTimeFormat(context).format(Date())
-        }.getOrDefault("")
-        batteryPercent = readControlPanelBatteryPercent(context)
+    val refreshLiveStatus: suspend () -> Unit = {
+        val (formattedTime, pct) = withContext(Dispatchers.IO) {
+            val timeText = runCatching {
+                DateFormat.getTimeFormat(context).format(Date())
+            }.getOrDefault("")
+            val battery = readControlPanelBatteryPercent(context)
+            timeText to battery
+        }
+        statusTimeText = formattedTime
+        batteryPercent = pct
     }
 
     LaunchedEffect(Unit) {
@@ -367,10 +457,15 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
     }
 
     DisposableEffect(lifecycleOwner) {
+        var skipInitialResume = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refresh()
-                refreshLiveStatus()
+                if (skipInitialResume) {
+                    skipInitialResume = false
+                } else {
+                    viewModel.refresh()
+                    scope.launch { refreshLiveStatus() }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -406,7 +501,11 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                 active = state.isTorchOn,
                 enabled = state.isTorchAvailable,
                 isToggle = state.isTorchAvailable,
-                onClick = { viewModel.toggleTorch() },
+                onClick = {
+                    viewModel.toggleTorch(
+                        onFailure = { onShowMessage(torchUnavailableMsg) },
+                    )
+                },
             ),
             ControlTileSpec(
                 icon = Icons.Outlined.AutoAwesome,
@@ -800,14 +899,22 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                             value = displayedVolume,
                             onValueChange = { next ->
                                 dragVolume = next
+                                volumeDragSeq++
                                 val rounded = next.roundToInt().coerceIn(0, maxVolInt)
                                 if (rounded != state.mediaVolume) {
                                     viewModel.setVolume(rounded)
                                 }
                             },
                             onValueChangeFinished = {
-                                dragVolume = null
-                                viewModel.refresh()
+                                val target = dragVolume?.roundToInt()?.coerceIn(0, maxVolInt)
+                                if (target != null) {
+                                    val seq = volumeDragSeq
+                                    viewModel.commitVolume(target) {
+                                        if (volumeDragSeq == seq) {
+                                            dragVolume = null
+                                        }
+                                    }
+                                }
                             },
                             valueRange = 0f..maxVol,
                             colors = sliderColors,
@@ -823,10 +930,14 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
 
                     // Brightness slider or compact opt-in permission row
                     val brightnessLabel = stringResource(R.string.control_brightness_label)
+                    val adaptiveLabel = stringResource(R.string.control_panel_adaptive_brightness)
+                    val adaptiveOnDesc = stringResource(R.string.control_panel_adaptive_brightness_on)
+                    val adaptiveOffDesc = stringResource(R.string.control_panel_adaptive_brightness_off)
                     if (state.canWriteSettings) {
                         Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs)) {
-                            val displayedBrightness = (dragBrightness ?: state.brightness.toFloat()).coerceIn(10f, 255f)
-                            val brightnessPercent = computeBrightnessPercent(displayedBrightness.roundToInt())
+                            val displayedBrightnessFraction =
+                                (dragBrightnessFraction ?: state.brightnessFraction).coerceIn(0f, 1f)
+                            val brightnessPercent = computeBrightnessFractionPercent(displayedBrightnessFraction)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
@@ -845,6 +956,59 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
+                                val adaptiveActive = state.isAdaptiveBrightness
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (adaptiveActive) {
+                                                palette.accent
+                                            } else {
+                                                palette.surfaceVariant
+                                            },
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (adaptiveActive) {
+                                                palette.accent
+                                            } else {
+                                                palette.outline.copy(alpha = 0.34f)
+                                            },
+                                            shape = CircleShape,
+                                        )
+                                        .auroraFocusRing(CircleShape)
+                                        .semantics {
+                                            stateDescription = if (adaptiveActive) adaptiveOnDesc else adaptiveOffDesc
+                                        }
+                                        .toggleable(
+                                            value = adaptiveActive,
+                                            role = Role.Switch,
+                                            onValueChange = { enabled ->
+                                                brightnessDragSeq++
+                                                dragBrightnessFraction = null
+                                                viewModel.setAdaptiveBrightness(enabled)
+                                            },
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.BrightnessAuto,
+                                        contentDescription = null,
+                                        tint = if (adaptiveActive) palette.onAccent else palette.onSurfaceSecondary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = adaptiveLabel,
+                                        style = AuroraTypography.labelSmall,
+                                        color = if (adaptiveActive) palette.onAccent else palette.onSurface,
+                                        fontWeight = if (adaptiveActive) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 Text(
                                     text = "$brightnessPercent%",
                                     style = AuroraTypography.labelMedium,
@@ -853,19 +1017,25 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                 )
                             }
                             Slider(
-                                value = displayedBrightness,
+                                value = displayedBrightnessFraction,
                                 onValueChange = { next ->
-                                    dragBrightness = next
-                                    val rounded = next.roundToInt().coerceIn(10, 255)
-                                    if (rounded != state.brightness) {
-                                        viewModel.setBrightness(rounded)
-                                    }
+                                    val clamped = next.coerceIn(0f, 1f)
+                                    dragBrightnessFraction = clamped
+                                    brightnessDragSeq++
+                                    viewModel.setBrightnessFraction(clamped)
                                 },
                                 onValueChangeFinished = {
-                                    dragBrightness = null
-                                    viewModel.refresh()
+                                    val target = dragBrightnessFraction
+                                    if (target != null) {
+                                        val seq = brightnessDragSeq
+                                        viewModel.commitBrightnessFraction(target) {
+                                            if (brightnessDragSeq == seq) {
+                                                dragBrightnessFraction = null
+                                            }
+                                        }
+                                    }
                                 },
-                                valueRange = 10f..255f,
+                                valueRange = 0f..1f,
                                 colors = sliderColors,
                                 modifier = Modifier
                                     .fillMaxWidth()

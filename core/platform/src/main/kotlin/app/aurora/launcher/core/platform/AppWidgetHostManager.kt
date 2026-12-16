@@ -1,27 +1,35 @@
 package app.aurora.launcher.core.platform
 
+import android.app.ActivityManager
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
+import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.os.UserHandle
 import android.os.UserManager
 import android.util.DisplayMetrics
 import android.util.LruCache
+import android.util.SizeF
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.RemoteViews
 import android.widget.TextView
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -56,15 +64,116 @@ class SafeAppWidgetHostView(
 ) : AppWidgetHostView(context) {
 
     private var dragFrozen: Boolean = false
+    private var onLongPress: (() -> Unit)? = null
+    private var longPressTriggered: Boolean = false
+    private var hasPendingLongPress: Boolean = false
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+
+    private val touchSlopSq: Float by lazy(LazyThreadSafetyMode.NONE) {
+        val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        slop * slop
+    }
+
+    private val longPressTimeoutMs: Long by lazy(LazyThreadSafetyMode.NONE) {
+        ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(300L)
+    }
+
+    private val longPressRunnable = Runnable {
+        if (!dragFrozen && hasPendingLongPress && parent != null && isAttachedToWindow) {
+            hasPendingLongPress = false
+            longPressTriggered = true
+            safeSystemCall { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+            onLongPress?.invoke()
+        }
+    }
 
     fun setDragFrozen(frozen: Boolean) {
         dragFrozen = frozen
+        if (frozen) {
+            cancelPendingLongPress()
+        }
+    }
+
+    fun setOnLongPressListener(listener: (() -> Unit)?) {
+        onLongPress = listener
+        if (listener == null) {
+            cancelPendingLongPress()
+            longPressTriggered = false
+        }
+    }
+
+    private fun cancelPendingLongPress() {
+        if (hasPendingLongPress) {
+            removeCallbacks(longPressRunnable)
+            hasPendingLongPress = false
+        }
+    }
+
+    override fun cancelLongPress() {
+        cancelPendingLongPress()
+        super.cancelLongPress()
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelPendingLongPress()
+        longPressTriggered = false
+        super.onDetachedFromWindow()
     }
 
     // Intercepting touch events during Workspace drag prevents RemoteViews from stealing pointer gestures (S-03).
+    // When not frozen, a touchSlop-guarded long-press detector lets users enter Edit Mode on clickable 3P widgets.
     override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean {
-        if (dragFrozen) return true
-        return super.onInterceptTouchEvent(ev)
+        if (dragFrozen) {
+            cancelPendingLongPress()
+            return true
+        }
+        val event = ev ?: return super.onInterceptTouchEvent(ev)
+        if (onLongPress != null) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    longPressTriggered = false
+                    cancelPendingLongPress()
+                    downX = event.x
+                    downY = event.y
+                    hasPendingLongPress = true
+                    postDelayed(longPressRunnable, longPressTimeoutMs)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (hasPendingLongPress) {
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        if (dx * dx + dy * dy > touchSlopSq) {
+                            cancelPendingLongPress()
+                        }
+                    }
+                }
+                MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    cancelPendingLongPress()
+                    if (longPressTriggered) {
+                        longPressTriggered = false
+                        return true
+                    }
+                }
+            }
+            if (longPressTriggered) {
+                return true
+            }
+        }
+        return super.onInterceptTouchEvent(event)
+    }
+
+    override fun onTouchEvent(event: MotionEvent?): Boolean {
+        if (longPressTriggered) {
+            val action = event?.actionMasked
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                longPressTriggered = false
+            }
+            return true
+        }
+        return super.onTouchEvent(event)
     }
 
     override fun updateAppWidget(remoteViews: RemoteViews?) {
@@ -100,10 +209,88 @@ open class AppWidgetHostManager(
     private val dispatchers: AuroraDispatchers? = null,
 ) : DefaultLifecycleObserver {
 
+    internal data class WidgetSizeBoundsDp(
+        val minWidthDp: Int,
+        val minHeightDp: Int,
+        val maxWidthDp: Int,
+        val maxHeightDp: Int,
+        val targetWidthDp: Int,
+        val targetHeightDp: Int,
+    )
+
     companion object {
         const val HOST_ID = 1024
         internal const val WIDGET_PREVIEW_FALLBACK_DENSITY = DisplayMetrics.DENSITY_XHIGH
         internal const val HOST_CATEGORY_HOME_SCREEN = AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN
+        internal const val PREVIEW_CACHE_BYTES_NORMAL = 6 * 1024 * 1024
+        internal const val PREVIEW_CACHE_BYTES_LOW_RAM = 2 * 1024 * 1024
+        internal const val NEGATIVE_PREVIEW_MISS_TTL_MS = 60_000L
+        private const val MAX_NEGATIVE_MISS_ENTRIES = 256
+
+        internal fun resolvePreviewCacheMaxBytes(isLowRamDevice: Boolean): Int =
+            if (isLowRamDevice) PREVIEW_CACHE_BYTES_LOW_RAM else PREVIEW_CACHE_BYTES_NORMAL
+
+        internal fun resolveWidgetSizeDp(
+            spanX: Int,
+            spanY: Int,
+            widthDp: Int? = null,
+            heightDp: Int? = null,
+        ): WidgetSizeBoundsDp {
+            val safeSpanX = spanX.coerceAtLeast(1)
+            val safeSpanY = spanY.coerceAtLeast(1)
+            val measuredW = widthDp?.takeIf { it > 0 }?.coerceAtLeast(40)
+            val measuredH = heightDp?.takeIf { it > 0 }?.coerceAtLeast(40)
+            val minWidth = measuredW ?: (safeSpanX * 70 - 16).coerceAtLeast(40)
+            val minHeight = measuredH ?: (safeSpanY * 70 - 16).coerceAtLeast(40)
+            val maxWidth = measuredW ?: (safeSpanX * 70).coerceAtLeast(40)
+            val maxHeight = measuredH ?: (safeSpanY * 70).coerceAtLeast(40)
+            return WidgetSizeBoundsDp(
+                minWidthDp = minWidth,
+                minHeightDp = minHeight,
+                maxWidthDp = maxWidth,
+                maxHeightDp = maxHeight,
+                targetWidthDp = measuredW ?: maxWidth,
+                targetHeightDp = measuredH ?: maxHeight,
+            )
+        }
+
+        internal fun resolveProviderUserSerialSafely(
+            profileProvider: () -> UserHandle?,
+            serialProvider: (UserHandle) -> Long?,
+        ): Long = safeSystemCall {
+            val profile = profileProvider() ?: return@safeSystemCall 0L
+            serialProvider(profile) ?: 0L
+        }.getOrNull() ?: 0L
+
+        internal fun resolveProviderDescriptionSafely(
+            descriptionProvider: () -> CharSequence?,
+        ): String = safeSystemCall {
+            descriptionProvider()?.toString()
+        }.getOrNull().orEmpty()
+
+        internal fun <T> matchProviderInfoSafely(
+            providers: List<T>,
+            target: ComponentKey,
+            packageNameOf: (T) -> String?,
+            classNameOf: (T) -> String?,
+            userSerialOf: (T) -> Long,
+        ): T? {
+            var componentFallback: T? = null
+            for (provider in providers) {
+                val pkg = safeSystemCall { packageNameOf(provider) }.getOrNull() ?: continue
+                if (pkg != target.packageName) continue
+                val cls = safeSystemCall { classNameOf(provider) }.getOrNull() ?: continue
+                if (cls != target.activityClass) continue
+                if (componentFallback == null) {
+                    componentFallback = provider
+                }
+                val serial = safeSystemCall { userSerialOf(provider) }.getOrNull() ?: 0L
+                if (serial == target.userSerial) {
+                    return provider
+                }
+            }
+            return componentFallback
+        }
 
         internal fun deduplicateAndSortCandidates(
             candidates: List<WidgetProviderCandidate>,
@@ -226,7 +413,6 @@ open class AppWidgetHostManager(
     }
 
     fun allocateWidgetId(): Int {
-        ensureListeningImmediatelyIfStarted()
         return safeSystemCall { appWidgetHost?.allocateAppWidgetId() ?: -1 }.getOrNull() ?: -1
     }
 
@@ -234,6 +420,16 @@ open class AppWidgetHostManager(
         if (appWidgetId <= 0) return
         systemCallAttempts.incrementAndGet()
         safeSystemCall { appWidgetHost?.deleteAppWidgetId(appWidgetId) }
+    }
+
+    open fun releaseUncommittedWidgetId(
+        appWidgetId: Int,
+        hasRemainingSystemWidgets: Boolean,
+    ) {
+        deleteWidgetId(appWidgetId)
+        if (!hasRemainingSystemWidgets) {
+            setHasActiveWidgets(false)
+        }
     }
 
     fun bindWidgetIfAllowed(
@@ -325,22 +521,39 @@ open class AppWidgetHostManager(
         spanX: Int,
         spanY: Int,
         gridSpec: GridSpec,
+        widthDp: Int? = null,
+        heightDp: Int? = null,
     ) {
         if (appWidgetId <= 0 || view == null) return
         systemCallAttempts.incrementAndGet()
         safeSystemCall {
-            val minWidth = (spanX * 70 - 16).coerceAtLeast(40)
-            val minHeight = (spanY * 70 - 16).coerceAtLeast(40)
-            val maxWidth = spanX * 70
-            val maxHeight = spanY * 70
+            val bounds = resolveWidgetSizeDp(
+                spanX = spanX,
+                spanY = spanY,
+                widthDp = widthDp,
+                heightDp = heightDp,
+            )
             val options = Bundle().apply {
-                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, minWidth)
-                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, minHeight)
-                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, maxWidth)
-                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, maxHeight)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, bounds.minWidthDp)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, bounds.minHeightDp)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, bounds.maxWidthDp)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, bounds.maxHeightDp)
             }
-            view.updateAppWidgetSize(options, minWidth, minHeight, maxWidth, maxHeight)
-            appWidgetManager?.updateAppWidgetOptions(appWidgetId, options)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                view.updateAppWidgetSize(
+                    options,
+                    listOf(SizeF(bounds.targetWidthDp.toFloat(), bounds.targetHeightDp.toFloat())),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                view.updateAppWidgetSize(
+                    options,
+                    bounds.minWidthDp,
+                    bounds.minHeightDp,
+                    bounds.maxWidthDp,
+                    bounds.maxHeightDp,
+                )
+            }
         }
     }
 
@@ -351,9 +564,11 @@ open class AppWidgetHostManager(
         val ctx = context ?: return@safeSystemCall null
         val density = ctx.resources.displayMetrics.density.coerceAtLeast(1f)
         val pm = ctx.packageManager
-        val providerComp = info.provider ?: return@safeSystemCall null
-        val profile = info.profile
-        val serial = userManager?.getSerialNumberForUser(profile) ?: 0L
+        val providerComp = safeSystemCall { info.provider }.getOrNull() ?: return@safeSystemCall null
+        val serial = resolveProviderUserSerialSafely(
+            profileProvider = { info.profile },
+            serialProvider = { profile -> userManager?.getSerialNumberForUser(profile) },
+        )
         val appLabel = safeSystemCall {
             val appInfo = pm.getApplicationInfo(providerComp.packageName, 0)
             pm.getApplicationLabel(appInfo).toString()
@@ -370,7 +585,7 @@ open class AppWidgetHostManager(
         val widgetLabel = safeSystemCall { info.loadLabel(pm)?.toString() }.getOrNull()
             .takeUnless { it.isNullOrBlank() } ?: appLabel
         val description = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            info.loadDescription(ctx)?.toString().orEmpty()
+            resolveProviderDescriptionSafely { info.loadDescription(ctx) }
         } else {
             ""
         }
@@ -437,11 +652,13 @@ open class AppWidgetHostManager(
             minSpanY = minSpanY.coerceAtMost(defaultSpanY),
             maxSpanX = maxSpanX.coerceAtLeast(defaultSpanX),
             maxSpanY = maxSpanY.coerceAtLeast(defaultSpanY),
-            hasConfigurationActivity = info.configure != null,
+            hasConfigurationActivity = safeSystemCall { info.configure != null }.getOrNull() ?: false,
         )
     }.getOrNull()
 
-    private val providerInfoCache = ConcurrentHashMap<ComponentKey, AppWidgetProviderInfo>()
+    @Volatile
+    private var providerInfoCache: Map<ComponentKey, AppWidgetProviderInfo> = emptyMap()
+    private val providerInfoCacheLock = Any()
 
     private fun queryAllProviderInfos(): List<AppWidgetProviderInfo> {
         val manager = appWidgetManager ?: return emptyList()
@@ -472,83 +689,158 @@ open class AppWidgetHostManager(
                     candidates.add(candidate)
                 }
             }
-            providerInfoCache.clear()
-            providerInfoCache.putAll(nextInfoCache)
+            synchronized(providerInfoCacheLock) {
+                providerInfoCache = nextInfoCache
+            }
+            negativePreviewMisses.clear()
             deduplicateAndSortCandidates(candidates)
         }
 
-    private val previewCache = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int {
-            return value.allocationByteCount.coerceAtLeast(1)
+    private val isLowRamDevice: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        safeSystemCall {
+            context?.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
+        }.getOrNull() ?: false
+    }
+
+    private val previewCache: LruCache<String, Bitmap> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        object : LruCache<String, Bitmap>(resolvePreviewCacheMaxBytes(isLowRamDevice)) {
+            override fun sizeOf(key: String, value: Bitmap): Int {
+                return value.allocationByteCount.coerceAtLeast(1)
+            }
         }
     }
 
+    private val negativePreviewMisses = ConcurrentHashMap<String, Long>()
+
+    private fun nowElapsedMs(): Long =
+        safeSystemCall { SystemClock.elapsedRealtime() }.getOrNull() ?: System.currentTimeMillis()
+
+    private fun isNegativeMissCached(cacheKey: String): Boolean {
+        val recordedAt = negativePreviewMisses[cacheKey] ?: return false
+        val age = nowElapsedMs() - recordedAt
+        if (age in 0L..NEGATIVE_PREVIEW_MISS_TTL_MS) {
+            return true
+        }
+        negativePreviewMisses.remove(cacheKey, recordedAt)
+        return false
+    }
+
+    private fun recordNegativeMiss(cacheKey: String) {
+        if (negativePreviewMisses.size >= MAX_NEGATIVE_MISS_ENTRIES) {
+            negativePreviewMisses.clear()
+        }
+        negativePreviewMisses[cacheKey] = nowElapsedMs()
+    }
+
+    private fun isolateDrawableForOffMainDraw(drawable: Drawable): Drawable =
+        safeSystemCall { drawable.constantState?.newDrawable()?.mutate() ?: drawable.mutate() }
+            .getOrNull() ?: drawable
+
     open fun clearPreviewCache() {
+        negativePreviewMisses.clear()
+        if (context == null) return
         safeSystemCall { previewCache.evictAll() }
+    }
+
+    open fun onTrimMemory(level: Int) {
+        safeSystemCall {
+            val shouldEvict = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                (isLowRamDevice && level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE)
+            if (shouldEvict) {
+                clearPreviewCache()
+            }
+        }
     }
 
     fun loadWidgetPreview(candidate: WidgetProviderCandidate): Bitmap? {
         if (AuroraBuiltInWidget.isBuiltIn(candidate.provider)) return null
-        val cacheKey = "preview_" + candidate.provider.asCompactKey()
-        previewCache.get(cacheKey)?.let { return it }
-
         val ctx = context ?: return null
+        val cacheKey = "preview_" + candidate.provider.asCompactKey()
+        safeSystemCall { previewCache.get(cacheKey) }.getOrNull()?.let { return it }
+        if (isNegativeMissCached(cacheKey)) return null
         val info = providerInfoCache[candidate.provider] ?: run {
             val providers = queryAllProviderInfos()
-            val exactProfileMatch = providers.firstOrNull {
-                val serial = userManager?.getSerialNumberForUser(it.profile) ?: 0L
-                it.provider?.packageName == candidate.provider.packageName &&
-                    it.provider?.className == candidate.provider.activityClass &&
-                    serial == candidate.provider.userSerial
-            }
-            val matched = exactProfileMatch ?: providers.firstOrNull {
-                it.provider?.packageName == candidate.provider.packageName &&
-                    it.provider?.className == candidate.provider.activityClass
-            }
+            val matched = matchProviderInfoSafely(
+                providers = providers,
+                target = candidate.provider,
+                packageNameOf = { it.provider?.packageName },
+                classNameOf = { it.provider?.className },
+                userSerialOf = { providerInfo ->
+                    resolveProviderUserSerialSafely(
+                        profileProvider = { providerInfo.profile },
+                        serialProvider = { profile -> userManager?.getSerialNumberForUser(profile) },
+                    )
+                },
+            )
             matched?.also { resolved ->
-                providerInfoCache[candidate.provider] = resolved
+                synchronized(providerInfoCacheLock) {
+                    providerInfoCache = providerInfoCache + (candidate.provider to resolved)
+                }
             }
-        } ?: return null
+        } ?: run {
+            recordNegativeMiss(cacheKey)
+            return null
+        }
 
-        val drawable = safeSystemCall { info.loadPreviewImage(ctx, WIDGET_PREVIEW_FALLBACK_DENSITY) }.getOrNull()
+        val rawDrawable = safeSystemCall { info.loadPreviewImage(ctx, WIDGET_PREVIEW_FALLBACK_DENSITY) }.getOrNull()
             ?: safeSystemCall { info.loadPreviewImage(ctx, 0) }.getOrNull()
             ?: safeSystemCall { info.loadIcon(ctx, WIDGET_PREVIEW_FALLBACK_DENSITY) }.getOrNull()
             ?: safeSystemCall { info.loadIcon(ctx, 0) }.getOrNull()
-            ?: return null
+            ?: run {
+                recordNegativeMiss(cacheKey)
+                return null
+            }
 
-        return safeSystemCall {
+        val bitmap = safeSystemCall {
+            val drawable = isolateDrawableForOffMainDraw(rawDrawable)
             val w = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth else 280
             val h = if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight else 140
             val scale = minOf(1f, 360f / maxOf(w, h))
             val targetW = (w * scale).toInt().coerceAtLeast(1)
             val targetH = (h * scale).toInt().coerceAtLeast(1)
-            val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
+            val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
             drawable.setBounds(0, 0, targetW, targetH)
             drawable.draw(canvas)
-            previewCache.put(cacheKey, bitmap)
-            bitmap
+            previewCache.put(cacheKey, out)
+            negativePreviewMisses.remove(cacheKey)
+            out
         }.getOrNull()
+        if (bitmap == null) {
+            recordNegativeMiss(cacheKey)
+        }
+        return bitmap
     }
 
     fun loadWidgetAppIcon(candidate: WidgetProviderCandidate): Bitmap? {
         if (AuroraBuiltInWidget.isBuiltIn(candidate.provider)) return null
-        val cacheKey = "icon_" + candidate.provider.packageName
-        previewCache.get(cacheKey)?.let { return it }
-
         val ctx = context ?: return null
-        val drawable = safeSystemCall {
+        val cacheKey = "icon_" + candidate.provider.packageName
+        safeSystemCall { previewCache.get(cacheKey) }.getOrNull()?.let { return it }
+        if (isNegativeMissCached(cacheKey)) return null
+        val rawDrawable = safeSystemCall {
             ctx.packageManager.getApplicationIcon(candidate.provider.packageName)
-        }.getOrNull() ?: return null
+        }.getOrNull() ?: run {
+            recordNegativeMiss(cacheKey)
+            return null
+        }
 
-        return safeSystemCall {
+        val bitmap = safeSystemCall {
+            val drawable = isolateDrawableForOffMainDraw(rawDrawable)
             val sizePx = 96
-            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
+            val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
             drawable.setBounds(0, 0, sizePx, sizePx)
             drawable.draw(canvas)
-            previewCache.put(cacheKey, bitmap)
-            bitmap
+            previewCache.put(cacheKey, out)
+            negativePreviewMisses.remove(cacheKey)
+            out
         }.getOrNull()
+        if (bitmap == null) {
+            recordNegativeMiss(cacheKey)
+        }
+        return bitmap
     }
 }
