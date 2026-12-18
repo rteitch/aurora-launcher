@@ -42,6 +42,71 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
+internal const val KEY_PENDING_CONFIG_WIDGET_ID = "pending_config_widget_id"
+internal const val KEY_PENDING_CONFIG_ITEM_ID = "pending_config_item_id"
+
+internal data class PinConfigRestoreResult(
+    val shouldFinishInvalid: Boolean,
+    val restoredPendingConfigWidgetId: Int?,
+)
+
+internal sealed interface PinWidgetOutcome {
+    data object Invalid : PinWidgetOutcome
+    data object NoSpace : PinWidgetOutcome
+    data class Placed(
+        val allocatedId: Int,
+        val placedId: ItemId,
+        val needsConfiguration: Boolean,
+    ) : PinWidgetOutcome
+}
+
+internal object PinWidgetCoordinator {
+    fun resolveStartupRestore(
+        savedPendingConfigWidgetId: Int?,
+        hasValidPinRequest: Boolean,
+    ): PinConfigRestoreResult {
+        val validSavedId = savedPendingConfigWidgetId?.takeIf { it > 0 }
+        if (validSavedId != null) {
+            return PinConfigRestoreResult(
+                shouldFinishInvalid = false,
+                restoredPendingConfigWidgetId = validSavedId,
+            )
+        }
+        return PinConfigRestoreResult(
+            shouldFinishInvalid = !hasValidPinRequest,
+            restoredPendingConfigWidgetId = null,
+        )
+    }
+
+    suspend fun executeWidgetPin(
+        allocateWidgetId: suspend () -> Int,
+        acceptPinRequest: suspend (allocatedId: Int) -> Boolean,
+        placeWidget: suspend (allocatedId: Int) -> ItemId?,
+        deleteWidgetId: suspend (allocatedId: Int) -> Unit,
+        removePlacedItem: suspend (placedId: ItemId) -> Unit,
+        hasConfigurationActivity: Boolean,
+    ): PinWidgetOutcome {
+        val allocatedId = allocateWidgetId()
+        if (allocatedId <= 0) return PinWidgetOutcome.Invalid
+        // Bind widget ID via system pinRequest.accept(extras) BEFORE inserting ACTIVE widget into workspace.
+        val accepted = acceptPinRequest(allocatedId)
+        if (!accepted) {
+            deleteWidgetId(allocatedId)
+            return PinWidgetOutcome.Invalid
+        }
+        val placedId = placeWidget(allocatedId)
+        if (placedId == null) {
+            deleteWidgetId(allocatedId)
+            return PinWidgetOutcome.NoSpace
+        }
+        return PinWidgetOutcome.Placed(
+            allocatedId = allocatedId,
+            placedId = placedId,
+            needsConfiguration = hasConfigurationActivity,
+        )
+    }
+}
+
 @AndroidEntryPoint
 class PinRequestActivity : ComponentActivity() {
 
@@ -49,12 +114,6 @@ class PinRequestActivity : ComponentActivity() {
         val requestType: Int,
         val packageName: String,
         val itemId: String,
-    )
-
-    private data class WidgetPinPrep(
-        val candidate: WidgetProviderCandidate,
-        val allocatedId: Int,
-        val placedId: ItemId?,
     )
 
     companion object {
@@ -72,13 +131,16 @@ class PinRequestActivity : ComponentActivity() {
 
     private var acquiredPinKey: ActivePinKey? = null
     private var pendingConfigWidgetId: Int? = null
+    private var pendingConfigPlacedItemId: ItemId? = null
     private val submitGuard = AtomicBoolean(false)
 
     private val widgetConfigLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         val widgetId = pendingConfigWidgetId
+        val placedId = pendingConfigPlacedItemId
         pendingConfigWidgetId = null
+        pendingConfigPlacedItemId = null
         if (result.resultCode == RESULT_OK && widgetId != null && widgetId > 0) {
             lifecycleScope.launch {
                 withContext(Dispatchers.IO) {
@@ -86,8 +148,37 @@ class PinRequestActivity : ComponentActivity() {
                 }
                 finish()
             }
+        } else if (widgetId != null && widgetId > 0) {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) {
+                    if (placedId != null) {
+                        val settings = settingsRepository.currentSettingsOrNull()
+                            ?: settingsRepository.settings.first()
+                        val config = resources.configuration
+                        val isTablet = ViewportClassifier.isTabletViewport(
+                            smallestScreenWidthDp = config.smallestScreenWidthDp,
+                            screenWidthDp = config.screenWidthDp,
+                            screenHeightDp = config.screenHeightDp,
+                        )
+                        val gridSpec = settings.effectiveGridSpec(isTabletViewport = isTablet)
+                        workspaceRepository.removeItemFromHome(placedId, gridSpec)
+                    }
+                    appWidgetHostManager.deleteWidgetId(widgetId)
+                }
+                finish()
+            }
         } else {
             finish()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingConfigWidgetId?.takeIf { it > 0 }?.let { widgetId ->
+            outState.putInt(KEY_PENDING_CONFIG_WIDGET_ID, widgetId)
+        }
+        pendingConfigPlacedItemId?.let { itemId ->
+            outState.putLong(KEY_PENDING_CONFIG_ITEM_ID, itemId.value)
         }
     }
 
@@ -100,10 +191,23 @@ class PinRequestActivity : ComponentActivity() {
         val launcherApps = getSystemService(LauncherApps::class.java)
         val userManager = getSystemService(UserManager::class.java)
         val pinRequest = safeSystemCall { launcherApps?.getPinItemRequest(intent) }.getOrNull()
+        val savedPendingConfigId = savedInstanceState?.getInt(KEY_PENDING_CONFIG_WIDGET_ID, 0)?.takeIf { it > 0 }
+        val restoreResult = PinWidgetCoordinator.resolveStartupRestore(
+            savedPendingConfigWidgetId = savedPendingConfigId,
+            hasValidPinRequest = pinRequest != null && pinRequest.isValid,
+        )
+        pendingConfigWidgetId = restoreResult.restoredPendingConfigWidgetId
+        if (restoreResult.restoredPendingConfigWidgetId != null) {
+            val savedItemId = savedInstanceState?.getLong(KEY_PENDING_CONFIG_ITEM_ID, -1L) ?: -1L
+            pendingConfigPlacedItemId = savedItemId.takeIf { it > 0L }?.let(::ItemId)
+        }
 
-        if (pinRequest == null || !pinRequest.isValid) {
+        if (restoreResult.shouldFinishInvalid) {
             Toast.makeText(this, getString(R.string.pin_request_invalid), Toast.LENGTH_SHORT).show()
             finish()
+            return
+        }
+        if (pinRequest == null || !pinRequest.isValid) {
             return
         }
 
@@ -200,11 +304,29 @@ class PinRequestActivity : ComponentActivity() {
                                                     )
                                                 }
                                                 if (!pinned) {
-                                                    Toast.makeText(
-                                                        this@PinRequestActivity,
-                                                        getString(R.string.home_grid_full_notice),
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
+                                                    val alreadyPinned = withContext(Dispatchers.IO) {
+                                                        val snap = workspaceRepository.observeWorkspace(
+                                                            MutableStateFlow(gridSpec),
+                                                        ).first()
+                                                        (snap.pages.flatMap { it.items } + snap.dockItems)
+                                                            .filterIsInstance<WorkspaceItem.PinnedShortcut>()
+                                                            .any {
+                                                                it.shortcutId == shortcutInfo.id &&
+                                                                    it.packageName == shortcutInfo.`package` &&
+                                                                    it.userSerial == serial
+                                                            }
+                                                    }
+                                                    if (alreadyPinned) {
+                                                        withContext(Dispatchers.IO) {
+                                                            safeSystemCall { pinRequest.accept() }
+                                                        }
+                                                    } else {
+                                                        Toast.makeText(
+                                                            this@PinRequestActivity,
+                                                            getString(R.string.home_grid_full_notice),
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
                                                     return@launch
                                                 }
                                                 val accepted = withContext(Dispatchers.IO) {
@@ -234,28 +356,10 @@ class PinRequestActivity : ComponentActivity() {
                                                 }
                                             }
                                             widgetInfo != null -> {
-                                                val prepResult = withContext(Dispatchers.IO) {
-                                                    val candidate = appWidgetHostManager.toWidgetCandidate(
-                                                        widgetInfo,
-                                                        gridSpec,
-                                                    ) ?: return@withContext null
-                                                    val allocatedId = appWidgetHostManager.allocateWidgetId()
-                                                    if (allocatedId <= 0) return@withContext null
-                                                    val placedId = workspaceRepository.placeWidget(
-                                                        candidate = candidate,
-                                                        appWidgetId = AppWidgetId(allocatedId),
-                                                        preferredPageId = null,
-                                                        gridSpec = gridSpec,
-                                                        needsConfig = candidate.hasConfigurationActivity,
-                                                        reservePage0TopRow = reserveTopRow,
-                                                    )
-                                                    if (placedId == null) {
-                                                        appWidgetHostManager.deleteWidgetId(allocatedId)
-                                                        return@withContext WidgetPinPrep(candidate, -1, null)
-                                                    }
-                                                    WidgetPinPrep(candidate, allocatedId, placedId)
+                                                val candidate = withContext(Dispatchers.IO) {
+                                                    appWidgetHostManager.toWidgetCandidate(widgetInfo, gridSpec)
                                                 }
-                                                if (prepResult == null) {
+                                                if (candidate == null) {
                                                     Toast.makeText(
                                                         this@PinRequestActivity,
                                                         getString(R.string.pin_request_invalid),
@@ -263,53 +367,97 @@ class PinRequestActivity : ComponentActivity() {
                                                     ).show()
                                                     return@launch
                                                 }
-                                                val (candidate, allocatedId, placedId) = prepResult
-                                                if (allocatedId <= 0 || placedId == null) {
-                                                    Toast.makeText(
-                                                        this@PinRequestActivity,
-                                                        getString(R.string.home_grid_full_notice),
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                    return@launch
-                                                }
-                                                val extras = Bundle().apply {
-                                                    putInt(AppWidgetManager.EXTRA_APPWIDGET_ID, allocatedId)
-                                                }
-                                                val accepted = withContext(Dispatchers.IO) {
-                                                    safeSystemCall { pinRequest.accept(extras) }.getOrNull() ?: false
-                                                }
-                                                if (!accepted) {
-                                                    withContext(Dispatchers.IO) {
-                                                        workspaceRepository.removeItemFromHome(placedId, gridSpec)
-                                                        appWidgetHostManager.deleteWidgetId(allocatedId)
-                                                    }
-                                                    Toast.makeText(
-                                                        this@PinRequestActivity,
-                                                        getString(R.string.pin_request_invalid),
-                                                        Toast.LENGTH_SHORT,
-                                                    ).show()
-                                                    return@launch
-                                                }
-                                                if (candidate.hasConfigurationActivity) {
-                                                    val configIntent = withContext(Dispatchers.IO) {
-                                                        appWidgetHostManager.createConfigurationIntent(allocatedId)
-                                                    }
-                                                    if (configIntent != null) {
-                                                        pendingConfigWidgetId = allocatedId
-                                                        val launched = runCatching {
-                                                            widgetConfigLauncher.launch(configIntent)
-                                                            true
-                                                        }.getOrDefault(false)
-                                                        if (launched) {
-                                                            launchConfigPending = true
-                                                        } else {
-                                                            pendingConfigWidgetId = null
-                                                        }
-                                                    } else {
+                                                val outcome = PinWidgetCoordinator.executeWidgetPin(
+                                                    allocateWidgetId = {
                                                         withContext(Dispatchers.IO) {
-                                                            workspaceRepository.markWidgetConfigured(
-                                                                AppWidgetId(allocatedId),
+                                                            appWidgetHostManager.allocateWidgetId()
+                                                        }
+                                                    },
+                                                    acceptPinRequest = { allocatedId ->
+                                                        val extras = Bundle().apply {
+                                                            putInt(AppWidgetManager.EXTRA_APPWIDGET_ID, allocatedId)
+                                                        }
+                                                        withContext(Dispatchers.IO) {
+                                                            safeSystemCall { pinRequest.accept(extras) }.getOrNull() ?: false
+                                                        }
+                                                    },
+                                                    placeWidget = { allocatedId ->
+                                                        withContext(Dispatchers.IO) {
+                                                            workspaceRepository.placeWidget(
+                                                                candidate = candidate,
+                                                                appWidgetId = AppWidgetId(allocatedId),
+                                                                preferredPageId = null,
+                                                                gridSpec = gridSpec,
+                                                                needsConfig = candidate.hasConfigurationActivity,
+                                                                reservePage0TopRow = reserveTopRow,
                                                             )
+                                                        }
+                                                    },
+                                                    deleteWidgetId = { allocatedId ->
+                                                        withContext(Dispatchers.IO) {
+                                                            appWidgetHostManager.deleteWidgetId(allocatedId)
+                                                        }
+                                                    },
+                                                    removePlacedItem = { placedId ->
+                                                        withContext(Dispatchers.IO) {
+                                                            workspaceRepository.removeItemFromHome(placedId, gridSpec)
+                                                        }
+                                                    },
+                                                    hasConfigurationActivity = candidate.hasConfigurationActivity,
+                                                )
+                                                when (outcome) {
+                                                    PinWidgetOutcome.Invalid -> {
+                                                        Toast.makeText(
+                                                            this@PinRequestActivity,
+                                                            getString(R.string.pin_request_invalid),
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                        return@launch
+                                                    }
+                                                    PinWidgetOutcome.NoSpace -> {
+                                                        Toast.makeText(
+                                                            this@PinRequestActivity,
+                                                            getString(R.string.home_grid_full_notice),
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                        return@launch
+                                                    }
+                                                    is PinWidgetOutcome.Placed -> {
+                                                        if (outcome.needsConfiguration) {
+                                                            val configIntent = withContext(Dispatchers.IO) {
+                                                                appWidgetHostManager.createConfigurationIntent(
+                                                                    outcome.allocatedId,
+                                                                )
+                                                            }
+                                                            if (configIntent != null) {
+                                                                pendingConfigWidgetId = outcome.allocatedId
+                                                                pendingConfigPlacedItemId = outcome.placedId
+                                                                val launched = runCatching {
+                                                                    widgetConfigLauncher.launch(configIntent)
+                                                                    true
+                                                                }.getOrDefault(false)
+                                                                if (launched) {
+                                                                    launchConfigPending = true
+                                                                } else {
+                                                                    pendingConfigWidgetId = null
+                                                                    pendingConfigPlacedItemId = null
+                                                                    withContext(Dispatchers.IO) {
+                                                                        workspaceRepository.removeItemFromHome(
+                                                                            outcome.placedId,
+                                                                            gridSpec,
+                                                                        )
+                                                                        appWidgetHostManager.deleteWidgetId(
+                                                                            outcome.allocatedId,
+                                                                        )
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                withContext(Dispatchers.IO) {
+                                                                    workspaceRepository.markWidgetConfigured(
+                                                                        AppWidgetId(outcome.allocatedId),
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }

@@ -259,12 +259,13 @@ object GridOccupancyEngine {
                             }
                         }
                         val draggedIsReservedTopRow = draggedOriginal != null && draggedPageId != null &&
-                            reservePage0TopRow && snapshot.gridSpec.rows > 1 && draggedOriginal.second == 0 &&
-                            if (smartHeaderPageId != null) {
-                                draggedPageId == smartHeaderPageId
-                            } else {
-                                snapshot.pages.firstOrNull { it.id == draggedPageId }?.position == 0
-                            }
+                            isSmartHeaderReservedTopRow(
+                                snapshot = snapshot,
+                                pageId = draggedPageId,
+                                cellY = draggedOriginal.second,
+                                reservePage0TopRow = reservePage0TopRow,
+                                smartHeaderPageId = smartHeaderPageId,
+                            )
                         if (draggedOriginal != null && draggedPageId != null && !draggedIsReservedTopRow) {
                             DropResolution.SwapItems(
                                 movedItemId = dragged.id,
@@ -324,14 +325,45 @@ object GridOccupancyEngine {
                     if (draggedDesktop != null && sortedDock.isNotEmpty()) {
                         val clampedRank = target.rank.coerceIn(0, sortedDock.lastIndex)
                         val displaced = sortedDock[clampedRank]
-                        DropResolution.SwapDesktopAndDock(
-                            draggedItemId = dragged.id,
-                            targetDockRank = clampedRank,
-                            displacedDockItemId = displaced.id,
-                            displacedPageId = draggedDesktop.first,
-                            displacedCellX = draggedDesktop.second,
-                            displacedCellY = draggedDesktop.third,
-                        )
+                        val (draggedPageId, draggedCellX, draggedCellY) = draggedDesktop
+                        val displacedCoords: Pair<Int, Int>? = if (
+                            isSmartHeaderReservedTopRow(
+                                snapshot = snapshot,
+                                pageId = draggedPageId,
+                                cellY = draggedCellY,
+                                reservePage0TopRow = reservePage0TopRow,
+                                smartHeaderPageId = smartHeaderPageId,
+                            )
+                        ) {
+                            val page = snapshot.pages.firstOrNull { it.id == draggedPageId }
+                            if (page != null) {
+                                findFirstFreeSpan(
+                                    items = page.items,
+                                    columns = snapshot.gridSpec.columns,
+                                    rows = snapshot.gridSpec.rows,
+                                    spanX = 1,
+                                    spanY = 1,
+                                    minRow = 1,
+                                    ignoreItemId = dragged.id,
+                                )
+                            } else {
+                                null
+                            }
+                        } else {
+                            draggedCellX to draggedCellY
+                        }
+                        if (displacedCoords == null) {
+                            DropResolution.Reject("No space below Smart Glance for displaced dock item")
+                        } else {
+                            DropResolution.SwapDesktopAndDock(
+                                draggedItemId = dragged.id,
+                                targetDockRank = clampedRank,
+                                displacedDockItemId = displaced.id,
+                                displacedPageId = draggedPageId,
+                                displacedCellX = displacedCoords.first,
+                                displacedCellY = displacedCoords.second,
+                            )
+                        }
                     } else {
                         DropResolution.Reject("Dock is at capacity")
                     }
@@ -633,21 +665,43 @@ object GridOccupancyEngine {
         )
     }
 
+    private fun isSmartHeaderReservedTopRow(
+        snapshot: WorkspaceSnapshot,
+        pageId: PageId,
+        cellY: Int,
+        reservePage0TopRow: Boolean,
+        smartHeaderPageId: PageId?,
+    ): Boolean {
+        if (!reservePage0TopRow || snapshot.gridSpec.rows <= 1 || cellY != 0) return false
+        return if (smartHeaderPageId != null) {
+            pageId == smartHeaderPageId
+        } else {
+            snapshot.pages.firstOrNull { it.id == pageId }?.position == 0
+        }
+    }
+
     /**
-     * Shifts any items currently occupying row 0 on Page 0 down to free cells (or subsequent pages)
-     * so the Smart Glance Header can be restored without colliding with existing items.
+     * Shifts any items currently occupying row 0 on the active Smart Glance page down to free
+     * cells (or subsequent pages) so the Smart Glance Header can be restored without colliding
+     * with existing items.
      */
     fun shiftPage0TopRowDown(
         snapshot: WorkspaceSnapshot,
         nextPageIdGenerator: ((Int) -> PageId)? = null,
+        smartHeaderPageId: PageId? = null,
     ): WorkspaceSnapshot {
         val orderedPages = snapshot.pages.sortedBy { it.position }
-        val page0 = orderedPages.firstOrNull() ?: return snapshot
+        val targetPageIdx = if (smartHeaderPageId != null) {
+            orderedPages.indexOfFirst { it.id == smartHeaderPageId }.takeIf { it >= 0 } ?: 0
+        } else {
+            0
+        }
+        val targetPage = orderedPages.getOrNull(targetPageIdx) ?: return snapshot
         val cols = snapshot.gridSpec.columns
         val rows = snapshot.gridSpec.rows
         if (rows <= 1) return snapshot
 
-        val (topRowItems, keptPage0Items) = page0.items.partition { item ->
+        val (topRowItems, keptTargetItems) = targetPage.items.partition { item ->
             val bounds = itemDesktopBounds(item)
             bounds != null && bounds.second == 0
         }
@@ -661,7 +715,7 @@ object GridOccupancyEngine {
         )
 
         val mutablePages = orderedPages.mapIndexed { idx, page ->
-            val items = if (idx == 0) keptPage0Items.toMutableList() else page.items.toMutableList()
+            val items = if (idx == targetPageIdx) keptTargetItems.toMutableList() else page.items.toMutableList()
             page.id to items
         }.toMutableList()
         val maxExistingId = orderedPages.maxOfOrNull { it.id.value } ?: 0L
@@ -671,10 +725,15 @@ object GridOccupancyEngine {
             val (spanX, spanY) = itemSpan(clamped)
             var placed = false
 
-            // Prefer free cells below row 0 on Page 0, then existing subsequent pages.
-            for (pIdx in mutablePages.indices) {
+            // Prefer free cells below row 0 on the Smart Glance page, then other pages.
+            val searchOrder = buildList {
+                add(targetPageIdx)
+                for (i in targetPageIdx + 1 until mutablePages.size) add(i)
+                for (i in 0 until targetPageIdx) add(i)
+            }
+            for (pIdx in searchOrder) {
                 val (pId, pItems) = mutablePages[pIdx]
-                val minRow = if (pIdx == 0) 1 else 0
+                val minRow = if (pIdx == targetPageIdx) 1 else 0
                 val free = findFirstFreeSpan(
                     items = pItems,
                     columns = cols,
@@ -700,7 +759,7 @@ object GridOccupancyEngine {
 
             // Never drop an item if already at MAX_PAGES with zero free slots anywhere.
             if (!placed) {
-                mutablePages[0].second.add(rawItem)
+                mutablePages[targetPageIdx].second.add(rawItem)
             }
         }
 
@@ -1123,7 +1182,7 @@ object GridOccupancyEngine {
         is WorkspaceItem.Widget, is WorkspaceItem.WidgetStack -> item
     }
 
-    private fun dockRank(item: WorkspaceItem): Int = when (item) {
+    fun dockRank(item: WorkspaceItem): Int = when (item) {
         is WorkspaceItem.App -> (item.placement as? LeafPlacement.Dock)?.rank ?: 0
         is WorkspaceItem.PinnedShortcut -> (item.placement as? LeafPlacement.Dock)?.rank ?: 0
         is WorkspaceItem.Folder -> (item.placement as? ContainerPlacement.Dock)?.rank ?: 0

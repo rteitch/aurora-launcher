@@ -189,6 +189,8 @@ import app.aurora.launcher.core.platform.DefaultAppResolver
 import app.aurora.launcher.core.platform.DefaultAppRole
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.rememberAppIcon
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -3578,13 +3580,33 @@ internal fun bucketWidgetPhotoDecodePx(rawMaxPx: Int): Int = when {
 }
 
 private fun deleteWidgetPhotoFileIfOwned(context: Context, path: String?) {
+    deleteWidgetPhotoFileIfOwnedInDir(context.filesDir, path)
+}
+
+internal fun deleteWidgetPhotoFileIfOwnedInDir(filesDir: File, path: String?) {
     if (path.isNullOrBlank()) return
     runCatching {
-        val photosDir = File(context.filesDir, "widget_photos").canonicalFile
+        val photosDir = File(filesDir, "widget_photos").canonicalFile
         val candidate = File(path).canonicalFile
         if (candidate.parentFile == photosDir && candidate.isFile) {
             candidate.delete()
         }
+    }
+}
+
+internal fun removeWidgetPhotoFromConfig(
+    dialogScope: CoroutineScope,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    deleteOwnedPhoto: () -> Unit,
+    evictPhotoCache: () -> Unit,
+    onSaveClearedConfig: () -> Unit,
+) {
+    dialogScope.launch {
+        withContext(ioDispatcher) {
+            deleteOwnedPhoto()
+        }
+        evictPhotoCache()
+        onSaveClearedConfig()
     }
 }
 
@@ -4111,16 +4133,19 @@ private fun IosPhotosConfigDialog(
                         onClick = {
                             val previousPath = draftImagePath
                             draftImagePath = null
-                            scope.launch(Dispatchers.IO) {
-                                deleteWidgetPhotoFileIfOwned(context, previousPath)
-                                WidgetPhotoBitmapCache.evictAll()
-                            }
-                            onSave(
-                                PhotoWidgetConfig(
-                                    imagePath = null,
-                                    caption = draftCaption.trim(),
-                                    updatedAtEpochMs = System.currentTimeMillis(),
-                                ),
+                            removeWidgetPhotoFromConfig(
+                                dialogScope = scope,
+                                deleteOwnedPhoto = { deleteWidgetPhotoFileIfOwned(context, previousPath) },
+                                evictPhotoCache = { WidgetPhotoBitmapCache.evictAll() },
+                                onSaveClearedConfig = {
+                                    onSave(
+                                        PhotoWidgetConfig(
+                                            imagePath = null,
+                                            caption = draftCaption.trim(),
+                                            updatedAtEpochMs = System.currentTimeMillis(),
+                                        ),
+                                    )
+                                },
                             )
                         },
                         enabled = !isImporting,

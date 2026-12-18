@@ -341,26 +341,66 @@ open class IconCacheAndLoader(
         )?.takeUnless(::isDegenerateDrawable)
     }
 
-    private fun getMemoryCache(cKey: String): ImageBitmap? {
+    internal data class LoadedIconBitmap(
+        val imageBitmap: ImageBitmap,
+        val rawBitmap: Bitmap? = null,
+        val shouldCache: Boolean = true,
+    )
+
+    internal open val hasCacheBacking: Boolean
+        get() = context != null
+
+    internal open fun readFromMemoryCache(cKey: String): ImageBitmap? {
         if (context == null) return null
         return safeSystemCall { memoryCache.get(cKey) }.getOrNull()
     }
 
-    private fun putMemoryCache(cKey: String, bitmap: ImageBitmap) {
+    internal open fun writeToMemoryCache(cKey: String, bitmap: ImageBitmap) {
         if (context == null) return
         safeSystemCall { memoryCache.put(cKey, bitmap) }
+    }
+
+    internal open fun removeFromMemoryCache(cKey: String) {
+        if (context == null) return
+        safeSystemCall { memoryCache.remove(cKey) }
+    }
+
+    internal open fun snapshotMemoryCacheKeys(): Set<String> {
+        if (context == null) return emptySet()
+        return safeSystemCall { memoryCache.snapshot().keys.toSet() }.getOrNull().orEmpty()
+    }
+
+    internal open fun evictAllMemoryCache() {
+        if (context == null) return
+        safeSystemCall { memoryCache.evictAll() }
+    }
+
+    internal open fun trimMemoryCacheHalf() {
+        if (context == null) return
+        safeSystemCall { memoryCache.trimToSize(maxCacheBytes / 2) }
+    }
+
+    private fun getMemoryCache(cKey: String): ImageBitmap? {
+        if (!hasCacheBacking) return null
+        return readFromMemoryCache(cKey)
+    }
+
+    private fun putMemoryCache(cKey: String, bitmap: ImageBitmap) {
+        if (!hasCacheBacking) return
+        writeToMemoryCache(cKey, bitmap)
         knownCacheKeys.add(cKey)
     }
 
     private suspend fun deduplicatedLoad(
         cKey: String,
-        block: suspend () -> ImageBitmap?,
+        block: suspend (startEpoch: Int) -> ImageBitmap?,
     ): ImageBitmap? {
         getMemoryCache(cKey)?.let { return it }
+        val startEpoch = _cacheEpoch.value
         var created: Deferred<ImageBitmap?>? = null
         val newDeferred = loaderScope.async(start = CoroutineStart.LAZY) {
             try {
-                block()
+                block(startEpoch)
             } finally {
                 created?.let { inFlightLoads.remove(cKey, it) }
             }
@@ -390,7 +430,7 @@ open class IconCacheAndLoader(
         overrideSpec: IconOverrideSpec? = null,
         sizePx: Int = DEFAULT_ICON_SIZE_PX,
     ): ImageBitmap? {
-        if (context == null) return null
+        if (!hasCacheBacking) return null
         val targetSizePx = normalizeIconSizePx(sizePx)
         return getMemoryCache(cacheKey(key, iconPackPackage, overrideSpec, targetSizePx))
     }
@@ -402,9 +442,67 @@ open class IconCacheAndLoader(
         iconPackPackage: String? = null,
         sizePx: Int = DEFAULT_ICON_SIZE_PX,
     ): ImageBitmap? {
-        if (context == null) return null
+        if (!hasCacheBacking) return null
         val targetSizePx = normalizeIconSizePx(sizePx)
         return getMemoryCache(shortcutCacheKey(packageName, shortcutId, userSerial, iconPackPackage, targetSizePx))
+    }
+
+    internal open suspend fun resolveAndRasterizeAppIconForLoad(
+        key: ComponentKey,
+        iconPackPackage: String?,
+        targetSizePx: Int,
+        overrideSpec: IconOverrideSpec?,
+    ): LoadedIconBitmap? {
+        val overrideImagePath = overrideSpec?.customImagePath?.takeIf { it.isNotBlank() }
+        if (overrideImagePath != null) {
+            val customRaw = loadCustomImageFile(overrideImagePath, targetSizePx)
+            if (customRaw != null) {
+                safeSystemCall { customRaw.prepareToDraw() }
+                return LoadedIconBitmap(
+                    imageBitmap = customRaw.asImageBitmap(),
+                    rawBitmap = customRaw,
+                    shouldCache = true,
+                )
+            }
+        }
+
+        val overridePack = overrideSpec?.iconPackPackage?.takeIf { it.isNotBlank() }
+        val overrideDrawableName = overrideSpec?.drawableName?.takeIf { it.isNotBlank() }
+        val overrideDrawable = if (overridePack != null && overrideDrawableName != null) {
+            iconPackGateway?.loadSpecificDrawable(
+                packPackage = overridePack,
+                drawableName = overrideDrawableName,
+            )
+        } else {
+            null
+        }
+
+        val customDrawable = (overrideDrawable ?: if (!iconPackPackage.isNullOrBlank()) {
+            loadIconPackDrawableDirectFirst(iconPackPackage, key)
+        } else {
+            null
+        })?.takeUnless(::isDegenerateDrawable)
+
+        val resolved = if (customDrawable != null) {
+            ResolvedIconDrawable(
+                drawable = customDrawable,
+                fromIconPack = true,
+                isFallbackDefault = false,
+            )
+        } else {
+            resolveSystemDrawable(key, targetSizePx) ?: return null
+        }
+        val rawBitmap = rasterizeDrawable(
+            drawable = resolved.drawable,
+            sizePx = targetSizePx,
+            fromIconPack = resolved.fromIconPack,
+        )
+        safeSystemCall { rawBitmap.prepareToDraw() }
+        return LoadedIconBitmap(
+            imageBitmap = rawBitmap.asImageBitmap(),
+            rawBitmap = rawBitmap,
+            shouldCache = shouldCacheResolvedIcon(resolved.isFallbackDefault),
+        )
     }
 
     open suspend fun loadAppIcon(
@@ -413,69 +511,35 @@ open class IconCacheAndLoader(
         sizePx: Int = DEFAULT_ICON_SIZE_PX,
         overrideSpec: IconOverrideSpec? = null,
     ): ImageBitmap? {
-        if (context == null) return null
+        if (!hasCacheBacking) return null
         val targetSizePx = normalizeIconSizePx(sizePx)
         val cKey = cacheKey(key, iconPackPackage, overrideSpec, targetSizePx)
         getMemoryCache(cKey)?.let { return it }
 
-        return deduplicatedLoad(cKey) {
+        return deduplicatedLoad(cKey) { startEpoch ->
             getMemoryCache(cKey)?.let { return@deduplicatedLoad it }
 
             loadFromDisk(cKey)?.let { diskBitmap ->
-                putMemoryCache(cKey, diskBitmap)
+                if (_cacheEpoch.value == startEpoch) {
+                    putMemoryCache(cKey, diskBitmap)
+                }
                 return@deduplicatedLoad diskBitmap
             }
 
-            val overrideImagePath = overrideSpec?.customImagePath?.takeIf { it.isNotBlank() }
-            if (overrideImagePath != null) {
-                val customRaw = loadCustomImageFile(overrideImagePath, targetSizePx)
-                if (customRaw != null) {
-                    safeSystemCall { customRaw.prepareToDraw() }
-                    val bitmap = customRaw.asImageBitmap()
-                    putMemoryCache(cKey, bitmap)
-                    enqueueSaveToDisk(cKey, customRaw)
-                    return@deduplicatedLoad bitmap
+            val loaded = resolveAndRasterizeAppIconForLoad(
+                key = key,
+                iconPackPackage = iconPackPackage,
+                targetSizePx = targetSizePx,
+                overrideSpec = overrideSpec,
+            ) ?: return@deduplicatedLoad null
+
+            if (loaded.shouldCache && _cacheEpoch.value == startEpoch) {
+                putMemoryCache(cKey, loaded.imageBitmap)
+                if (loaded.rawBitmap != null) {
+                    enqueueSaveToDisk(cKey, loaded.rawBitmap)
                 }
             }
-
-            val overridePack = overrideSpec?.iconPackPackage?.takeIf { it.isNotBlank() }
-            val overrideDrawableName = overrideSpec?.drawableName?.takeIf { it.isNotBlank() }
-            val overrideDrawable = if (overridePack != null && overrideDrawableName != null) {
-                iconPackGateway?.loadSpecificDrawable(
-                    packPackage = overridePack,
-                    drawableName = overrideDrawableName,
-                )
-            } else {
-                null
-            }
-
-            val customDrawable = (overrideDrawable ?: if (!iconPackPackage.isNullOrBlank()) {
-                loadIconPackDrawableDirectFirst(iconPackPackage, key)
-            } else {
-                null
-            })?.takeUnless(::isDegenerateDrawable)
-
-            val resolved = if (customDrawable != null) {
-                ResolvedIconDrawable(
-                    drawable = customDrawable,
-                    fromIconPack = true,
-                    isFallbackDefault = false,
-                )
-            } else {
-                resolveSystemDrawable(key, targetSizePx) ?: return@deduplicatedLoad null
-            }
-            val rawBitmap = rasterizeDrawable(
-                drawable = resolved.drawable,
-                sizePx = targetSizePx,
-                fromIconPack = resolved.fromIconPack,
-            )
-            safeSystemCall { rawBitmap.prepareToDraw() }
-            val bitmap = rawBitmap.asImageBitmap()
-            if (shouldCacheResolvedIcon(resolved.isFallbackDefault)) {
-                putMemoryCache(cKey, bitmap)
-                enqueueSaveToDisk(cKey, rawBitmap)
-            }
-            bitmap
+            loaded.imageBitmap
         }
     }
 
@@ -489,7 +553,7 @@ open class IconCacheAndLoader(
         val cKey = "preview|$packPackage/$drawableName"
         getMemoryCache(cKey)?.let { return it }
 
-        return deduplicatedLoad(cKey) {
+        return deduplicatedLoad(cKey) { startEpoch ->
             getMemoryCache(cKey)?.let { return@deduplicatedLoad it }
             val drawable = iconPackGateway?.loadSpecificDrawable(packPackage, drawableName)
                 ?: return@deduplicatedLoad null
@@ -500,7 +564,9 @@ open class IconCacheAndLoader(
             )
             safeSystemCall { rawBitmap.prepareToDraw() }
             val bitmap = rawBitmap.asImageBitmap()
-            putMemoryCache(cKey, bitmap)
+            if (_cacheEpoch.value == startEpoch) {
+                putMemoryCache(cKey, bitmap)
+            }
             bitmap
         }
     }
@@ -589,11 +655,13 @@ open class IconCacheAndLoader(
         val cKey = shortcutCacheKey(packageName, shortcutId, userSerial, iconPackPackage, targetSizePx)
         getMemoryCache(cKey)?.let { return it }
 
-        return deduplicatedLoad(cKey) {
+        return deduplicatedLoad(cKey) { startEpoch ->
             getMemoryCache(cKey)?.let { return@deduplicatedLoad it }
 
             loadFromDisk(cKey)?.let { diskBitmap ->
-                putMemoryCache(cKey, diskBitmap)
+                if (_cacheEpoch.value == startEpoch) {
+                    putMemoryCache(cKey, diskBitmap)
+                }
                 return@deduplicatedLoad diskBitmap
             }
 
@@ -616,7 +684,7 @@ open class IconCacheAndLoader(
             )
             safeSystemCall { rawBitmap.prepareToDraw() }
             val bitmap = rawBitmap.asImageBitmap()
-            if (shouldCacheResolvedIcon(resolved.isFallbackDefault)) {
+            if (shouldCacheResolvedIcon(resolved.isFallbackDefault) && _cacheEpoch.value == startEpoch) {
                 putMemoryCache(cKey, bitmap)
                 enqueueSaveToDisk(cKey, rawBitmap)
             }
@@ -624,11 +692,23 @@ open class IconCacheAndLoader(
         }
     }
 
+    private fun matchesPackageCacheKey(key: String, packageName: String): Boolean {
+        val packageToken = "|$packageName/"
+        val packToken = "|$packageName|"
+        val overridePackToken = "|pack:$packageName/"
+        val previewPackToken = "preview|$packageName/"
+        return key.contains(packageToken) ||
+            key.contains(packToken) ||
+            key.contains(overridePackToken) ||
+            key.startsWith(previewPackToken)
+    }
+
     open fun evict(
         key: ComponentKey,
         iconPackPackage: String? = null,
         overrideSpec: IconOverrideSpec? = null,
     ) {
+        _cacheEpoch.update { it + 1 }
         val compactToken = "|${key.asCompactKey()}"
         val keysToEvict = LinkedHashSet<String>().apply {
             addAll(
@@ -639,16 +719,15 @@ open class IconCacheAndLoader(
                     isLowRamDevice = isLowRamDevice,
                 ),
             )
-            safeSystemCall {
-                memoryCache.snapshot().keys.forEach { if (it.contains(compactToken)) add(it) }
-            }
+            snapshotMemoryCacheKeys().forEach { if (it.contains(compactToken)) add(it) }
             knownCacheKeys.forEach { if (it.contains(compactToken)) add(it) }
+            inFlightLoads.keys.forEach { if (it.contains(compactToken)) add(it) }
         }
         keysToEvict.forEach { k ->
-            safeSystemCall { memoryCache.remove(k) }
+            inFlightLoads.remove(k)
+            removeFromMemoryCache(k)
             knownCacheKeys.remove(k)
         }
-        _cacheEpoch.update { it + 1 }
         if (context == null) {
             keysToEvict.forEach { deleteDiskFiles(it) }
         } else {
@@ -669,28 +748,29 @@ open class IconCacheAndLoader(
             invalidateAll()
             return
         }
-        val packageToken = "|$packageName/"
-        val packToken = "|$packageName|"
-        val previewPackToken = "preview|$packageName/"
+        _cacheEpoch.update { it + 1 }
         val keysToEvict = LinkedHashSet<String>().apply {
-            safeSystemCall {
-                memoryCache.snapshot().keys.forEach { key ->
-                    if (key.contains(packageToken) || key.contains(packToken) || key.startsWith(previewPackToken)) {
-                        add(key)
-                    }
+            snapshotMemoryCacheKeys().forEach { key ->
+                if (matchesPackageCacheKey(key, packageName)) {
+                    add(key)
                 }
             }
             knownCacheKeys.forEach { key ->
-                if (key.contains(packageToken) || key.contains(packToken) || key.startsWith(previewPackToken)) {
+                if (matchesPackageCacheKey(key, packageName)) {
+                    add(key)
+                }
+            }
+            inFlightLoads.keys.forEach { key ->
+                if (matchesPackageCacheKey(key, packageName)) {
                     add(key)
                 }
             }
         }
         keysToEvict.forEach { k ->
-            safeSystemCall { memoryCache.remove(k) }
+            inFlightLoads.remove(k)
+            removeFromMemoryCache(k)
             knownCacheKeys.remove(k)
         }
-        _cacheEpoch.update { it + 1 }
         if (context == null) {
             keysToEvict.forEach { deleteDiskFiles(it) }
             deleteDiskFilesForPackage(resolveDiskCacheDir(), packageName)
@@ -703,11 +783,12 @@ open class IconCacheAndLoader(
     }
 
     open fun invalidateAll() {
-        safeSystemCall { memoryCache.evictAll() }
+        _cacheEpoch.update { it + 1 }
+        inFlightLoads.clear()
+        evictAllMemoryCache()
         knownCacheKeys.clear()
         userHandleCache.clear()
         iconPackGateway?.clearCache()
-        _cacheEpoch.update { it + 1 }
         if (context == null) {
             safeSystemCall { resolveDiskCacheDir()?.listFiles()?.forEach { it.delete() } }
         } else {
@@ -721,11 +802,11 @@ open class IconCacheAndLoader(
         safeSystemCall {
             when (resolveTrimAction(level, isLowRamDevice)) {
                 MemoryTrimAction.EVICT_ALL -> {
-                    memoryCache.evictAll()
+                    evictAllMemoryCache()
                     iconPackGateway?.clearCache()
                 }
                 MemoryTrimAction.TRIM_HALF -> {
-                    memoryCache.trimToSize(maxCacheBytes / 2)
+                    trimMemoryCacheHalf()
                 }
                 MemoryTrimAction.NONE -> Unit
             }

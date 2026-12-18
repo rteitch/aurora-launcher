@@ -127,8 +127,6 @@ class LauncherActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
-        // Keep window pixel format permanently translucent to prevent cold-start surface flips and black flashes on wallpaper switch.
-        window.setFormat(PixelFormat.TRANSLUCENT)
         super.onCreate(savedInstanceState)
 
         setContent {
@@ -158,6 +156,67 @@ class LauncherActivity : FragmentActivity() {
     }
 }
 
+internal data class LauncherWindowSurfaceConfig(
+    val pixelFormat: Int,
+    val showWallpaperFlag: Boolean,
+    val backgroundColorArgb: Int,
+)
+
+internal fun resolveLauncherWindowSurfaceConfig(
+    showSystemWallpaper: Boolean,
+    backgroundArgb: Int,
+): LauncherWindowSurfaceConfig = if (showSystemWallpaper) {
+    LauncherWindowSurfaceConfig(
+        pixelFormat = PixelFormat.TRANSLUCENT,
+        showWallpaperFlag = true,
+        backgroundColorArgb = android.graphics.Color.TRANSPARENT,
+    )
+} else {
+    LauncherWindowSurfaceConfig(
+        pixelFormat = PixelFormat.OPAQUE,
+        showWallpaperFlag = false,
+        backgroundColorArgb = backgroundArgb,
+    )
+}
+
+internal fun applyLauncherWindowSurfaceConfig(
+    target: LauncherWindowSurfaceConfig,
+    setFormat: (Int) -> Unit,
+    addFlags: (Int) -> Unit,
+    clearFlags: (Int) -> Unit,
+    setBackgroundColor: (Int) -> Unit,
+) {
+    if (target.showWallpaperFlag) {
+        setFormat(target.pixelFormat)
+        addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+    } else {
+        clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+        setFormat(target.pixelFormat)
+    }
+    setBackgroundColor(target.backgroundColorArgb)
+}
+
+internal fun resolveWindowBackgroundBlurRadiusPx(
+    showSystemWallpaper: Boolean,
+    isBlurOverlayOpen: Boolean,
+    isActivityResumed: Boolean,
+    glassTier: GlassTier,
+    overlayBlurDp: Int,
+    density: Float,
+    crossWindowBlurEnabled: Boolean,
+): Int {
+    if (!isActivityResumed || !showSystemWallpaper || !isBlurOverlayOpen) return 0
+    if (glassTier == GlassTier.TIER_C_SOLID || !crossWindowBlurEnabled) return 0
+    val cappedBlurDp = overlayBlurDp.coerceAtMost(10)
+    if (cappedBlurDp <= 0) return 0
+    return (cappedBlurDp * density).roundToInt()
+}
+
+internal fun shouldPaintOpaqueLoadingScrim(
+    isReady: Boolean,
+    wallpaperStyle: WallpaperStyle,
+): Boolean = !isReady && wallpaperStyle != WallpaperStyle.SYSTEM_WALLPAPER
+
 internal fun workspaceHasSystemAppWidgets(workspace: WorkspaceSnapshot?): Boolean =
     workspace?.pages?.any { page ->
         page.items.any { item ->
@@ -176,9 +235,17 @@ private fun LauncherShell(
     biometricAuthGatewayProvider: Lazy<BiometricAuthGateway>,
     onWorkspaceHasWidgetsChanged: (Boolean) -> Unit,
 ) {
+    var isActivityResumed by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
+        isActivityResumed = true
         viewModel.onActivityResumed()
-        onPauseOrDispose {}
+        onPauseOrDispose {
+            isActivityResumed = false
+            // Clear cross-window blur synchronously on pause so Recents never snapshots a blurred Home leash.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { activity.window.setBackgroundBlurRadius(0) }
+            }
+        }
     }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -440,21 +507,24 @@ private fun LauncherShell(
                 }
             }
 
-            val lastAppliedWindowBg = remember { arrayOfNulls<Pair<Boolean, Int>>(1) }
+            val lastAppliedWindowBg = remember { arrayOfNulls<LauncherWindowSurfaceConfig>(1) }
             val backgroundArgb = palette.background.toArgb()
             LaunchedEffect(state.isReady, showSystemWallpaper, backgroundArgb) {
                 if (!state.isReady) return@LaunchedEffect
-                val target = showSystemWallpaper to backgroundArgb
+                val target = resolveLauncherWindowSurfaceConfig(
+                    showSystemWallpaper = showSystemWallpaper,
+                    backgroundArgb = backgroundArgb,
+                )
                 if (lastAppliedWindowBg[0] == target) return@LaunchedEffect
                 lastAppliedWindowBg[0] = target
                 val win = activity.window
-                if (showSystemWallpaper) {
-                    win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-                    win.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
-                } else {
-                    win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-                    win.setBackgroundDrawable(ColorDrawable(backgroundArgb))
-                }
+                applyLauncherWindowSurfaceConfig(
+                    target = target,
+                    setFormat = win::setFormat,
+                    addFlags = win::addFlags,
+                    clearFlags = win::clearFlags,
+                    setBackgroundColor = { color -> win.setBackgroundDrawable(ColorDrawable(color)) },
+                )
             }
 
             val visibleSystemWallpaperPages = remember(state.workspace, state.settings.hiddenPageIds) {
@@ -538,35 +608,37 @@ private fun LauncherShell(
             LaunchedEffect(
                 showSystemWallpaper,
                 isBlurOverlayOpen,
+                isActivityResumed,
                 state.glassTier,
                 overlayBlurDp,
                 density.density,
             ) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val win = activity.window
-                    val cappedBlurDp = overlayBlurDp.coerceAtMost(10)
-                    val blurRadiusPx = if (
-                        showSystemWallpaper &&
-                        isBlurOverlayOpen &&
-                        state.glassTier != GlassTier.TIER_C_SOLID &&
-                        cappedBlurDp > 0 &&
-                        runCatching { activity.windowManager.isCrossWindowBlurEnabled }.getOrDefault(false)
-                    ) {
-                        (cappedBlurDp * density.density).roundToInt()
-                    } else {
-                        0
-                    }
+                    val blurRadiusPx = resolveWindowBackgroundBlurRadiusPx(
+                        showSystemWallpaper = showSystemWallpaper,
+                        isBlurOverlayOpen = isBlurOverlayOpen,
+                        isActivityResumed = isActivityResumed,
+                        glassTier = state.glassTier,
+                        overlayBlurDp = overlayBlurDp,
+                        density = density.density,
+                        crossWindowBlurEnabled = runCatching {
+                            activity.windowManager.isCrossWindowBlurEnabled
+                        }.getOrDefault(false),
+                    )
                     runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
                 }
             }
         }
 
         if (!state.isReady) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(palette.background),
-            )
+            if (shouldPaintOpaqueLoadingScrim(isReady = state.isReady, wallpaperStyle = state.settings.wallpaperStyle)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.background),
+                )
+            }
             return@AuroraLauncherTheme
         }
 

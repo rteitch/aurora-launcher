@@ -1,11 +1,24 @@
 package app.aurora.launcher.core.platform
 
 import android.content.ComponentCallbacks2
+import android.view.MotionEvent
+import androidx.compose.ui.graphics.ImageBitmap
+import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.WidgetProviderCandidate
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +27,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.lang.reflect.Proxy
+import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 class PlatformRemediationTest {
 
@@ -352,4 +369,326 @@ class PlatformRemediationTest {
         )
         assertEquals(true, preview.isLight)
     }
+
+    // -------------------------------------------------------------------------
+    // Stage 1 RED regression tests (#307 / #308)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `SafeAppWidgetHostView touch tracker cancels pending long press when ACTION_DOWN is unhandled`() {
+        val scheduled = mutableListOf<Runnable>()
+        var longPressCount = 0
+        val tracker = WidgetLongPressTouchTracker(
+            touchSlopSq = 64f,
+            longPressTimeoutMs = 400L,
+            scheduleRunnable = { runnable, _ -> scheduled.add(runnable) },
+            cancelRunnable = { runnable -> scheduled.remove(runnable) },
+            canTriggerLongPress = { true },
+            onLongPressTriggered = { longPressCount++ },
+        ).apply {
+            setHasListener(true)
+        }
+
+        // Case 1: Non-clickable widget area — no child handles ACTION_DOWN, so no UP/CANCEL ever arrives.
+        tracker.onInterceptTouchEvent(MotionEvent.ACTION_DOWN, 24f, 24f)
+        tracker.onDispatchTouchEventResult(MotionEvent.ACTION_DOWN, handled = false)
+        scheduled.toList().forEach { it.run() }
+
+        assertFalse("Pending long-press must be cancelled when ACTION_DOWN is unhandled", tracker.hasPendingLongPress)
+        assertEquals("Ghost Edit Mode must not trigger after unhandled ACTION_DOWN", 0, longPressCount)
+
+        // Case 2: Child handles ACTION_DOWN and user holds motionless past timeout -> triggers once.
+        scheduled.clear()
+        tracker.onInterceptTouchEvent(MotionEvent.ACTION_DOWN, 24f, 24f)
+        tracker.onDispatchTouchEventResult(MotionEvent.ACTION_DOWN, handled = true)
+        scheduled.toList().forEach { it.run() }
+
+        assertEquals(1, longPressCount)
+    }
+
+    @Test
+    fun `AuroraNotificationListenerService disconnect clears badge store and sets revoked notice even on immediate shutdownNow`() {
+        val store = NotificationBadgeStore()
+        store.onConnected(
+            listOf(
+                RawBadgeEntry(packageName = "com.chat", isOngoing = false, isGroupSummary = false, number = 2),
+            ),
+        )
+        assertTrue(store.listenerConnected.value)
+        assertEquals(mapOf("com.chat" to 2), store.countsByPackage.value)
+
+        val queued = ArrayDeque<Runnable>()
+        val pausedExecutor = object : AbstractExecutorService() {
+            private var shutdown = false
+            override fun shutdown() {
+                shutdown = true
+            }
+            override fun shutdownNow(): MutableList<Runnable> {
+                shutdown = true
+                val drained = queued.toMutableList()
+                queued.clear()
+                return drained
+            }
+            override fun isShutdown(): Boolean = shutdown
+            override fun isTerminated(): Boolean = shutdown && queued.isEmpty()
+            override fun awaitTermination(timeout: Long, unit: TimeUnit): Boolean = isTerminated
+            override fun execute(command: Runnable) {
+                if (!shutdown) {
+                    queued.addLast(command)
+                }
+            }
+        }
+
+        val helper = NotificationListenerLifecycleHelper(
+            badgeStore = store,
+            isNotificationAccessGranted = { false },
+            badgeExecutor = pausedExecutor,
+            requestRebindAction = {},
+        )
+
+        helper.onListenerDisconnected()
+        helper.onDestroy()
+
+        assertFalse("listenerConnected must be cleared immediately on disconnect", store.listenerConnected.value)
+        assertTrue("countsByPackage must be cleared immediately on disconnect", store.countsByPackage.value.isEmpty())
+        assertTrue("listenerRevokedNoticePending must be raised when access was revoked", store.listenerRevokedNoticePending.value)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `ControlPanelGateway in-flight refreshSnapshot does not clobber concurrent brightness or adaptive mutations`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val dispatchers = AuroraDispatchers(main = testDispatcher, io = testDispatcher, default = testDispatcher)
+        var systemBrightness = 128
+        var systemAdaptive = false
+        var simulateMainThread = false
+        var gatewayRef: ControlPanelGateway? = null
+        var injectedMutationDuringRefresh = false
+
+        val gateway = object : ControlPanelGateway(context = null, dispatchers = dispatchers) {
+            override val hasPlatformContext: Boolean = true
+            override fun isMainThreadCheck(): Boolean = simulateMainThread
+            override fun canWriteSystemSettings(): Boolean = true
+            override fun writeScreenBrightnessRaw(normalizedValue: Int): SystemResult<Pair<Int, Int>> {
+                systemBrightness = normalizedValue
+                return SystemResult.Success(normalizedValue to DEFAULT_MAX_BRIGHTNESS)
+            }
+            override fun writeAdaptiveBrightnessMode(enabled: Boolean): SystemResult<Boolean> {
+                systemAdaptive = enabled
+                return SystemResult.Success(enabled)
+            }
+            override fun readInitialSnapshotFromSystem(): ControlPanelSnapshot {
+                val captured = ControlPanelSnapshot(
+                    isTorchAvailable = true,
+                    isTorchOn = false,
+                    mediaVolume = 7,
+                    maxMediaVolume = 15,
+                    brightness = systemBrightness,
+                    canWriteSettings = true,
+                    maxBrightness = DEFAULT_MAX_BRIGHTNESS,
+                    isAdaptiveBrightness = systemAdaptive,
+                )
+                if (!injectedMutationDuringRefresh) {
+                    injectedMutationDuringRefresh = true
+                    gatewayRef?.setScreenBrightness(220)
+                    gatewayRef?.setAdaptiveBrightnessEnabled(true)
+                }
+                return captured
+            }
+        }
+        gatewayRef = gateway
+
+        gateway.refreshSnapshot()
+        advanceUntilIdle()
+
+        assertEquals(220, gateway.state.value.brightness)
+        assertTrue(gateway.state.value.isAdaptiveBrightness)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `ControlPanelGateway rapid Main-thread toggleTorch calls serialize cleanly without duplicate toggle`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val dispatchers = AuroraDispatchers(main = testDispatcher, io = testDispatcher, default = testDispatcher)
+        val torchCalls = mutableListOf<Boolean>()
+
+        val gateway = object : ControlPanelGateway(context = null, dispatchers = dispatchers) {
+            override val hasPlatformContext: Boolean = true
+            override fun isMainThreadCheck(): Boolean = true
+            override fun hasTorchHardwareAvailable(): Boolean = true
+            override fun ensureTorchHardwareReady(): Boolean = true
+            override fun applyTorchHardware(next: Boolean): SystemResult<Boolean> {
+                torchCalls.add(next)
+                return SystemResult.Success(next)
+            }
+        }
+
+        val firstResult = gateway.toggleTorch()
+        val secondResult = gateway.toggleTorch()
+        advanceUntilIdle()
+
+        assertEquals(SystemResult.Success(true), firstResult)
+        assertEquals(SystemResult.Success(false), secondResult)
+        assertEquals(listOf(true, false), torchCalls)
+        assertFalse(gateway.state.value.isTorchOn)
+    }
+
+    @Test
+    fun `IconCacheAndLoader evictPackage evicts per-app icon-pack override cache entries`() {
+        val backingMap = ConcurrentHashMap<String, ImageBitmap>()
+        val loader = object : IconCacheAndLoader(context = null) {
+            override val hasCacheBacking: Boolean = true
+            override fun readFromMemoryCache(cKey: String): ImageBitmap? = backingMap[cKey]
+            override fun writeToMemoryCache(cKey: String, bitmap: ImageBitmap) {
+                backingMap[cKey] = bitmap
+            }
+            override fun removeFromMemoryCache(cKey: String) {
+                backingMap.remove(cKey)
+            }
+            override fun snapshotMemoryCacheKeys(): Set<String> = backingMap.keys.toSet()
+            override fun evictAllMemoryCache() {
+                backingMap.clear()
+            }
+            override fun trimMemoryCacheHalf() {
+                backingMap.clear()
+            }
+        }
+
+        val appKey = ComponentKey("com.example.app", "MainActivity", 0L)
+        val overrideSpec = IconOverrideSpec(
+            component = appKey,
+            iconPackPackage = "com.override.pack",
+            drawableName = "ic_x",
+        )
+        val cacheKey = IconCacheAndLoader.buildCacheKey(
+            key = appKey,
+            iconPackPackage = null,
+            overrideSpec = overrideSpec,
+        )
+        backingMap[cacheKey] = fakeImageBitmap()
+        assertNotNull(loader.peekCachedIcon(appKey, iconPackPackage = null, overrideSpec = overrideSpec))
+
+        loader.evictPackage("com.override.pack")
+
+        assertNull(
+            "evictPackage must evict keys formatted with |pack:com.override.pack/",
+            loader.peekCachedIcon(appKey, iconPackPackage = null, overrideSpec = overrideSpec),
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `IconCacheAndLoader fences stale inFlightLoads against invalidateAll and evictPackage`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val dispatchers = AuroraDispatchers(main = testDispatcher, io = testDispatcher, default = testDispatcher)
+        val backingMap = ConcurrentHashMap<String, ImageBitmap>()
+        var nextGate = CompletableDeferred<IconCacheAndLoader.LoadedIconBitmap?>()
+        var startedCount = 0
+
+        val loader = object : IconCacheAndLoader(context = null, dispatchers = dispatchers) {
+            override val hasCacheBacking: Boolean = true
+            override fun readFromMemoryCache(cKey: String): ImageBitmap? = backingMap[cKey]
+            override fun writeToMemoryCache(cKey: String, bitmap: ImageBitmap) {
+                backingMap[cKey] = bitmap
+            }
+            override fun removeFromMemoryCache(cKey: String) {
+                backingMap.remove(cKey)
+            }
+            override fun snapshotMemoryCacheKeys(): Set<String> = backingMap.keys.toSet()
+            override fun evictAllMemoryCache() {
+                backingMap.clear()
+            }
+            override fun trimMemoryCacheHalf() {
+                backingMap.clear()
+            }
+            override suspend fun resolveAndRasterizeAppIconForLoad(
+                key: ComponentKey,
+                iconPackPackage: String?,
+                targetSizePx: Int,
+                overrideSpec: IconOverrideSpec?,
+            ): LoadedIconBitmap? {
+                startedCount++
+                return nextGate.await()
+            }
+        }
+
+        val appKey = ComponentKey("com.example.chat", "MainActivity", 0L)
+
+        // 1. Stale in-flight load started before invalidateAll() must not repopulate memory cache.
+        val loadJob1 = async { loader.loadAppIcon(appKey) }
+        runCurrent()
+        assertEquals(1, startedCount)
+        loader.invalidateAll()
+        nextGate.complete(IconCacheAndLoader.LoadedIconBitmap(fakeImageBitmap(), rawBitmap = null, shouldCache = true))
+        loadJob1.await()
+        assertNull("Stale load before invalidateAll() must not populate memory cache", loader.peekCachedIcon(appKey))
+
+        // 2. Stale in-flight load started before evictPackage() must not repopulate memory cache.
+        nextGate = CompletableDeferred()
+        val loadJob2 = async { loader.loadAppIcon(appKey) }
+        runCurrent()
+        assertEquals(2, startedCount)
+        loader.evictPackage(appKey.packageName)
+        nextGate.complete(IconCacheAndLoader.LoadedIconBitmap(fakeImageBitmap(), rawBitmap = null, shouldCache = true))
+        loadJob2.await()
+        assertNull("Stale load before evictPackage() must not populate memory cache", loader.peekCachedIcon(appKey))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `WallpaperGateway dispatches color change preview reads onto background observer scope`() = runTest {
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+        val dispatchers = AuroraDispatchers(main = ioDispatcher, io = ioDispatcher, default = ioDispatcher)
+        val gateway = WallpaperGateway(context = null, dispatchers = dispatchers)
+        val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+        val published = mutableListOf<Pair<SystemWallpaperPreviewInfo, Boolean?>>()
+        var readExecuted = false
+
+        val expected = WallpaperGateway.buildSystemWallpaperPreviewInfo(
+            isLiveWallpaper = true,
+            liveWallpaperLabel = "Live Waves",
+            primaryColorArgb = 0xFF112233.toInt(),
+            secondaryColorArgb = null,
+            tertiaryColorArgb = null,
+            isLight = true,
+        )
+
+        gateway.handleWallpaperColorsChangedAsync(
+            scope = scope,
+            readPreview = {
+                readExecuted = true
+                expected
+            },
+            onChanged = { preview, isLight ->
+                published.add(preview to isLight)
+            },
+        )
+
+        assertFalse("Preview read must not execute synchronously before IO dispatch", readExecuted)
+        advanceUntilIdle()
+        assertTrue(readExecuted)
+        assertEquals(listOf(expected to true), published)
+        scope.cancel()
+    }
+
+    @Test
+    fun `AppWidgetHostManager onTrimMemory does not allocate previewCache when no previews were loaded`() {
+        val manager = AppWidgetHostManager(context = null)
+        assertFalse(manager.isPreviewCacheInitializedForTest())
+        manager.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        assertFalse(manager.isPreviewCacheInitializedForTest())
+    }
+
+    private fun fakeImageBitmap(): ImageBitmap = Proxy.newProxyInstance(
+        ImageBitmap::class.java.classLoader,
+        arrayOf(ImageBitmap::class.java),
+    ) { _, method, _ ->
+        when (method.name) {
+            "getWidth" -> 48
+            "getHeight" -> 48
+            "getHasAlpha" -> true
+            "toString" -> "FakeImageBitmap"
+            else -> null
+        }
+    } as ImageBitmap
 }

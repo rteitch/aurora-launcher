@@ -21,11 +21,17 @@ import androidx.annotation.RequiresApi
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.common.safeSystemCall
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -385,29 +391,54 @@ open class WallpaperGateway(
         return observeSystemWallpaperColorsApi27(ctx, onChanged)
     }
 
+    internal fun handleWallpaperColorsChangedAsync(
+        scope: CoroutineScope,
+        readPreview: () -> SystemWallpaperPreviewInfo,
+        onChanged: (SystemWallpaperPreviewInfo, Boolean?) -> Unit,
+    ): Job = scope.launch {
+        val preview = readPreview()
+        onChanged(preview, preview.isLight)
+    }
+
     @RequiresApi(Build.VERSION_CODES.O_MR1)
     private fun observeSystemWallpaperColorsApi27(
         ctx: Context,
         onChanged: (SystemWallpaperPreviewInfo, Boolean?) -> Unit,
     ): AutoCloseable {
-        val wm = safeSystemCall { WallpaperManager.getInstance(ctx) }.getOrNull()
-            ?: return AutoCloseable { }
-        val handler = safeSystemCall { Handler(Looper.getMainLooper()) }.getOrNull()
-            ?: return AutoCloseable { }
-        val listener = WallpaperManager.OnColorsChangedListener { colors, which ->
-            if ((which and WallpaperManager.FLAG_SYSTEM) == 0) return@OnColorsChangedListener
-            val preview = buildPreviewFromColorsApi27(ctx, wm, colors)
-            onChanged(preview, preview.isLight)
-        }
-        val registered = safeSystemCall {
-            wm.addOnColorsChangedListener(listener, handler)
-            true
-        }.getOrNull() ?: false
-        if (!registered) return AutoCloseable { }
+        val observerScope = CoroutineScope(SupervisorJob() + (dispatchers?.io ?: Dispatchers.IO))
         val closed = AtomicBoolean(false)
+        val registeredRef = AtomicReference<Pair<WallpaperManager, WallpaperManager.OnColorsChangedListener>?>(null)
+        observerScope.launch {
+            if (closed.get()) return@launch
+            val wm = safeSystemCall { WallpaperManager.getInstance(ctx) }.getOrNull() ?: return@launch
+            val handler = safeSystemCall { Handler(Looper.getMainLooper()) }.getOrNull() ?: return@launch
+            val listener = WallpaperManager.OnColorsChangedListener { colors, which ->
+                if (closed.get() || (which and WallpaperManager.FLAG_SYSTEM) == 0) return@OnColorsChangedListener
+                handleWallpaperColorsChangedAsync(
+                    scope = observerScope,
+                    readPreview = { buildPreviewFromColorsApi27(ctx, wm, colors) },
+                    onChanged = onChanged,
+                )
+            }
+            if (closed.get()) return@launch
+            val registered = safeSystemCall {
+                wm.addOnColorsChangedListener(listener, handler)
+                true
+            }.getOrNull() ?: false
+            if (!registered) return@launch
+            registeredRef.set(wm to listener)
+            if (closed.get()) {
+                registeredRef.getAndSet(null)?.let { (mgr, lst) ->
+                    safeSystemCall { mgr.removeOnColorsChangedListener(lst) }
+                }
+            }
+        }
         return AutoCloseable {
             if (closed.compareAndSet(false, true)) {
-                safeSystemCall { wm.removeOnColorsChangedListener(listener) }
+                registeredRef.getAndSet(null)?.let { (mgr, lst) ->
+                    safeSystemCall { mgr.removeOnColorsChangedListener(lst) }
+                }
+                observerScope.cancel()
             }
         }
     }

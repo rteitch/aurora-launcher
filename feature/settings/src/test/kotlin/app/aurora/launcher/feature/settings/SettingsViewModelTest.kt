@@ -3,6 +3,7 @@ package app.aurora.launcher.feature.settings
 import android.net.Uri
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
+import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.FolderCoverStyle
@@ -10,14 +11,17 @@ import app.aurora.launcher.core.model.GridPreset
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.HomeLayoutStyle
 import app.aurora.launcher.core.model.IconVisualStyle
+import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LauncherStylePreset
+import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.SwipeDownAction
 import app.aurora.launcher.core.model.SwipeUpAction
 import app.aurora.launcher.core.model.ThemeMode
 import app.aurora.launcher.core.model.WallpaperStyle
+import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
@@ -127,7 +131,7 @@ class SettingsViewModelTest {
     private fun createViewModel(
         settingsRepo: FakeSettingsRepository = FakeSettingsRepository(),
         appCatalogRepo: FakeAppCatalogRepository = FakeAppCatalogRepository(listOf(hiddenApp)),
-        workspaceRepo: FakeWorkspaceRepository = FakeWorkspaceRepository(),
+        workspaceRepo: WorkspaceRepository = FakeWorkspaceRepository(),
         backupRepo: FakeBackupRepository = FakeBackupRepository(),
         wallpaperGateway: WallpaperGateway = WallpaperGateway(null, auroraDispatchers),
         roleGateway: RoleGateway = RoleGateway(),
@@ -918,6 +922,79 @@ class SettingsViewModelTest {
 
         subscription.close()
         assertTrue(wallpaperGateway.colorListenerClosed)
+    }
+
+    @Test
+    fun `enabling showSmartHeaderOnPage1 calls clearPage0TopRowForSmartHeader and moves row-0 items down`() = runTest(testDispatcher) {
+        val page0 = PageId(1L)
+        val page1 = PageId(2L)
+        val row0Item = WorkspaceItem.App(
+            id = ItemId(10L),
+            placement = LeafPlacement.Desktop(page0, 0, 0),
+            component = ComponentKey("app.top", "MainActivity", 0L),
+        )
+        val initialSnapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(page0, 0, listOf(row0Item)),
+                WorkspacePage(page1, 1, emptyList()),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val delegate = FakeWorkspaceRepository(initialSnapshot)
+        var clearCalls = 0
+        val capturedHeaderPages = mutableListOf<PageId?>()
+        val workspaceSpy = object : WorkspaceRepository by delegate {
+            override suspend fun clearPage0TopRowForSmartHeader(gridSpec: GridSpec, smartHeaderPageId: PageId?) {
+                clearCalls++
+                capturedHeaderPages.add(smartHeaderPageId)
+                delegate.clearPage0TopRowForSmartHeader(gridSpec, smartHeaderPageId)
+            }
+        }
+        val settingsRepo = FakeSettingsRepository(LauncherSettings(showSmartHeaderOnPage1 = false))
+        val viewModel = createViewModel(
+            settingsRepo = settingsRepo,
+            workspaceRepo = workspaceSpy,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.setShowSmartHeaderOnPage1(enabled = true, isTablet = false)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.settings.showSmartHeaderOnPage1)
+        assertTrue("Enabling showSmartHeaderOnPage1 must invoke clearPage0TopRowForSmartHeader", clearCalls >= 1)
+        assertEquals(listOf<PageId?>(page0), capturedHeaderPages)
+        val movedItem = delegate.current.value.pages.first { it.id == page0 }.items.single() as WorkspaceItem.App
+        val placement = movedItem.placement as LeafPlacement.Desktop
+        assertTrue("Row-0 item must be shifted to row >= 1, was ${placement.cellY}", placement.cellY >= 1)
+
+        // When Page 0 is hidden, re-enabling Smart Glance targets Page 1 (first visible page).
+        viewModel.setShowSmartHeaderOnPage1(enabled = false, isTablet = false)
+        advanceUntilIdle()
+        val page1Row0 = WorkspaceItem.App(
+            id = ItemId(11L),
+            placement = LeafPlacement.Desktop(page1, 2, 0),
+            component = ComponentKey("app.top2", "MainActivity", 0L),
+        )
+        delegate.current.value = delegate.current.value.copy(
+            pages = listOf(
+                delegate.current.value.pages[0],
+                WorkspacePage(page1, 1, listOf(page1Row0)),
+            ),
+        )
+        settingsRepo.updateSettings { it.copy(hiddenPageIds = setOf(page0.value)) }
+        advanceUntilIdle()
+
+        viewModel.setShowSmartHeaderOnPage1(enabled = true, isTablet = false)
+        advanceUntilIdle()
+
+        assertEquals(page1, capturedHeaderPages.last())
+        val movedPage1Item = delegate.current.value.pages.first { it.id == page1 }.items.single() as WorkspaceItem.App
+        val p1Placement = movedPage1Item.placement as LeafPlacement.Desktop
+        assertTrue("Row-0 item on first visible page1 must shift to row >= 1, was ${p1Placement.cellY}", p1Placement.cellY >= 1)
     }
 }
 

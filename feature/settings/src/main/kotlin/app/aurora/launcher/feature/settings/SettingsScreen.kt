@@ -198,6 +198,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -547,6 +548,31 @@ class SettingsViewModel @Inject constructor(
     fun updateSettings(transform: (LauncherSettings) -> LauncherSettings) {
         viewModelScope.launch {
             settingsRepository.updateSettings(transform)
+        }
+    }
+
+    fun setShowSmartHeaderOnPage1(enabled: Boolean, isTablet: Boolean = false) {
+        viewModelScope.launch {
+            val current = readCurrentSettings()
+            if (current.desktopLocked) {
+                bannerFlow.value = resolveLockedNotice(null) to false
+                return@launch
+            }
+            if (enabled) {
+                val spec = current.effectiveGridSpec(isTablet)
+                val snap = workspaceRepository.cachedSnapshotOrNull(spec)
+                    ?: workspaceRepository.observeWorkspace(flowOf(spec)).first()
+                val firstVisiblePageId = snap.pages
+                    .sortedBy { it.position }
+                    .firstOrNull { it.id.value !in current.hiddenPageIds }
+                    ?.id
+                    ?: snap.pages.minByOrNull { it.position }?.id
+                workspaceRepository.clearPage0TopRowForSmartHeader(
+                    gridSpec = spec,
+                    smartHeaderPageId = firstVisiblePageId,
+                )
+            }
+            settingsRepository.updateSettings { it.copy(showSmartHeaderOnPage1 = enabled) }
         }
     }
 
@@ -2107,7 +2133,7 @@ private fun SettingsMainContent(
                             label = stringResource(R.string.settings_smart_header_title),
                             subtitle = stringResource(R.string.settings_smart_header_subtitle),
                             checked = state.settings.showSmartHeaderOnPage1,
-                            onCheckedChange = { v -> viewModel.updateSettings { it.copy(showSmartHeaderOnPage1 = v) } },
+                            onCheckedChange = { v -> viewModel.setShowSmartHeaderOnPage1(v, isTablet = isTabletViewport) },
                         )
                     }
                 }

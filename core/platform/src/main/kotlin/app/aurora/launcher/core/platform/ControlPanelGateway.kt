@@ -16,16 +16,21 @@ import android.provider.Settings
 import android.view.KeyEvent
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
+import app.aurora.launcher.core.common.getOrDefault
 import app.aurora.launcher.core.common.safeSystemCall
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 data class ControlPanelSnapshot(
@@ -161,6 +166,18 @@ open class ControlPanelGateway(
     private val hardwareInitLock = Any()
     private val hardwareInitialized = AtomicBoolean(false)
     private val torchCallbackRegistered = AtomicBoolean(false)
+    private val torchMutationMutex = Mutex()
+    private val torchExecutionLock = Any()
+    private val torchDispatchLock = Any()
+    private val settingsMutationMutex = Mutex()
+    private val settingsExecutionLock = Any()
+    private val torchRevision = AtomicLong(0L)
+    private val volumeRevision = AtomicLong(0L)
+    private val brightnessRevision = AtomicLong(0L)
+    private val adaptiveRevision = AtomicLong(0L)
+
+    @Volatile
+    private var refreshJob: Job? = null
 
     @Volatile
     private var resolvedTorchCameraId: String? = null
@@ -221,12 +238,14 @@ open class ControlPanelGateway(
                         object : CameraManager.TorchCallback() {
                             override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
                                 if (cameraId == camId) {
+                                    torchRevision.incrementAndGet()
                                     _state.update { it.copy(isTorchOn = enabled, isTorchAvailable = true) }
                                 }
                             }
 
                             override fun onTorchModeUnavailable(cameraId: String) {
                                 if (cameraId == camId) {
+                                    torchRevision.incrementAndGet()
                                     _state.update { it.copy(isTorchOn = false) }
                                 }
                             }
@@ -238,58 +257,176 @@ open class ControlPanelGateway(
         }
     }
 
+    internal open val hasPlatformContext: Boolean
+        get() = context != null
+
+    internal open fun isMainThreadCheck(): Boolean = isMainThread()
+
+    internal open fun hasTorchHardwareAvailable(): Boolean = cameraManager != null
+
+    internal open fun ensureTorchHardwareReady(): Boolean {
+        ensureHardwareInitializedBlocking()
+        return cameraManager != null && resolvedTorchCameraId != null
+    }
+
+    internal open fun applyTorchHardware(next: Boolean): SystemResult<Boolean> {
+        val camMgr = cameraManager ?: return SystemResult.Failure("Flashlight unavailable")
+        val camId = resolvedTorchCameraId ?: return SystemResult.Failure("Flashlight unavailable")
+        return safeSystemCall {
+            camMgr.setTorchMode(camId, next)
+            next
+        }
+    }
+
+    internal open fun canWriteSystemSettings(): Boolean =
+        context?.let { ctx -> safeSystemCall { Settings.System.canWrite(ctx) }.getOrNull() ?: false } ?: false
+
+    internal open fun writeAdaptiveBrightnessMode(enabled: Boolean): SystemResult<Boolean> {
+        val ctx = context ?: return SystemResult.Failure("Context unavailable")
+        return safeSystemCall {
+            val mode = if (enabled) {
+                Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            } else {
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            }
+            Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
+            enabled
+        }
+    }
+
+    internal open fun writeScreenBrightnessRaw(normalizedValue: Int): SystemResult<Pair<Int, Int>> {
+        val ctx = context ?: return SystemResult.Failure("Context unavailable")
+        return safeSystemCall {
+            val currentRaw = safeSystemCall {
+                Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, DEFAULT_INITIAL_BRIGHTNESS)
+            }.getOrNull() ?: DEFAULT_INITIAL_BRIGHTNESS
+            val (minRaw, maxRaw) = resolveActiveBrightnessRange(currentRaw)
+            val clampedNormalized = normalizedValue.coerceIn(DEFAULT_MIN_BRIGHTNESS, DEFAULT_MAX_BRIGHTNESS)
+            val targetRaw = normalizedToRawBrightness(clampedNormalized, maxRaw, minRaw)
+            Settings.System.putInt(
+                ctx.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+            )
+            Settings.System.putInt(
+                ctx.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS,
+                targetRaw,
+            )
+            clampedNormalized to maxRaw
+        }
+    }
+
+    internal open fun readInitialSnapshotFromSystem(): ControlPanelSnapshot = readInitialSnapshot()
+
+    private fun mergeSnapshotWithMutationRevisions(
+        current: ControlPanelSnapshot,
+        fresh: ControlPanelSnapshot,
+        startTorchRev: Long,
+        startVolRev: Long,
+        startBrightnessRev: Long,
+        startAdaptiveRev: Long,
+    ): ControlPanelSnapshot {
+        val torchUnchanged = torchRevision.get() == startTorchRev
+        val volUnchanged = volumeRevision.get() == startVolRev
+        val brightnessUnchanged = brightnessRevision.get() == startBrightnessRev
+        val adaptiveUnchanged = adaptiveRevision.get() == startAdaptiveRev
+        return current.copy(
+            isTorchAvailable = fresh.isTorchAvailable || current.isTorchAvailable,
+            isTorchOn = if (torchUnchanged) current.isTorchOn else current.isTorchOn,
+            mediaVolume = if (volUnchanged) fresh.mediaVolume else current.mediaVolume,
+            maxMediaVolume = if (volUnchanged) fresh.maxMediaVolume else current.maxMediaVolume,
+            brightness = if (brightnessUnchanged) fresh.brightness else current.brightness,
+            maxBrightness = if (brightnessUnchanged) fresh.maxBrightness else current.maxBrightness,
+            canWriteSettings = fresh.canWriteSettings,
+            isAdaptiveBrightness = if (adaptiveUnchanged) fresh.isAdaptiveBrightness else current.isAdaptiveBrightness,
+        )
+    }
+
     open fun refreshSnapshot() {
-        if (context == null) {
+        if (!hasPlatformContext) {
+            val startTorchRev = torchRevision.get()
+            val startVolRev = volumeRevision.get()
+            val startBrightnessRev = brightnessRevision.get()
+            val startAdaptiveRev = adaptiveRevision.get()
+            val fresh = readInitialSnapshotFromSystem()
             _state.update { current ->
-                val fresh = readInitialSnapshot()
-                fresh.copy(isTorchOn = current.isTorchOn)
+                mergeSnapshotWithMutationRevisions(
+                    current = current,
+                    fresh = fresh,
+                    startTorchRev = startTorchRev,
+                    startVolRev = startVolRev,
+                    startBrightnessRev = startBrightnessRev,
+                    startAdaptiveRev = startAdaptiveRev,
+                )
             }
             return
         }
-        gatewayScope.launch {
-            ensureHardwareInitializedBlocking()
-            val fresh = readInitialSnapshot()
+        refreshJob?.cancel()
+        refreshJob = gatewayScope.launch {
+            val startTorchRev = torchRevision.get()
+            val startVolRev = volumeRevision.get()
+            val startBrightnessRev = brightnessRevision.get()
+            val startAdaptiveRev = adaptiveRevision.get()
+            ensureTorchHardwareReady()
+            val fresh = readInitialSnapshotFromSystem()
             _state.update { current ->
-                fresh.copy(isTorchOn = current.isTorchOn)
+                mergeSnapshotWithMutationRevisions(
+                    current = current,
+                    fresh = fresh,
+                    startTorchRev = startTorchRev,
+                    startVolRev = startVolRev,
+                    startBrightnessRev = startBrightnessRev,
+                    startAdaptiveRev = startAdaptiveRev,
+                )
             }
         }
     }
 
     open fun refreshState() = refreshSnapshot()
 
-    private fun toggleTorchBlocking(): SystemResult<Boolean> {
-        ensureHardwareInitializedBlocking()
-        val camMgr = cameraManager ?: return SystemResult.Failure("Flashlight unavailable")
-        val camId = resolvedTorchCameraId ?: return SystemResult.Failure("Flashlight unavailable")
-        val next = !_state.value.isTorchOn
-        val result = safeSystemCall {
-            camMgr.setTorchMode(camId, next)
-            _state.update { it.copy(isTorchOn = next, isTorchAvailable = true) }
-            next
+    private fun applyTorchTargetBlocking(explicitTarget: Boolean?): SystemResult<Boolean> {
+        synchronized(torchExecutionLock) {
+            if (!ensureTorchHardwareReady()) {
+                torchRevision.incrementAndGet()
+                _state.update { it.copy(isTorchOn = false) }
+                return SystemResult.Failure("Flashlight unavailable")
+            }
+            torchRevision.incrementAndGet()
+            val next = explicitTarget ?: !_state.value.isTorchOn
+            val result = applyTorchHardware(next)
+            if (result is SystemResult.Success) {
+                _state.update { it.copy(isTorchOn = result.data, isTorchAvailable = true) }
+            } else if (result is SystemResult.Failure) {
+                _state.update { it.copy(isTorchOn = false) }
+            }
+            return result
         }
-        if (result is SystemResult.Failure) {
-            _state.update { it.copy(isTorchOn = false) }
-        }
-        return result
     }
 
     open fun toggleTorch(): SystemResult<Boolean> {
-        if (context == null) return SystemResult.Failure("Flashlight unavailable")
-        val camMgr = cameraManager ?: return SystemResult.Failure("Flashlight unavailable")
-        if (isMainThread()) {
-            if (hardwareInitialized.get() && resolvedTorchCameraId == null) {
-                return SystemResult.Failure("Flashlight unavailable")
+        if (!hasPlatformContext) return SystemResult.Failure("Flashlight unavailable")
+        if (!hasTorchHardwareAvailable()) return SystemResult.Failure("Flashlight unavailable")
+        if (isMainThreadCheck()) {
+            val next: Boolean
+            synchronized(torchDispatchLock) {
+                if (hardwareInitialized.get() && resolvedTorchCameraId == null) {
+                    return SystemResult.Failure("Flashlight unavailable")
+                }
+                next = !_state.value.isTorchOn
+                torchRevision.incrementAndGet()
+                _state.update { it.copy(isTorchOn = next) }
             }
-            val expectedNext = !_state.value.isTorchOn
             gatewayScope.launch {
-                // Reference camMgr to guarantee non-null manager prior to mutation.
-                if (camMgr === cameraManager) {
-                    toggleTorchBlocking()
+                torchMutationMutex.withLock {
+                    if (hasTorchHardwareAvailable()) {
+                        applyTorchTargetBlocking(next)
+                    }
                 }
             }
-            return SystemResult.Success(expectedNext)
+            return SystemResult.Success(next)
         }
-        return toggleTorchBlocking()
+        return applyTorchTargetBlocking(explicitTarget = null)
     }
 
     open fun setMediaVolume(volume: Int): SystemResult<Unit> {
@@ -297,6 +434,7 @@ open class ControlPanelGateway(
             val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
             val clamped = volume.coerceIn(0, maxVol)
             audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, 0)
+            volumeRevision.incrementAndGet()
             _state.update { it.copy(mediaVolume = clamped, maxMediaVolume = maxVol) }
         }
     }
@@ -326,89 +464,94 @@ open class ControlPanelGateway(
     }
 
     private fun setAdaptiveBrightnessEnabledBlocking(
-        ctx: Context,
         enabled: Boolean,
     ): SystemResult<Boolean> {
-        val canWrite = safeSystemCall { Settings.System.canWrite(ctx) }.getOrNull() ?: false
-        if (!canWrite) {
-            _state.update { it.copy(canWriteSettings = false) }
-            return SystemResult.Failure("Write settings permission required")
-        }
-        return safeSystemCall {
-            val mode = if (enabled) {
-                Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
-            } else {
-                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+        synchronized(settingsExecutionLock) {
+            if (!canWriteSystemSettings()) {
+                _state.update { it.copy(canWriteSettings = false) }
+                return SystemResult.Failure("Write settings permission required")
             }
-            Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
-            _state.update { it.copy(isAdaptiveBrightness = enabled, canWriteSettings = true) }
-            enabled
+            adaptiveRevision.incrementAndGet()
+            val result = writeAdaptiveBrightnessMode(enabled)
+            if (result is SystemResult.Success) {
+                _state.update { it.copy(isAdaptiveBrightness = result.data, canWriteSettings = true) }
+            }
+            return result
         }
     }
 
     open fun setAdaptiveBrightnessEnabled(enabled: Boolean): SystemResult<Boolean> {
-        val ctx = context ?: return SystemResult.Failure("Context unavailable")
-        if (isMainThread()) {
-            if (!_state.value.canWriteSettings) {
+        if (!hasPlatformContext) return SystemResult.Failure("Context unavailable")
+        if (isMainThreadCheck()) {
+            if (!_state.value.canWriteSettings && !canWriteSystemSettings()) {
+                _state.update { it.copy(canWriteSettings = false) }
                 return SystemResult.Failure("Write settings permission required")
             }
+            adaptiveRevision.incrementAndGet()
+            _state.update { it.copy(isAdaptiveBrightness = enabled, canWriteSettings = true) }
             gatewayScope.launch {
-                setAdaptiveBrightnessEnabledBlocking(ctx, enabled)
+                settingsMutationMutex.withLock {
+                    setAdaptiveBrightnessEnabledBlocking(enabled)
+                }
             }
             return SystemResult.Success(enabled)
         }
-        return setAdaptiveBrightnessEnabledBlocking(ctx, enabled)
+        return setAdaptiveBrightnessEnabledBlocking(enabled)
     }
 
     private fun setScreenBrightnessBlocking(
-        ctx: Context,
         normalizedValue: Int,
     ): SystemResult<Unit> {
-        val canWrite = safeSystemCall { Settings.System.canWrite(ctx) }.getOrNull() ?: false
-        if (!canWrite) {
-            _state.update { it.copy(canWriteSettings = false) }
-            return SystemResult.Failure("Write settings permission required")
-        }
-        return safeSystemCall {
-            val currentRaw = safeSystemCall {
-                Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, DEFAULT_INITIAL_BRIGHTNESS)
-            }.getOrNull() ?: DEFAULT_INITIAL_BRIGHTNESS
-            val (minRaw, maxRaw) = resolveActiveBrightnessRange(currentRaw)
-            val clampedNormalized = normalizedValue.coerceIn(DEFAULT_MIN_BRIGHTNESS, DEFAULT_MAX_BRIGHTNESS)
-            val targetRaw = normalizedToRawBrightness(clampedNormalized, maxRaw, minRaw)
-            Settings.System.putInt(
-                ctx.contentResolver,
-                Settings.System.SCREEN_BRIGHTNESS_MODE,
-                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
-            )
-            Settings.System.putInt(
-                ctx.contentResolver,
-                Settings.System.SCREEN_BRIGHTNESS,
-                targetRaw,
-            )
-            _state.update {
-                it.copy(
-                    brightness = clampedNormalized,
-                    maxBrightness = maxRaw,
-                    isAdaptiveBrightness = false,
-                    canWriteSettings = true,
-                )
+        synchronized(settingsExecutionLock) {
+            if (!canWriteSystemSettings()) {
+                _state.update { it.copy(canWriteSettings = false) }
+                return SystemResult.Failure("Write settings permission required")
+            }
+            brightnessRevision.incrementAndGet()
+            adaptiveRevision.incrementAndGet()
+            return when (val result = writeScreenBrightnessRaw(normalizedValue)) {
+                is SystemResult.Success -> {
+                    val (clampedNormalized, maxRaw) = result.data
+                    _state.update {
+                        it.copy(
+                            brightness = clampedNormalized,
+                            maxBrightness = maxRaw,
+                            isAdaptiveBrightness = false,
+                            canWriteSettings = true,
+                        )
+                    }
+                    SystemResult.Success(Unit)
+                }
+                is SystemResult.Failure -> result
             }
         }
     }
 
     open fun setScreenBrightness(value: Int): SystemResult<Unit> {
-        val ctx = context ?: return SystemResult.Failure("Context unavailable")
-        if (isMainThread()) {
-            if (!_state.value.canWriteSettings) {
+        if (!hasPlatformContext) return SystemResult.Failure("Context unavailable")
+        if (isMainThreadCheck()) {
+            if (!_state.value.canWriteSettings && !canWriteSystemSettings()) {
+                _state.update { it.copy(canWriteSettings = false) }
                 return SystemResult.Failure("Write settings permission required")
             }
+            val clampedNormalized = value.coerceIn(DEFAULT_MIN_BRIGHTNESS, DEFAULT_MAX_BRIGHTNESS)
+            brightnessRevision.incrementAndGet()
+            adaptiveRevision.incrementAndGet()
+            _state.update {
+                it.copy(
+                    brightness = clampedNormalized,
+                    isAdaptiveBrightness = false,
+                    canWriteSettings = true,
+                )
+            }
             gatewayScope.launch {
-                setScreenBrightnessBlocking(ctx, value)
+                settingsMutationMutex.withLock {
+                    setScreenBrightnessBlocking(clampedNormalized)
+                }
             }
             return SystemResult.Success(Unit)
         }
-        return setScreenBrightnessBlocking(ctx, value)
+        return setScreenBrightnessBlocking(value)
     }
 
     open fun setScreenBrightnessFraction(fraction: Float): SystemResult<Unit> =

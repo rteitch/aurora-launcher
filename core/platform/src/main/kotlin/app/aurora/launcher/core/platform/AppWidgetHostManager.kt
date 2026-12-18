@@ -58,33 +58,29 @@ object WidgetSpanCalculator {
     }
 }
 
-class SafeAppWidgetHostView(
-    context: Context,
-    private val errorLabel: String,
-) : AppWidgetHostView(context) {
-
-    private var dragFrozen: Boolean = false
-    private var onLongPress: (() -> Unit)? = null
-    private var longPressTriggered: Boolean = false
-    private var hasPendingLongPress: Boolean = false
+internal class WidgetLongPressTouchTracker(
+    private val touchSlopSq: Float,
+    private val longPressTimeoutMs: Long,
+    private val scheduleRunnable: (Runnable, Long) -> Unit,
+    private val cancelRunnable: (Runnable) -> Unit,
+    private val canTriggerLongPress: () -> Boolean,
+    private val onLongPressTriggered: () -> Unit,
+) {
+    var dragFrozen: Boolean = false
+        private set
+    var hasPendingLongPress: Boolean = false
+        private set
+    var longPressTriggered: Boolean = false
+        private set
     private var downX: Float = 0f
     private var downY: Float = 0f
+    private var hasListener: Boolean = false
 
-    private val touchSlopSq: Float by lazy(LazyThreadSafetyMode.NONE) {
-        val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-        slop * slop
-    }
-
-    private val longPressTimeoutMs: Long by lazy(LazyThreadSafetyMode.NONE) {
-        ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(300L)
-    }
-
-    private val longPressRunnable = Runnable {
-        if (!dragFrozen && hasPendingLongPress && parent != null && isAttachedToWindow) {
+    val longPressRunnable: Runnable = Runnable {
+        if (!dragFrozen && hasPendingLongPress && canTriggerLongPress()) {
             hasPendingLongPress = false
             longPressTriggered = true
-            safeSystemCall { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
-            onLongPress?.invoke()
+            onLongPressTriggered()
         }
     }
 
@@ -95,54 +91,45 @@ class SafeAppWidgetHostView(
         }
     }
 
-    fun setOnLongPressListener(listener: (() -> Unit)?) {
-        onLongPress = listener
-        if (listener == null) {
+    fun setHasListener(enabled: Boolean) {
+        hasListener = enabled
+        if (!enabled) {
             cancelPendingLongPress()
             longPressTriggered = false
         }
     }
 
-    private fun cancelPendingLongPress() {
+    fun cancelPendingLongPress() {
         if (hasPendingLongPress) {
-            removeCallbacks(longPressRunnable)
+            cancelRunnable(longPressRunnable)
             hasPendingLongPress = false
         }
     }
 
-    override fun cancelLongPress() {
-        cancelPendingLongPress()
-        super.cancelLongPress()
-    }
-
-    override fun onDetachedFromWindow() {
+    fun resetOnDetach() {
         cancelPendingLongPress()
         longPressTriggered = false
-        super.onDetachedFromWindow()
     }
 
-    // Intercepting touch events during Workspace drag prevents RemoteViews from stealing pointer gestures (S-03).
-    // When not frozen, a touchSlop-guarded long-press detector lets users enter Edit Mode on clickable 3P widgets.
-    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean {
+    fun onInterceptTouchEvent(actionMasked: Int, x: Float, y: Float): Boolean {
         if (dragFrozen) {
             cancelPendingLongPress()
             return true
         }
-        val event = ev ?: return super.onInterceptTouchEvent(ev)
-        if (onLongPress != null) {
-            when (event.actionMasked) {
+        if (hasListener) {
+            when (actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     longPressTriggered = false
                     cancelPendingLongPress()
-                    downX = event.x
-                    downY = event.y
+                    downX = x
+                    downY = y
                     hasPendingLongPress = true
-                    postDelayed(longPressRunnable, longPressTimeoutMs)
+                    scheduleRunnable(longPressRunnable, longPressTimeoutMs)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (hasPendingLongPress) {
-                        val dx = event.x - downX
-                        val dy = event.y - downY
+                        val dx = x - downX
+                        val dy = y - downY
                         if (dx * dx + dy * dy > touchSlopSq) {
                             cancelPendingLongPress()
                         }
@@ -162,15 +149,99 @@ class SafeAppWidgetHostView(
                 return true
             }
         }
+        return false
+    }
+
+    fun onDispatchTouchEventResult(actionMasked: Int, handled: Boolean) {
+        if (actionMasked == MotionEvent.ACTION_DOWN && !handled) {
+            cancelPendingLongPress()
+        }
+    }
+
+    fun onTouchEvent(actionMasked: Int?): Boolean {
+        if (longPressTriggered) {
+            if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
+                longPressTriggered = false
+            }
+            return true
+        }
+        return false
+    }
+}
+
+class SafeAppWidgetHostView(
+    context: Context,
+    private val errorLabel: String,
+) : AppWidgetHostView(context) {
+
+    private var onLongPress: (() -> Unit)? = null
+
+    private val touchSlopSq: Float by lazy(LazyThreadSafetyMode.NONE) {
+        val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        slop * slop
+    }
+
+    private val longPressTimeoutMs: Long by lazy(LazyThreadSafetyMode.NONE) {
+        ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(300L)
+    }
+
+    private val touchTracker: WidgetLongPressTouchTracker by lazy(LazyThreadSafetyMode.NONE) {
+        WidgetLongPressTouchTracker(
+            touchSlopSq = touchSlopSq,
+            longPressTimeoutMs = longPressTimeoutMs,
+            scheduleRunnable = { r, delayMs -> postDelayed(r, delayMs) },
+            cancelRunnable = { r -> removeCallbacks(r) },
+            canTriggerLongPress = { parent != null && isAttachedToWindow },
+            onLongPressTriggered = {
+                safeSystemCall { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+                onLongPress?.invoke()
+            },
+        )
+    }
+
+    fun setDragFrozen(frozen: Boolean) {
+        touchTracker.setDragFrozen(frozen)
+    }
+
+    fun setOnLongPressListener(listener: (() -> Unit)?) {
+        onLongPress = listener
+        touchTracker.setHasListener(listener != null)
+    }
+
+    override fun cancelLongPress() {
+        touchTracker.cancelPendingLongPress()
+        super.cancelLongPress()
+    }
+
+    override fun onDetachedFromWindow() {
+        touchTracker.resetOnDetach()
+        super.onDetachedFromWindow()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        val handled = super.dispatchTouchEvent(ev)
+        if (ev != null) {
+            touchTracker.onDispatchTouchEventResult(ev.actionMasked, handled)
+        }
+        return handled
+    }
+
+    // Intercepting touch events during Workspace drag prevents RemoteViews from stealing pointer gestures (S-03).
+    // When not frozen, a touchSlop-guarded long-press detector lets users enter Edit Mode on clickable 3P widgets.
+    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean {
+        if (touchTracker.dragFrozen) {
+            touchTracker.cancelPendingLongPress()
+            return true
+        }
+        val event = ev ?: return super.onInterceptTouchEvent(ev)
+        if (touchTracker.onInterceptTouchEvent(event.actionMasked, event.x, event.y)) {
+            return true
+        }
         return super.onInterceptTouchEvent(event)
     }
 
     override fun onTouchEvent(event: MotionEvent?): Boolean {
-        if (longPressTriggered) {
-            val action = event?.actionMasked
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                longPressTriggered = false
-            }
+        if (touchTracker.onTouchEvent(event?.actionMasked)) {
             return true
         }
         return super.onTouchEvent(event)
@@ -696,6 +767,11 @@ open class AppWidgetHostManager(
             deduplicateAndSortCandidates(candidates)
         }
 
+    @Volatile
+    private var previewCacheInitialized: Boolean = false
+
+    internal fun isPreviewCacheInitializedForTest(): Boolean = previewCacheInitialized
+
     private val isLowRamDevice: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
         safeSystemCall {
             context?.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
@@ -703,6 +779,7 @@ open class AppWidgetHostManager(
     }
 
     private val previewCache: LruCache<String, Bitmap> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        previewCacheInitialized = true
         object : LruCache<String, Bitmap>(resolvePreviewCacheMaxBytes(isLowRamDevice)) {
             override fun sizeOf(key: String, value: Bitmap): Int {
                 return value.allocationByteCount.coerceAtLeast(1)
@@ -738,11 +815,12 @@ open class AppWidgetHostManager(
 
     open fun clearPreviewCache() {
         negativePreviewMisses.clear()
-        if (context == null) return
+        if (context == null || !previewCacheInitialized) return
         safeSystemCall { previewCache.evictAll() }
     }
 
     open fun onTrimMemory(level: Int) {
+        if (!previewCacheInitialized && negativePreviewMisses.isEmpty()) return
         safeSystemCall {
             val shouldEvict = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||

@@ -1813,7 +1813,7 @@ fun HomeScreen(
                                 hoverId != null -> DropTarget.HoverItem(hoverId)
                                 dRect != null && dRect.contains(finalWindowPos) -> {
                                     val slotsCount = ws.gridSpec.dockSlots
-                                    val rank = if (latestDockPlacement.value == DockPlacement.END) {
+                                    val visualSlot = if (latestDockPlacement.value == DockPlacement.END) {
                                         val slotH = (dRect.height / slotsCount).coerceAtLeast(1f)
                                         ((finalWindowPos.y - dRect.top) / slotH).toInt()
                                             .coerceIn(0, slotsCount - 1)
@@ -1822,6 +1822,12 @@ fun HomeScreen(
                                         ((finalWindowPos.x - dRect.left) / slotW).toInt()
                                             .coerceIn(0, slotsCount - 1)
                                     }
+                                    val visibleDock = filterVisibleDockItems(ws.dockItems, latestCatalogByKey.value)
+                                    val rank = resolveActualDockRankForVisualSlot(
+                                        visibleDockItems = visibleDock,
+                                        allDockItems = ws.dockItems,
+                                        visualSlotIndex = visualSlot,
+                                    )
                                     DropTarget.DockSlot(rank)
                                 }
                                 gRect != null -> {
@@ -1910,9 +1916,10 @@ fun HomeScreen(
             !showSortSheet &&
             !quickSheetState.showQuickWallpaperSheet &&
             !quickSheetState.showQuickCustomizeSheet
-        val sharedJiggleAngle: State<Float>? = if (jiggleActive) {
+        val pausedZeroJiggleState = remember { mutableFloatStateOf(0f) }
+        val sharedJiggleAngle: State<Float>? = if (isEditMode && jiggleActive) {
             val sharedJiggleTransition = rememberInfiniteTransition(label = "sharedEditJiggle")
-            sharedJiggleTransition.animateFloat(
+            val activeAnim = sharedJiggleTransition.animateFloat(
                 initialValue = -1.5f,
                 targetValue = 1.5f,
                 animationSpec = infiniteRepeatable(
@@ -1921,8 +1928,19 @@ fun HomeScreen(
                 ),
                 label = "sharedEditJiggleDegrees",
             )
+            resolveEditJiggleAngleState(
+                isEditMode = isEditMode,
+                jiggleActive = jiggleActive,
+                activeAnimState = activeAnim,
+                pausedZeroState = pausedZeroJiggleState,
+            )
         } else {
-            null
+            resolveEditJiggleAngleState(
+                isEditMode = isEditMode,
+                jiggleActive = jiggleActive,
+                activeAnimState = pausedZeroJiggleState,
+                pausedZeroState = pausedZeroJiggleState,
+            )
         }
 
         CompositionLocalProvider(
@@ -2994,19 +3012,7 @@ fun HomeScreen(
 
             val catalogLoaded = state.catalogByKey.isNotEmpty()
             val visibleDockItems = remember(state.workspace.dockItems, state.catalogByKey, catalogLoaded) {
-                state.workspace.dockItems.filter { item ->
-                    when (item) {
-                        is WorkspaceItem.App -> {
-                            val entry = state.catalogByKey[item.component]
-                            if (catalogLoaded) {
-                                entry != null && !entry.isHidden
-                            } else {
-                                entry?.isHidden != true
-                            }
-                        }
-                        else -> true
-                    }
-                }
+                filterVisibleDockItems(state.workspace.dockItems, state.catalogByKey)
             }
             val slots = if (isEditMode) {
                 state.workspace.gridSpec.dockSlots
@@ -3984,6 +3990,7 @@ fun HomeScreen(
                         if (qaTarget.item is WorkspaceItem.App) {
                             val comp = qaTarget.item.component
                             val locked = qaTarget.appEntry?.isLocked == true
+                            val biometricUnavailableNotice = stringResource(R.string.biometric_unavailable_lock_notice)
                             QuickMenuActionRow(
                                 label = if (locked) {
                                     stringResource(R.string.quick_action_unlock_app)
@@ -4004,7 +4011,9 @@ fun HomeScreen(
                                         }
                                     }
                                 } else {
-                                    viewModel.toggleLockApp(comp, false)
+                                    if (!viewModel.toggleLockApp(comp, false)) {
+                                        onShowMessage(biometricUnavailableNotice)
+                                    }
                                 }
                             }
                             QuickMenuActionRow(
@@ -9531,6 +9540,60 @@ private fun QuickStylePresetChip(
                 tint = palette.accent,
                 modifier = Modifier.size(14.dp),
             )
+        }
+    }
+}
+
+internal fun resolveEditJiggleAngleState(
+    isEditMode: Boolean,
+    jiggleActive: Boolean,
+    activeAnimState: State<Float>,
+    pausedZeroState: State<Float>,
+): State<Float>? = when {
+    !isEditMode -> null
+    jiggleActive -> activeAnimState
+    else -> pausedZeroState
+}
+
+internal fun resolveActualDockRankForVisualSlot(
+    visibleDockItems: List<WorkspaceItem>,
+    allDockItems: List<WorkspaceItem>,
+    visualSlotIndex: Int,
+): Int {
+    val safeVisualIndex = visualSlotIndex.coerceAtLeast(0)
+    val sortedAll = allDockItems.sortedBy { GridOccupancyEngine.dockRank(it) }
+    val targetVisible = visibleDockItems.getOrNull(safeVisualIndex)
+    if (targetVisible != null) {
+        val actualIndex = sortedAll.indexOfFirst { it.id == targetVisible.id }
+        if (actualIndex >= 0) {
+            return actualIndex
+        }
+    }
+    val visibleIds = visibleDockItems.map { it.id }.toSet()
+    val hiddenIndices = sortedAll.indices.filter { sortedAll[it].id !in visibleIds }
+    val emptySlotOffset = (safeVisualIndex - visibleDockItems.size).coerceAtLeast(0)
+    if (emptySlotOffset < hiddenIndices.size) {
+        return hiddenIndices[emptySlotOffset]
+    }
+    return sortedAll.size + (emptySlotOffset - hiddenIndices.size)
+}
+
+private fun filterVisibleDockItems(
+    dockItems: List<WorkspaceItem>,
+    catalogByKey: Map<ComponentKey, AppEntry>,
+): List<WorkspaceItem> {
+    val catalogLoaded = catalogByKey.isNotEmpty()
+    return dockItems.filter { item ->
+        when (item) {
+            is WorkspaceItem.App -> {
+                val entry = catalogByKey[item.component]
+                if (catalogLoaded) {
+                    entry != null && !entry.isHidden
+                } else {
+                    entry?.isHidden != true
+                }
+            }
+            else -> true
         }
     }
 }

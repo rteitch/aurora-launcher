@@ -17,6 +17,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
@@ -171,6 +172,40 @@ open class NotificationBadgeGateway(
     }
 }
 
+internal class NotificationListenerLifecycleHelper(
+    private val badgeStore: NotificationBadgeStore,
+    private val isNotificationAccessGranted: () -> Boolean,
+    private val badgeExecutor: ExecutorService,
+    private val requestRebindAction: () -> Unit,
+    private val isConnected: AtomicBoolean = AtomicBoolean(false),
+    private val pendingRefresh: AtomicReference<ScheduledFuture<*>?> = AtomicReference(null),
+) {
+    fun onListenerDisconnected() {
+        isConnected.set(false)
+        pendingRefresh.getAndSet(null)?.cancel(false)
+        // Update badgeStore synchronously so an immediate onDestroy() -> shutdownNow() never drops cleanup or revoked notice.
+        val stillGranted = safeSystemCall { isNotificationAccessGranted() }.getOrNull() ?: false
+        badgeStore.onDisconnected(permissionStillGranted = stillGranted)
+        if (stillGranted) {
+            val submitted = safeSystemCall {
+                badgeExecutor.execute {
+                    safeSystemCall { requestRebindAction() }
+                }
+                true
+            }.getOrNull() ?: false
+            if (!submitted) {
+                safeSystemCall { requestRebindAction() }
+            }
+        }
+    }
+
+    fun onDestroy() {
+        isConnected.set(false)
+        pendingRefresh.getAndSet(null)?.cancel(false)
+        safeSystemCall { badgeExecutor.shutdownNow() }
+    }
+}
+
 class AuroraNotificationListenerService : NotificationListenerService() {
 
     companion object {
@@ -191,6 +226,18 @@ class AuroraNotificationListenerService : NotificationListenerService() {
     }
     private val pendingRefresh = AtomicReference<ScheduledFuture<*>?>(null)
     private val isConnected = AtomicBoolean(false)
+    private val lifecycleHelper: NotificationListenerLifecycleHelper by lazy {
+        NotificationListenerLifecycleHelper(
+            badgeStore = entryPoint.badgeStore(),
+            isNotificationAccessGranted = { entryPoint.badgeGateway().isNotificationAccessGranted() },
+            badgeExecutor = badgeExecutor,
+            requestRebindAction = {
+                requestRebind(ComponentName(this, AuroraNotificationListenerService::class.java))
+            },
+            isConnected = isConnected,
+            pendingRefresh = pendingRefresh,
+        )
+    }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -213,31 +260,12 @@ class AuroraNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
-        isConnected.set(false)
-        pendingRefresh.getAndSet(null)?.cancel(false)
-        val submitted = safeSystemCall {
-            badgeExecutor.execute {
-                val stillGranted = entryPoint.badgeGateway().isNotificationAccessGranted()
-                entryPoint.badgeStore().onDisconnected(permissionStillGranted = stillGranted)
-                if (stillGranted) {
-                    safeSystemCall {
-                        requestRebind(ComponentName(this, AuroraNotificationListenerService::class.java))
-                    }
-                }
-            }
-            true
-        }.getOrNull() ?: false
-        if (!submitted) {
-            val stillGranted = entryPoint.badgeGateway().isNotificationAccessGranted()
-            entryPoint.badgeStore().onDisconnected(permissionStillGranted = stillGranted)
-        }
+        lifecycleHelper.onListenerDisconnected()
         super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
-        isConnected.set(false)
-        pendingRefresh.getAndSet(null)?.cancel(false)
-        safeSystemCall { badgeExecutor.shutdownNow() }
+        lifecycleHelper.onDestroy()
         super.onDestroy()
     }
 

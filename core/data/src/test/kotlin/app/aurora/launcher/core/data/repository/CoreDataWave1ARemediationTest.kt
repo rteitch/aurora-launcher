@@ -198,6 +198,46 @@ class CoreDataWave1ARemediationTest {
     }
 
     @Test
+    fun `WorkspaceRepositoryImpl clearPage0TopRowForSmartHeader targets explicit smartHeaderPageId`() = runBlocking {
+        val tempDir = Files.createTempDirectory("aurora_smart_header_page_").toFile()
+        val dao = InMemoryFullAuroraDao(enforceDesktopCellUniqueIndex = true)
+        val repo = WorkspaceRepositoryImpl(
+            cloudBackupFileProvider = { File(tempDir, "cloud_backup/workspace_layout.json") },
+            dao = dao,
+            dispatchers = testDispatchers(),
+            transactionExecutor = { block -> block() },
+        )
+        try {
+            val spec = GridSpec(4, 6, 4)
+            val page0 = PageId(1L)
+            val page1 = PageId(2L)
+            val p0App = WorkspaceItem.App(ItemId(1L), LeafPlacement.Desktop(page0, 0, 0), ComponentKey("pkg.p0", "Main", 0L))
+            val p1App = WorkspaceItem.App(ItemId(2L), LeafPlacement.Desktop(page1, 1, 0), ComponentKey("pkg.p1", "Main", 0L))
+            repo.persistSnapshotInternal(
+                WorkspaceSnapshot(
+                    pages = listOf(
+                        WorkspacePage(page0, 0, listOf(p0App)),
+                        WorkspacePage(page1, 1, listOf(p1App)),
+                    ),
+                    dockItems = emptyList(),
+                    gridSpec = spec,
+                ),
+            )
+
+            repo.clearPage0TopRowForSmartHeader(gridSpec = spec, smartHeaderPageId = page1)
+
+            val after = repo.loadCurrentSnapshot(spec)
+            val afterP0 = after.pages[0].items.single() as WorkspaceItem.App
+            val afterP1 = after.pages[1].items.single() as WorkspaceItem.App
+            assertEquals(LeafPlacement.Desktop(page0, 0, 0), afterP0.placement)
+            assertTrue((afterP1.placement as LeafPlacement.Desktop).cellY >= 1)
+        } finally {
+            repo.clearCloudLayoutMirror()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `computeReconciliation preserves Personal Profile items on Work Profile uninstall and keeps PROVIDER_MISSING widgets missing on reinstall`() {
         val spec = GridSpec(4, 6, 4)
         val page0 = PageId(1L)

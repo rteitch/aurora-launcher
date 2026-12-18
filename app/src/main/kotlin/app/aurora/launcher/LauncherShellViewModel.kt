@@ -73,6 +73,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -387,9 +388,9 @@ class LauncherShellViewModel @Inject constructor(
             }
             systemWallpaperPreviewFlow.value = updatedPreview
             systemWallpaperIsLightFlow.value = resolvedIsLight
-            envSignalsFlow.value = envSignalsFlow.value.copy(
-                isLiveWallpaperActive = updatedPreview.isLiveWallpaper,
-            )
+            envSignalsFlow.update { cur ->
+                cur.copy(isLiveWallpaperActive = updatedPreview.isLiveWallpaper)
+            }
         }
         viewModelScope.launch {
             val settings = settingsRepository.settings.first()
@@ -825,7 +826,9 @@ class LauncherShellViewModel @Inject constructor(
 
     fun onTrimMemory(level: Int) {
         iconLoader.trimMemory(level)
-        widgetHostManagerProvider.get().onTrimMemory(level)
+        if (widgetHostInitialized) {
+            widgetHostManagerProvider.get().onTrimMemory(level)
+        }
         if (
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL

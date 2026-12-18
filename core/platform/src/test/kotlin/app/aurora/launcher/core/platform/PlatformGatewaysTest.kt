@@ -134,9 +134,15 @@ class PlatformGatewaysTest {
     @Test
     fun `IconCacheAndLoader invalidateAll and evict operate safely without throwing`() {
         val loader = IconCacheAndLoader()
+        val key = app.aurora.launcher.core.model.ComponentKey("com.test", "MainActivity", 0L)
+        val initialEpoch = loader.cacheEpoch.value
         loader.invalidateAll()
-        loader.evict(app.aurora.launcher.core.model.ComponentKey("com.test", "MainActivity", 0L))
+        assertEquals(initialEpoch + 1, loader.cacheEpoch.value)
+        loader.evict(key)
+        assertEquals(initialEpoch + 2, loader.cacheEpoch.value)
         loader.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        assertEquals(initialEpoch + 2, loader.cacheEpoch.value)
+        assertNull(loader.peekCachedIcon(key))
     }
 
     @Test

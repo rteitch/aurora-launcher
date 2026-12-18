@@ -661,8 +661,16 @@ class FakeWorkspaceRepository(
         current.value = after
         return true
     }
-    override suspend fun clearPage0TopRowForSmartHeader(gridSpec: GridSpec) {
-        current.update { GridOccupancyEngine.shiftPage0TopRowDown(it) }
+    override suspend fun clearPage0TopRowForSmartHeader(
+        gridSpec: GridSpec,
+        smartHeaderPageId: PageId?,
+    ) {
+        current.update {
+            GridOccupancyEngine.shiftPage0TopRowDown(
+                snapshot = it,
+                smartHeaderPageId = smartHeaderPageId,
+            )
+        }
     }
     override suspend fun addPage(gridSpec: GridSpec): PageId {
         return addPageIfBelowLimit(gridSpec) ?: current.value.pages.last().id

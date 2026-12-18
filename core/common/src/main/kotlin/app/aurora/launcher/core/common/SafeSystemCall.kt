@@ -9,8 +9,10 @@ sealed interface SystemResult<out T> {
     data class Failure(val reason: String, val throwable: Throwable? = null) : SystemResult<Nothing>
 
     fun getOrNull(): T? = (this as? Success)?.data
-    fun getOrDefault(default: @UnsafeVariance T): T = (this as? Success)?.data ?: default
 }
+
+inline fun <T> SystemResult<T>.getOrDefault(default: T): T =
+    (this as? SystemResult.Success)?.data ?: default
 
 /**
  * Concentrates Android IPC and PackageManager exception guards at the platform boundary.

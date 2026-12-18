@@ -49,7 +49,7 @@ jobs:
       - name: Grant execute permission to Gradle wrapper
         run: chmod +x ./gradlew
 
-      - name: Run unit tests, Android Lint, and Debug builds
+      - name: Run unit tests, Android Lint, Debug builds, and Sideload Release R8 build
         run: |
           ./gradlew --stacktrace \
             :core:model:test \
@@ -58,7 +58,8 @@ jobs:
             :app:testSideloadDebugUnitTest \
             lintDebug \
             :app:assembleFullDebug \
-            :app:assembleSideloadDebug
+            :app:assembleSideloadDebug \
+            :app:assembleSideloadRelease
 
       - name: Upload Lint reports
         if: always()

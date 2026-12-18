@@ -879,12 +879,16 @@ class WorkspaceRepositoryImpl internal constructor(
         }
     }
 
-    override suspend fun clearPage0TopRowForSmartHeader(gridSpec: GridSpec) {
+    override suspend fun clearPage0TopRowForSmartHeader(
+        gridSpec: GridSpec,
+        smartHeaderPageId: PageId?,
+    ) {
         withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             val shifted = GridOccupancyEngine.shiftPage0TopRowDown(
                 snapshot = current,
                 nextPageIdGenerator = { PageId(nextItemId().value) },
+                smartHeaderPageId = smartHeaderPageId,
             )
             if (shifted != current) {
                 saveSnapshotInternal(current, reason = "Before restoring Smart Glance")

@@ -1,15 +1,25 @@
 package app.aurora.launcher.feature.widgets
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class IosBuiltInWidgetHelpersTest {
 
     @Test
@@ -174,5 +184,38 @@ class IosBuiltInWidgetHelpersTest {
         assertEquals(640, bucketWidgetPhotoDecodePx(520))
         assertEquals(840, bucketWidgetPhotoDecodePx(760))
         assertEquals(1080, bucketWidgetPhotoDecodePx(1200))
+    }
+
+    @Test
+    fun `removeWidgetPhotoFromConfig deletes owned photo and evicts cache even when onSave cancels dialog scope`() = runTest {
+        val tempFilesDir = Files.createTempDirectory("aurora_photo_widget_test_").toFile()
+        val ownedDir = File(tempFilesDir, "widget_photos").apply { mkdirs() }
+        val ownedPhoto = File(ownedDir, "photo_1.jpg").apply { writeText("img") }
+        val externalPhoto = File(tempFilesDir, "external.jpg").apply { writeText("keep") }
+        try {
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val dialogScope = CoroutineScope(SupervisorJob() + testDispatcher)
+            var cacheEvicted = false
+            var savedCalled = false
+
+            removeWidgetPhotoFromConfig(
+                dialogScope = dialogScope,
+                ioDispatcher = testDispatcher,
+                deleteOwnedPhoto = { deleteWidgetPhotoFileIfOwnedInDir(tempFilesDir, ownedPhoto.absolutePath) },
+                evictPhotoCache = { cacheEvicted = true },
+                onSaveClearedConfig = {
+                    savedCalled = true
+                    dialogScope.cancel()
+                },
+            )
+            advanceUntilIdle()
+
+            assertTrue(savedCalled)
+            assertFalse("Owned widget photo must be deleted even if onSave cancels dialogScope", ownedPhoto.exists())
+            assertTrue("WidgetPhotoBitmapCache eviction must complete even if onSave cancels dialogScope", cacheEvicted)
+            assertTrue(externalPhoto.exists())
+        } finally {
+            tempFilesDir.deleteRecursively()
+        }
     }
 }

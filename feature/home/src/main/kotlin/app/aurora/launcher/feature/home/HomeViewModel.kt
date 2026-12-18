@@ -32,6 +32,7 @@ import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
+import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.platform.LauncherAppsGateway
@@ -87,6 +88,7 @@ class HomeViewModel @Inject constructor(
     val iconLoader: IconCacheAndLoader,
     val iconPackGateway: IconPackGateway,
     private val dispatchers: AuroraDispatchers = AuroraDispatchers(),
+    private val biometricAuthGateway: BiometricAuthGateway = BiometricAuthGateway(),
 ) : ViewModel() {
 
     private val isTabletFlow = MutableStateFlow(false)
@@ -302,6 +304,17 @@ class HomeViewModel @Inject constructor(
             onDraggedSourceRemoved = {
                 cancelDrag()
             },
+            onDeferredOrphanedWidgetIds = { orphanedIds ->
+                val validIds = orphanedIds.map { it.value }.filter { it > 0 }
+                if (validIds.isNotEmpty()) {
+                    validIds.forEach { widgetHostManager.deleteWidgetId(it) }
+                    viewModelScope.launch {
+                        mutationMutex.withLock {
+                            purgeHistoryReferencingWidgetIds(validIds.toSet())
+                        }
+                    }
+                }
+            },
         )
         modeFlow.value = HomeUiMode.EditMode(
             dragSession = app.aurora.launcher.core.model.DragSessionState(
@@ -332,34 +345,37 @@ class HomeViewModel @Inject constructor(
             onRejected()
             return
         }
-        releaseDragLease()
         modeFlow.value = HomeUiMode.EditMode(dragSession = null)
 
         viewModelScope.launch {
-            mutationMutex.withLock {
-                val snapshot = uiState.value.workspace
-                val settings = uiState.value.settings
-                val headerId = smartHeaderPageId ?: resolveSmartHeaderPageId(snapshot, settings)
-                val resolution = GridOccupancyEngine.resolveDrop(
-                    snapshot = snapshot,
-                    draggedItemId = draggedItemId,
-                    target = target,
-                    defaultFolderTitle = defaultFolderTitle,
-                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
-                    smartHeaderPageId = headerId,
-                )
-                if (resolution is DropResolution.Reject) {
-                    onRejected()
-                    return@withLock
+            try {
+                mutationMutex.withLock {
+                    val snapshot = uiState.value.workspace
+                    val settings = uiState.value.settings
+                    val headerId = smartHeaderPageId ?: resolveSmartHeaderPageId(snapshot, settings)
+                    val resolution = GridOccupancyEngine.resolveDrop(
+                        snapshot = snapshot,
+                        draggedItemId = draggedItemId,
+                        target = target,
+                        defaultFolderTitle = defaultFolderTitle,
+                        reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                        smartHeaderPageId = headerId,
+                    )
+                    if (resolution is DropResolution.Reject) {
+                        onRejected()
+                        return@withLock
+                    }
+                    pushUndo(snapshot)
+                    workspaceRepository.applyDropAndPack(
+                        snapshot = snapshot,
+                        resolution = resolution,
+                        autoReflow = settings.autoReflowGrid,
+                        reservePage0TopRow = settings.showSmartHeaderOnPage1,
+                        smartHeaderPageId = headerId,
+                    )
                 }
-                pushUndo(snapshot)
-                workspaceRepository.applyDropAndPack(
-                    snapshot = snapshot,
-                    resolution = resolution,
-                    autoReflow = settings.autoReflowGrid,
-                    reservePage0TopRow = settings.showSmartHeaderOnPage1,
-                    smartHeaderPageId = headerId,
-                )
+            } finally {
+                releaseDragLease()
             }
         }
     }
@@ -645,15 +661,19 @@ class HomeViewModel @Inject constructor(
         )
     }
 
-    fun toggleLockApp(key: ComponentKey, currentlyLocked: Boolean) {
+    fun toggleLockApp(key: ComponentKey, currentlyLocked: Boolean): Boolean {
         dismissQuickActions()
         val targetLocked = !currentlyLocked
+        if (targetLocked && !biometricAuthGateway.isAuthenticationAvailable()) {
+            return false
+        }
         viewModelScope.launch {
             appCatalogRepository.setAppLocked(key, targetLocked)
             if (targetLocked && !uiState.value.settings.biometricAppLockEnabled) {
                 settingsRepository.updateSettings { it.copy(biometricAppLockEnabled = true) }
             }
         }
+        return true
     }
 
     fun hideApp(key: ComponentKey) {

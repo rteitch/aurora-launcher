@@ -1,5 +1,6 @@
 package app.aurora.launcher.feature.home
 
+import androidx.compose.runtime.mutableFloatStateOf
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.model.AppEntry
@@ -7,6 +8,7 @@ import app.aurora.launcher.core.model.AppSwipeActionType
 import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
+import app.aurora.launcher.core.model.DropResolution
 import app.aurora.launcher.core.model.DropTarget
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
@@ -25,6 +27,7 @@ import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
+import app.aurora.launcher.core.platform.BiometricAuthGateway
 import app.aurora.launcher.core.platform.IconCacheAndLoader
 import app.aurora.launcher.core.platform.IconPackGateway
 import app.aurora.launcher.core.testing.FakeAppCatalogRepository
@@ -47,6 +50,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -113,6 +117,7 @@ class HomeViewModelTest {
         widgetHostManager: AppWidgetHostManager = AppWidgetHostManager(),
         iconLoader: IconCacheAndLoader = IconCacheAndLoader(),
         iconPackGateway: IconPackGateway = IconPackGateway(),
+        biometricAuthGateway: BiometricAuthGateway = BiometricAuthGateway(),
     ): HomeViewModel {
         return HomeViewModel(
             workspaceRepository = workspaceRepo,
@@ -123,6 +128,7 @@ class HomeViewModelTest {
             iconLoader = iconLoader,
             iconPackGateway = iconPackGateway,
             dispatchers = testDispatchers,
+            biometricAuthGateway = biometricAuthGateway,
         )
     }
 
@@ -331,14 +337,20 @@ class HomeViewModelTest {
     @Test
     fun `toggleLockApp auto-enables biometricAppLockEnabled when locking an app`() = runTest(testDispatcher) {
         val settingsRepo = FakeSettingsRepository()
-        val viewModel = createViewModel(settingsRepo = settingsRepo)
+        val availableBiometric = object : BiometricAuthGateway() {
+            override fun isAuthenticationAvailable(): Boolean = true
+        }
+        val viewModel = createViewModel(
+            settingsRepo = settingsRepo,
+            biometricAuthGateway = availableBiometric,
+        )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
         }
         advanceUntilIdle()
         assertFalse(settingsRepo.currentSettings.biometricAppLockEnabled)
 
-        viewModel.toggleLockApp(keyA, currentlyLocked = false)
+        assertTrue(viewModel.toggleLockApp(keyA, currentlyLocked = false))
         advanceUntilIdle()
 
         assertTrue(settingsRepo.currentSettings.biometricAppLockEnabled)
@@ -1209,6 +1221,196 @@ class HomeViewModelTest {
         assertEquals(listOf(77), deletedIds)
         assertFalse(viewModel.uiState.value.canUndo)
         assertFalse(viewModel.uiState.value.canRedo)
+    }
+
+    @Test
+    fun `resolveEditJiggleAngleState returns non-null pausedZeroState when edit mode is active and jiggle is paused`() {
+        val activeAnim = mutableFloatStateOf(1.25f)
+        val pausedZero = mutableFloatStateOf(0f)
+
+        assertNull(
+            resolveEditJiggleAngleState(
+                isEditMode = false,
+                jiggleActive = false,
+                activeAnimState = activeAnim,
+                pausedZeroState = pausedZero,
+            ),
+        )
+        assertSame(
+            activeAnim,
+            resolveEditJiggleAngleState(
+                isEditMode = true,
+                jiggleActive = true,
+                activeAnimState = activeAnim,
+                pausedZeroState = pausedZero,
+            ),
+        )
+        val pausedResult = resolveEditJiggleAngleState(
+            isEditMode = true,
+            jiggleActive = false,
+            activeAnimState = activeAnim,
+            pausedZeroState = pausedZero,
+        )
+        assertNotNull("Edit mode with paused jiggle must provide non-null 0f state so tiles do not spawn local transitions", pausedResult)
+        assertSame(pausedZero, pausedResult)
+        assertEquals(0f, pausedResult!!.value, 0.0001f)
+    }
+
+    @Test
+    fun `beginDrag wires onDeferredOrphanedWidgetIds to delete widget ids and purge undo redo history`() = runTest(testDispatcher) {
+        val systemWidget = WorkspaceItem.Widget(
+            id = ItemId(30L),
+            pageId = PageId(1L),
+            cellX = 0,
+            cellY = 2,
+            spanX = 2,
+            spanY = 2,
+            appWidgetId = AppWidgetId(77),
+            provider = ComponentKey("app.widget.provider", "WidgetReceiver", 0L),
+            label = "Weather",
+        )
+        val appItem = WorkspaceItem.App(ItemId(10L), LeafPlacement.Desktop(PageId(1L), 0, 1), keyA)
+        val initial = WorkspaceSnapshot(
+            pages = listOf(WorkspacePage(PageId(1L), 0, listOf(appItem, systemWidget))),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val delegate = FakeWorkspaceRepository(initial)
+        var capturedOrphanedCallback: ((List<AppWidgetId>) -> Unit)? = null
+        val repoSpy = object : WorkspaceRepository by delegate {
+            override fun acquireDragLease(
+                draggedKey: ComponentKey?,
+                onDraggedSourceRemoved: () -> Unit,
+                onDeferredOrphanedWidgetIds: ((List<AppWidgetId>) -> Unit)?,
+            ): AutoCloseable {
+                capturedOrphanedCallback = onDeferredOrphanedWidgetIds
+                return AutoCloseable {
+                    capturedOrphanedCallback?.invoke(listOf(AppWidgetId(77)))
+                }
+            }
+        }
+        val deletedIds = mutableListOf<Int>()
+        val spyWidgetHost = object : AppWidgetHostManager() {
+            override fun deleteWidgetId(appWidgetId: Int) {
+                deletedIds.add(appWidgetId)
+            }
+        }
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings { it.copy(autoReflowGrid = false) }
+        val viewModel = createViewModel(
+            workspaceRepo = repoSpy,
+            settingsRepo = settingsRepo,
+            widgetHostManager = spyWidgetHost,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.moveItemByAccessibility(ItemId(10L), dx = 1, dy = 0, defaultFolderTitle = "Folder")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.canUndo)
+
+        viewModel.enterEditMode()
+        viewModel.beginDrag(appItem, 0)
+        viewModel.cancelDrag()
+        advanceUntilIdle()
+
+        assertNotNull("beginDrag must pass onDeferredOrphanedWidgetIds to acquireDragLease", capturedOrphanedCallback)
+        assertEquals(listOf(77), deletedIds)
+        assertFalse(viewModel.uiState.value.canUndo)
+        assertFalse(viewModel.uiState.value.canRedo)
+    }
+
+    @Test
+    fun `completeDrop executes applyDropAndPack before releasing the drag lease`() = runTest(testDispatcher) {
+        val events = mutableListOf<String>()
+        val delegate = FakeWorkspaceRepository(sampleSnapshot)
+        val repoSpy = object : WorkspaceRepository by delegate {
+            override fun acquireDragLease(
+                draggedKey: ComponentKey?,
+                onDraggedSourceRemoved: () -> Unit,
+                onDeferredOrphanedWidgetIds: ((List<AppWidgetId>) -> Unit)?,
+            ): AutoCloseable = AutoCloseable {
+                events.add("lease_released")
+            }
+
+            override suspend fun applyDropAndPack(
+                snapshot: WorkspaceSnapshot,
+                resolution: DropResolution,
+                autoReflow: Boolean,
+                reservePage0TopRow: Boolean,
+                smartHeaderPageId: PageId?,
+            ) {
+                delegate.applyDropAndPack(snapshot, resolution, autoReflow, reservePage0TopRow, smartHeaderPageId)
+                events.add("apply_drop_and_pack")
+            }
+        }
+        val viewModel = createViewModel(workspaceRepo = repoSpy)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        val item = sampleSnapshot.pages[0].items[0]
+        viewModel.enterEditMode()
+        viewModel.beginDrag(item, 0)
+        viewModel.completeDrop(
+            draggedItemId = item.id,
+            target = DropTarget.DesktopCell(PageId(1L), 1, 1),
+            defaultFolderTitle = "Folder",
+            onRejected = {},
+        )
+        advanceUntilIdle()
+
+        assertEquals(listOf("apply_drop_and_pack", "lease_released"), events)
+    }
+
+    @Test
+    fun `toggleLockApp refuses to lock when biometric authentication is unavailable and keeps biometricAppLockEnabled false`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository()
+        val unavailableBiometric = object : BiometricAuthGateway() {
+            override fun isAuthenticationAvailable(): Boolean = false
+        }
+        val viewModel = createViewModel(
+            settingsRepo = settingsRepo,
+            biometricAuthGateway = unavailableBiometric,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+        assertFalse(settingsRepo.currentSettings.biometricAppLockEnabled)
+
+        val locked = viewModel.toggleLockApp(keyA, currentlyLocked = false)
+        advanceUntilIdle()
+
+        assertFalse(locked)
+        assertFalse(settingsRepo.currentSettings.biometricAppLockEnabled)
+        assertFalse(viewModel.uiState.value.catalogByKey[keyA]?.isLocked == true)
+    }
+
+    @Test
+    fun `resolveActualDockRankForVisualSlot maps visual dock slot over hidden items to actual rank`() {
+        val keyC = ComponentKey("app.test.c", "MainActivity", 0L)
+        val keyD = ComponentKey("app.test.d", "MainActivity", 0L)
+        val itemA = WorkspaceItem.App(ItemId(20L), LeafPlacement.Dock(0), keyA)
+        val hiddenB = WorkspaceItem.App(ItemId(21L), LeafPlacement.Dock(1), keyB)
+        val itemC = WorkspaceItem.App(ItemId(22L), LeafPlacement.Dock(2), keyC)
+        val itemD = WorkspaceItem.App(ItemId(23L), LeafPlacement.Dock(3), keyD)
+        val allDock = listOf(itemA, hiddenB, itemC, itemD)
+        val visibleDock = listOf(itemA, itemC, itemD)
+
+        // Visual slot 1 displays C (actual rank 2), NOT hidden B (actual rank 1).
+        assertEquals(2, resolveActualDockRankForVisualSlot(visibleDock, allDock, visualSlotIndex = 1))
+        assertEquals(3, resolveActualDockRankForVisualSlot(visibleDock, allDock, visualSlotIndex = 2))
+
+        // Visual slot 3 is visually empty: must not evict visible D (actual rank 3).
+        val emptySlotRank = resolveActualDockRankForVisualSlot(visibleDock, allDock, visualSlotIndex = 3)
+        assertTrue(
+            "Dropping on visually empty slot 3 must target hidden slot (1) or append rank (4), not visible D (3); got $emptySlotRank",
+            emptySlotRank == 1 || emptySlotRank == 4,
+        )
     }
 }
 

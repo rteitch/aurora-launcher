@@ -317,4 +317,69 @@ class Wave1ACoreModelRemediationTest {
         assertEquals("#", AppLibraryClassifier.sectionInitial("1Password", Locale.US))
         assertEquals("E", AppLibraryClassifier.sectionInitial("✨ École", Locale.FRENCH))
     }
+
+    @Test
+    fun `resolveDrop onto full DockSlot from reserved row 0 never places displaced dock item at cellY 0`() {
+        val row0App = WorkspaceItem.App(
+            id = ItemId(10L),
+            placement = LeafPlacement.Desktop(page0, 0, 0),
+            component = ComponentKey("pkg.row0", "Main", 0L),
+        )
+        val fullDock = (0 until 4).map { rank ->
+            WorkspaceItem.App(
+                id = ItemId(100L + rank),
+                placement = LeafPlacement.Dock(rank),
+                component = ComponentKey("pkg.dock$rank", "Main", 0L),
+            )
+        }
+        val snapshotWithFreeSpace = WorkspaceSnapshot(
+            pages = listOf(WorkspacePage(page0, 0, listOf(row0App))),
+            dockItems = fullDock,
+            gridSpec = spec4x6,
+        )
+
+        val resolution = GridOccupancyEngine.resolveDrop(
+            snapshot = snapshotWithFreeSpace,
+            draggedItemId = row0App.id,
+            target = DropTarget.DockSlot(rank = 1),
+            reservePage0TopRow = true,
+            smartHeaderPageId = page0,
+        )
+        assertTrue(
+            "Expected SwapDesktopAndDock onto a non-reserved cell (>= row 1), got $resolution",
+            resolution is DropResolution.SwapDesktopAndDock && resolution.displacedCellY >= 1,
+        )
+
+        // When no cell exists below row 0 on Smart Glance page, swapping a row-0 item into full dock must be rejected.
+        val nonTopRowFillers = buildList {
+            var nextId = 200L
+            for (y in 1 until spec4x6.rows) {
+                for (x in 0 until spec4x6.columns) {
+                    add(
+                        WorkspaceItem.App(
+                            id = ItemId(nextId++),
+                            placement = LeafPlacement.Desktop(page0, x, y),
+                            component = ComponentKey("pkg.fill_$x.$y", "Main", 0L),
+                        ),
+                    )
+                }
+            }
+        }
+        val fullNonReservedSnapshot = WorkspaceSnapshot(
+            pages = listOf(WorkspacePage(page0, 0, listOf(row0App) + nonTopRowFillers)),
+            dockItems = fullDock,
+            gridSpec = spec4x6,
+        )
+        val fullPageResolution = GridOccupancyEngine.resolveDrop(
+            snapshot = fullNonReservedSnapshot,
+            draggedItemId = row0App.id,
+            target = DropTarget.DockSlot(rank = 1),
+            reservePage0TopRow = true,
+            smartHeaderPageId = page0,
+        )
+        assertTrue(
+            "Expected DropResolution.Reject when Smart Glance page has no free cell outside reserved row 0, got $fullPageResolution",
+            fullPageResolution is DropResolution.Reject,
+        )
+    }
 }

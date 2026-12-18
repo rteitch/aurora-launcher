@@ -1,5 +1,8 @@
 package app.aurora.launcher
 
+import android.content.ComponentCallbacks2
+import android.graphics.PixelFormat
+import android.view.WindowManager
 import app.aurora.launcher.core.common.AuroraDispatchers
 import app.aurora.launcher.core.common.SystemResult
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
@@ -14,6 +17,7 @@ import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.ContainerPlacement
 import app.aurora.launcher.core.model.CountdownWidgetConfig
 import app.aurora.launcher.core.model.FolderCoverStyle
+import app.aurora.launcher.core.model.GlassTier
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.HomeLayoutStyle
@@ -197,6 +201,10 @@ class LauncherShellViewModelTest {
     fun `onTrimMemory forwards memory level to icon cache loader`() = runTest {
         viewModel.onTrimMemory(80)
         assertEquals(80, trimmedLevel)
+        assertNull(widgetTrimmedLevel)
+
+        viewModel.widgetHostManager
+        viewModel.onTrimMemory(80)
         assertEquals(80, widgetTrimmedLevel)
     }
 
@@ -251,8 +259,50 @@ class LauncherShellViewModelTest {
 
     @Test
     fun `removeChildFromFolder delegates to extractChildFromFolder in workspace repository`() = runTest {
-        viewModel.removeChildFromFolder(ItemId(101L))
+        val extractedCalls = mutableListOf<ItemId>()
+        val delegateWorkspace = FakeWorkspaceRepository()
+        val spyWorkspace = object : WorkspaceRepository by delegateWorkspace {
+            override suspend fun extractChildFromFolder(
+                childItemId: ItemId,
+                reservePage0TopRow: Boolean,
+                gridSpec: GridSpec?,
+            ): Boolean {
+                extractedCalls.add(childItemId)
+                return delegateWorkspace.extractChildFromFolder(childItemId, reservePage0TopRow, gridSpec)
+            }
+        }
+        val localSettings = FakeSettingsRepository()
+        val vm = LauncherShellViewModel(
+            settingsRepository = localSettings,
+            appCatalogRepository = appCatalogRepository,
+            workspaceRepository = spyWorkspace,
+            launcherAppsGateway = launcherAppsGateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
+            launchAppUseCaseProvider = Lazy { launchAppUseCase },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
         advanceUntilIdle()
+
+        vm.removeChildFromFolder(ItemId(101L))
+        advanceUntilIdle()
+        assertEquals(listOf(ItemId(101L)), extractedCalls)
+
+        localSettings.updateSettings { it.copy(desktopLocked = true) }
+        advanceUntilIdle()
+        vm.removeChildFromFolder(ItemId(202L))
+        advanceUntilIdle()
+        assertEquals(listOf(ItemId(101L)), extractedCalls)
     }
 
     @Test
@@ -1915,5 +1965,193 @@ class LauncherShellViewModelTest {
         assertFalse(vm.uiState.value.catalogByKey[key]?.isLocked == true)
         assertFalse(localSettings.currentSettings.biometricAppLockEnabled)
         assertEquals("Set screen lock first", vm.uiState.value.snackbarMessage)
+    }
+
+    @Test
+    fun `resolveLauncherWindowSurfaceConfig uses opaque surface for procedural wallpapers and translucent only for system wallpaper`() {
+        val bgArgb = 0xFF0E131B.toInt()
+
+        val procedural = resolveLauncherWindowSurfaceConfig(
+            showSystemWallpaper = false,
+            backgroundArgb = bgArgb,
+        )
+        assertEquals(android.graphics.PixelFormat.OPAQUE, procedural.pixelFormat)
+        assertFalse(procedural.showWallpaperFlag)
+        assertEquals(bgArgb, procedural.backgroundColorArgb)
+
+        val systemWallpaper = resolveLauncherWindowSurfaceConfig(
+            showSystemWallpaper = true,
+            backgroundArgb = bgArgb,
+        )
+        assertEquals(android.graphics.PixelFormat.TRANSLUCENT, systemWallpaper.pixelFormat)
+        assertTrue(systemWallpaper.showWallpaperFlag)
+        assertEquals(android.graphics.Color.TRANSPARENT, systemWallpaper.backgroundColorArgb)
+    }
+
+    @Test
+    fun `applyLauncherWindowSurfaceConfig applies procedural and system wallpaper flags in strict order`() {
+        val bgArgb = 0xFF0E131B.toInt()
+        val proceduralCalls = mutableListOf<String>()
+        val proceduralConfig = resolveLauncherWindowSurfaceConfig(
+            showSystemWallpaper = false,
+            backgroundArgb = bgArgb,
+        )
+        applyLauncherWindowSurfaceConfig(
+            target = proceduralConfig,
+            setFormat = { fmt -> proceduralCalls.add("setFormat:$fmt") },
+            addFlags = { flags -> proceduralCalls.add("addFlags:$flags") },
+            clearFlags = { flags -> proceduralCalls.add("clearFlags:$flags") },
+            setBackgroundColor = { color -> proceduralCalls.add("setBackgroundColor:$color") },
+        )
+        assertEquals(
+            listOf(
+                "clearFlags:${WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER}",
+                "setFormat:${PixelFormat.OPAQUE}",
+                "setBackgroundColor:$bgArgb",
+            ),
+            proceduralCalls,
+        )
+
+        val systemCalls = mutableListOf<String>()
+        val systemConfig = resolveLauncherWindowSurfaceConfig(
+            showSystemWallpaper = true,
+            backgroundArgb = bgArgb,
+        )
+        applyLauncherWindowSurfaceConfig(
+            target = systemConfig,
+            setFormat = { fmt -> systemCalls.add("setFormat:$fmt") },
+            addFlags = { flags -> systemCalls.add("addFlags:$flags") },
+            clearFlags = { flags -> systemCalls.add("clearFlags:$flags") },
+            setBackgroundColor = { color -> systemCalls.add("setBackgroundColor:$color") },
+        )
+        assertEquals(
+            listOf(
+                "setFormat:${PixelFormat.TRANSLUCENT}",
+                "addFlags:${WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER}",
+                "setBackgroundColor:${android.graphics.Color.TRANSPARENT}",
+            ),
+            systemCalls,
+        )
+    }
+
+    @Test
+    fun `resolveWindowBackgroundBlurRadiusPx returns 0 when activity is not resumed`() {
+        val activeRadius = resolveWindowBackgroundBlurRadiusPx(
+            showSystemWallpaper = true,
+            isBlurOverlayOpen = true,
+            isActivityResumed = true,
+            glassTier = GlassTier.TIER_A_AGSL,
+            overlayBlurDp = 8,
+            density = 2f,
+            crossWindowBlurEnabled = true,
+        )
+        assertEquals(16, activeRadius)
+
+        val pausedRadius = resolveWindowBackgroundBlurRadiusPx(
+            showSystemWallpaper = true,
+            isBlurOverlayOpen = true,
+            isActivityResumed = false,
+            glassTier = GlassTier.TIER_A_AGSL,
+            overlayBlurDp = 8,
+            density = 2f,
+            crossWindowBlurEnabled = true,
+        )
+        assertEquals(0, pausedRadius)
+    }
+
+    @Test
+    fun `shouldPaintOpaqueLoadingScrim returns false for System Wallpaper cold start`() {
+        assertTrue(
+            shouldPaintOpaqueLoadingScrim(
+                isReady = false,
+                wallpaperStyle = WallpaperStyle.BOREALIS_TWILIGHT,
+            ),
+        )
+        assertFalse(
+            shouldPaintOpaqueLoadingScrim(
+                isReady = false,
+                wallpaperStyle = WallpaperStyle.SYSTEM_WALLPAPER,
+            ),
+        )
+        assertFalse(
+            shouldPaintOpaqueLoadingScrim(
+                isReady = true,
+                wallpaperStyle = WallpaperStyle.BOREALIS_TWILIGHT,
+            ),
+        )
+    }
+
+    @Test
+    fun `PinWidgetCoordinator preserves pendingConfigWidgetId across config change when pinRequest becomes invalid`() {
+        val restored = PinWidgetCoordinator.resolveStartupRestore(
+            savedPendingConfigWidgetId = 42,
+            hasValidPinRequest = false,
+        )
+        assertFalse(restored.shouldFinishInvalid)
+        assertEquals(42, restored.restoredPendingConfigWidgetId)
+
+        val invalidWithoutSaved = PinWidgetCoordinator.resolveStartupRestore(
+            savedPendingConfigWidgetId = null,
+            hasValidPinRequest = false,
+        )
+        assertTrue(invalidWithoutSaved.shouldFinishInvalid)
+        assertNull(invalidWithoutSaved.restoredPendingConfigWidgetId)
+    }
+
+    @Test
+    fun `PinWidgetCoordinator executes acceptPinRequest before placeWidget emits ACTIVE item`() = runTest {
+        val events = mutableListOf<String>()
+        val outcome = PinWidgetCoordinator.executeWidgetPin(
+            allocateWidgetId = {
+                events.add("allocate:77")
+                77
+            },
+            acceptPinRequest = { allocatedId ->
+                events.add("accept:$allocatedId")
+                true
+            },
+            placeWidget = { allocatedId ->
+                events.add("place:$allocatedId")
+                ItemId(901L)
+            },
+            deleteWidgetId = { allocatedId ->
+                events.add("delete:$allocatedId")
+            },
+            removePlacedItem = { placedId ->
+                events.add("remove:${placedId.value}")
+            },
+            hasConfigurationActivity = false,
+        )
+        assertTrue(outcome is PinWidgetOutcome.Placed)
+        assertEquals(listOf("allocate:77", "accept:77", "place:77"), events)
+    }
+
+    @Test
+    fun `onTrimMemory does not invoke widgetHostManagerProvider when widgetHostManager was never initialized`() = runTest {
+        var providerCalls = 0
+        val countingWidgetProvider: Lazy<AppWidgetHostManager> = Lazy {
+            providerCalls++
+            widgetHostManager
+        }
+        val vm = LauncherShellViewModel(
+            settingsRepository = settingsRepository,
+            appCatalogRepository = appCatalogRepository,
+            workspaceRepository = workspaceRepository,
+            launcherAppsGateway = launcherAppsGateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
+            launchAppUseCaseProvider = Lazy { launchAppUseCase },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = countingWidgetProvider,
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+        )
+
+        vm.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        assertEquals(0, providerCalls)
     }
 }

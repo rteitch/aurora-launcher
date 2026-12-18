@@ -57,7 +57,7 @@ class FolderComponentsTest {
             )
         }
         val largeFolder = testFolder.copy(children = manyChildren)
-        val preview = largeFolder.children.take(9)
+        val preview = previewChildrenForCoverStyle(largeFolder.children, FolderCoverStyle.GRID_3X3)
 
         assertEquals(9, preview.size)
         assertEquals(ItemId(1L), preview.first().id)
@@ -65,96 +65,58 @@ class FolderComponentsTest {
     }
 
     @Test
-    fun folderTitleTrimmingAndFallback() {
-        val fallback = "Folder"
-
-        val blankTitle = "    "
-        val resolvedBlank = blankTitle.trim().ifBlank { fallback }
-        assertEquals("Folder", resolvedBlank)
-
-        val normalTitle = "  Productivity  "
-        val resolvedNormal = normalTitle.trim().ifBlank { fallback }
-        assertEquals("Productivity", resolvedNormal)
-
+    fun clampFolderTitleDraftEnforcesMaxLengthAndPreservesSelection() {
         val overlyLongTitle = "A".repeat(50)
-        val clampedTitle = overlyLongTitle.take(MAX_FOLDER_TITLE_LENGTH)
-        assertEquals(32, clampedTitle.length)
-        assertEquals("A".repeat(32), clampedTitle)
-    }
-
-    @Test
-    fun folderExtractionActionTargetSelection() {
-        var selectedChildForAction: WorkspaceItem.App? = null
-        assertNull(selectedChildForAction)
-
-        selectedChildForAction = childApp2
-        assertEquals(ItemId(102L), selectedChildForAction.id)
-        assertEquals("com.example.app2", selectedChildForAction.component.packageName)
-
-        var extractedChildId: ItemId? = null
-        val onRemoveChildFromFolder: (ItemId) -> Unit = { id ->
-            extractedChildId = id
-        }
-
-        val target = selectedChildForAction
-        selectedChildForAction = null
-        target?.let { onRemoveChildFromFolder(it.id) }
-
-        assertNull(selectedChildForAction)
-        assertEquals(ItemId(102L), extractedChildId)
-    }
-
-    @Test
-    fun folderRenameCallbackInvokedWithTrimmedTitle() {
-        var renamedFolderId: ItemId? = null
-        var renamedTitle: String? = null
-
-        val onRenameFolder: (ItemId, String) -> Unit = { id, title ->
-            renamedFolderId = id
-            renamedTitle = title
-        }
-
-        val draft = "  Finance Apps  "
-        val fallback = "Folder"
-        onRenameFolder(testFolder.id, draft.trim().ifBlank { fallback })
-
-        assertEquals(folderId, renamedFolderId)
-        assertEquals("Finance Apps", renamedTitle)
-    }
-
-    @Test
-    fun folderRemoveCallbackInvokedInEditMode() {
-        var removedFolderId: ItemId? = null
-        val onRemoveClick: () -> Unit = {
-            removedFolderId = testFolder.id
-        }
-        onRemoveClick()
-        assertEquals(folderId, removedFolderId)
-    }
-
-    @Test
-    fun folderSortAlphabeticalCallbackInvoked() {
-        var sortedFolderId: ItemId? = null
-        val onSortAlphabetically: (ItemId) -> Unit = { id ->
-            sortedFolderId = id
-        }
-        onSortAlphabetically(testFolder.id)
-        assertEquals(folderId, sortedFolderId)
-    }
-
-    @Test
-    fun folderChildrenAlphabeticalOrderingLogic() {
-        val unsortedChildren = listOf(
-            childApp2.copy(component = ComponentKey("com.example.zebra", "Main", 0L)),
-            childApp1.copy(component = ComponentKey("com.example.apple", "Main", 0L)),
-            childApp3.copy(component = ComponentKey("com.example.mango", "Main", 0L)),
+        val clamped = clampFolderTitleDraft(
+            TextFieldValue(text = overlyLongTitle, selection = TextRange(45)),
         )
-        val sorted = unsortedChildren.sortedWith(
-            compareBy(String.CASE_INSENSITIVE_ORDER) { it.component.packageName }
+        assertEquals(MAX_FOLDER_TITLE_LENGTH, clamped.text.length)
+        assertEquals("A".repeat(MAX_FOLDER_TITLE_LENGTH), clamped.text)
+        assertEquals(TextRange(MAX_FOLDER_TITLE_LENGTH), clamped.selection)
+    }
+
+    @Test
+    fun runFolderLayoutMutationExecutesRenameAndExtractActionsOnlyWhenUnlocked() {
+        var executed = false
+        val messages = mutableListOf<String>()
+        assertFalse(
+            runFolderLayoutMutation(
+                desktopLocked = true,
+                lockedNotice = "Locked",
+                onShowMessage = { messages.add(it) },
+            ) {
+                executed = true
+            },
         )
-        assertEquals("com.example.apple", sorted[0].component.packageName)
-        assertEquals("com.example.mango", sorted[1].component.packageName)
-        assertEquals("com.example.zebra", sorted[2].component.packageName)
+        assertFalse(executed)
+        assertEquals(listOf("Locked"), messages)
+
+        assertTrue(
+            runFolderLayoutMutation(
+                desktopLocked = false,
+                lockedNotice = "Locked",
+                onShowMessage = { messages.add(it) },
+            ) {
+                executed = true
+            },
+        )
+        assertTrue(executed)
+    }
+
+    @Test
+    fun filterEligibleAppsForFolderSortsAlphabeticallyIgnoringCaseAndCustomLabels() {
+        val appZ = AppEntry(ComponentKey("com.example.zebra", "Main", 0L), "Zebra", "zebra")
+        val appA = AppEntry(ComponentKey("com.example.alpha", "Main", 0L), "alpha", "alpha")
+        val appM = AppEntry(ComponentKey("com.example.mango", "Main", 0L), "Mango", "mango")
+        val catalog = listOf(appZ, appA, appM).associateBy { it.key }
+        val customLabels = mapOf(appZ.key.asCompactKey() to "Aaron")
+
+        val sorted = filterEligibleAppsForFolder(
+            catalogByKey = catalog,
+            existingChildren = emptyList(),
+            customAppLabels = customLabels,
+        )
+        assertEquals(listOf(appZ.key, appA.key, appM.key), sorted.map { it.key })
     }
 
     @Test
@@ -184,15 +146,22 @@ class FolderComponentsTest {
     }
 
     @Test
-    fun folderIconOverrideLookupMatchesChildComponentKey() {
-        val spec = IconOverrideSpec(
-            component = childApp1.component,
-            iconPackPackage = "com.pack.nordic",
-            drawableName = "ic_app1",
+    fun resolveFolderChildLabelPrefersCustomLabelOverEntryAndPackageName() {
+        val entry = AppEntry(
+            key = childApp1.component,
+            label = "Catalog Label",
+            sortKey = "catalog label",
         )
-        val overrides = mapOf(childApp1.component to spec)
-        assertEquals(spec, overrides[childApp1.component])
-        assertNull(overrides[childApp2.component])
+        assertEquals("Catalog Label", resolveFolderChildLabel(childApp1.component, entry, emptyMap()))
+        assertEquals(
+            "Custom Folder App",
+            resolveFolderChildLabel(
+                childApp1.component,
+                entry,
+                mapOf(childApp1.component.asCompactKey() to " Custom Folder App "),
+            ),
+        )
+        assertEquals("com.example.app2", resolveFolderChildLabel(childApp2.component, null, emptyMap()))
     }
 
     @Test

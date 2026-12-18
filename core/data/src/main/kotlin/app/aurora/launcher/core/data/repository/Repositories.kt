@@ -153,7 +153,10 @@ interface WorkspaceRepository {
         gridSpec: GridSpec? = null,
         smartHeaderPageId: PageId? = null,
     ): Boolean
-    suspend fun clearPage0TopRowForSmartHeader(gridSpec: GridSpec) {}
+    suspend fun clearPage0TopRowForSmartHeader(
+        gridSpec: GridSpec,
+        smartHeaderPageId: PageId? = null,
+    ) {}
     suspend fun addPage(gridSpec: GridSpec): PageId
     suspend fun addPageIfBelowLimit(gridSpec: GridSpec): PageId? = addPage(gridSpec)
     suspend fun deletePage(
