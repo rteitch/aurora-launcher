@@ -1412,5 +1412,178 @@ class HomeViewModelTest {
             emptySlotRank == 1 || emptySlotRank == 4,
         )
     }
+
+    @Test
+    fun `togglePageVisibility refuses to hide the active defaultHomePageId`() = runTest(testDispatcher) {
+        val multiPageSnapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(PageId(1L), 0, emptyList()),
+                WorkspacePage(PageId(2L), 1, emptyList()),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings { it.copy(defaultHomePageId = 2L) }
+        val viewModel = createViewModel(
+            workspaceRepo = FakeWorkspaceRepository(multiPageSnapshot),
+            settingsRepo = settingsRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.togglePageVisibility(PageId(2L))
+        advanceUntilIdle()
+        assertFalse(2L in settingsRepo.currentSettings.hiddenPageIds)
+
+        viewModel.togglePageVisibility(PageId(1L))
+        advanceUntilIdle()
+        assertTrue(1L in settingsRepo.currentSettings.hiddenPageIds)
+    }
+
+    @Test
+    fun `undo and redo after deletePage restore hiddenPageIds and defaultHomePageId`() = runTest(testDispatcher) {
+        val multiPageSnapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(PageId(1L), 0, emptyList()),
+                WorkspacePage(PageId(2L), 1, emptyList()),
+                WorkspacePage(PageId(3L), 2, emptyList()),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings {
+            it.copy(
+                defaultHomePageId = 2L,
+                hiddenPageIds = setOf(3L),
+            )
+        }
+        val viewModel = createViewModel(
+            workspaceRepo = FakeWorkspaceRepository(multiPageSnapshot),
+            settingsRepo = settingsRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.deletePage(PageId(2L))
+        advanceUntilIdle()
+        assertNull(settingsRepo.currentSettings.defaultHomePageId)
+        assertEquals(setOf(3L), settingsRepo.currentSettings.hiddenPageIds)
+
+        viewModel.undo()
+        advanceUntilIdle()
+        assertEquals(3, viewModel.uiState.value.workspace.pages.size)
+        assertEquals(2L, settingsRepo.currentSettings.defaultHomePageId)
+        assertEquals(setOf(3L), settingsRepo.currentSettings.hiddenPageIds)
+
+        viewModel.redo()
+        advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.workspace.pages.size)
+        assertNull(settingsRepo.currentSettings.defaultHomePageId)
+        assertEquals(setOf(3L), settingsRepo.currentSettings.hiddenPageIds)
+    }
+
+    @Test
+    fun `moveItemToNextPageByAccessibility invokes onLimitReached instead of overlapping when next page is full`() = runTest(testDispatcher) {
+        val fullPage2Items = buildList {
+            var id = 200L
+            for (y in 0 until 6) {
+                for (x in 0 until 4) {
+                    add(WorkspaceItem.App(ItemId(id++), LeafPlacement.Desktop(PageId(2L), x, y), keyB))
+                }
+            }
+        }
+        val movingItem = WorkspaceItem.App(ItemId(10L), LeafPlacement.Desktop(PageId(1L), 0, 1), keyA)
+        val snapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(PageId(1L), 0, listOf(movingItem)),
+                WorkspacePage(PageId(2L), 1, fullPage2Items),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val workspaceRepo = FakeWorkspaceRepository(snapshot)
+        val viewModel = createViewModel(workspaceRepo = workspaceRepo)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var limitHit = false
+        viewModel.moveItemToNextPageByAccessibility(
+            itemId = movingItem.id,
+            defaultFolderTitle = "Folder",
+            onLimitReached = { limitHit = true },
+        )
+        advanceUntilIdle()
+
+        assertTrue(limitHit)
+        assertEquals(0, workspaceRepo.dropAndPackCallCount)
+        assertFalse(viewModel.uiState.value.canUndo)
+        assertEquals(1, viewModel.uiState.value.workspace.pages[0].items.size)
+        assertEquals(24, viewModel.uiState.value.workspace.pages[1].items.size)
+    }
+
+    @Test
+    fun `undo and redo after deletePage preserve unrelated hidden and default page toggles`() = runTest(testDispatcher) {
+        val multiPageSnapshot = WorkspaceSnapshot(
+            pages = listOf(
+                WorkspacePage(PageId(1L), 0, emptyList()),
+                WorkspacePage(PageId(2L), 1, emptyList()),
+                WorkspacePage(PageId(3L), 2, emptyList()),
+            ),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        val settingsRepo = FakeSettingsRepository()
+        settingsRepo.updateSettings {
+            it.copy(
+                defaultHomePageId = 2L,
+                hiddenPageIds = setOf(3L),
+            )
+        }
+        val viewModel = createViewModel(
+            workspaceRepo = FakeWorkspaceRepository(multiPageSnapshot),
+            settingsRepo = settingsRepo,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.deletePage(PageId(2L))
+        advanceUntilIdle()
+        assertNull(settingsRepo.currentSettings.defaultHomePageId)
+        assertEquals(setOf(3L), settingsRepo.currentSettings.hiddenPageIds)
+
+        // Toggle Page 3 visible and hide Page 1 between delete and undo.
+        settingsRepo.updateSettings { it.copy(hiddenPageIds = setOf(1L)) }
+        advanceUntilIdle()
+
+        viewModel.undo()
+        advanceUntilIdle()
+        assertEquals(3, viewModel.uiState.value.workspace.pages.size)
+        assertEquals(2L, settingsRepo.currentSettings.defaultHomePageId)
+        assertEquals(setOf(1L), settingsRepo.currentSettings.hiddenPageIds)
+
+        // Assigning Page 1 as default before deleting undo should also keep Page 1 on undo.
+        viewModel.redo()
+        advanceUntilIdle()
+        assertNull(settingsRepo.currentSettings.defaultHomePageId)
+        assertEquals(setOf(1L), settingsRepo.currentSettings.hiddenPageIds)
+
+        settingsRepo.updateSettings { it.copy(defaultHomePageId = 1L) }
+        advanceUntilIdle()
+
+        viewModel.undo()
+        advanceUntilIdle()
+        assertEquals(1L, settingsRepo.currentSettings.defaultHomePageId)
+        assertEquals(setOf(1L), settingsRepo.currentSettings.hiddenPageIds)
+    }
 }
 

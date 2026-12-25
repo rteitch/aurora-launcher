@@ -377,10 +377,7 @@ data class LauncherSettings(
         }
     }
 
-    /**
-     * Returns the next wallpaper style when cycling in Edit Mode across all curated presets,
-     * system wallpaper, and an active custom photo when present.
-     */
+    /** Returns the next wallpaper style when cycling presets, system wallpaper, and any active custom image. */
     fun nextWallpaperStyleInCycle(hasValidCustomWallpaper: Boolean): WallpaperStyle {
         val cycle = buildList {
             addAll(WallpaperStyle.curatedPresets)

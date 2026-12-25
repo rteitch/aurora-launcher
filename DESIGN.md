@@ -34,12 +34,12 @@ All pairings were verified with `contrast-check.py` against WCAG AA (4.5:1 norma
 - `onBackground` / `onSurface`: `#F2F4F8` (`17.30:1` on `#0C1017`, `15.36:1` on `#161D29`)
 - `onSurfaceSecondary`: `#A8B3C4` (`8.99:1` on `#0C1017`, `7.98:1` on `#161D29`)
 - `accent` (Borealis Cyan): `#5CC8FF` (`10.13:1` on `#0C1017`, `9.95:1` with `#08131E` button label)
-- `outline` (3:1 control boundary): `#5B677A` (`3.33:1` on `#0C1017`)
+- `outline` (3:1 control boundary): `#6E7D94` (`4.56:1` on `#0C1017`, `4.05:1` on `#161D29`, `3.50:1` on `#202938`)
 - `error`: `#FF8A80` (`8.35:1` on `#0C1017`)
 - `glassTint`: `#080B10` at `alpha 0.28` + `1 dp` `#FFFFFF` top hairline (`alpha 0.35`)
 
 ### Wallpaper Icon Label Contrast Guarantee
-- Home screen icon labels (`11.5 sp`, single-line ellipsis) render `#F8FAFC` over an adaptive `#141A24` (`alpha 0.72`) micro-pill scrim (`16.68:1` contrast at full opacity, `>= 5.2:1` worst-case over `#FFFFFF` bright wallpaper spots) so labels never fail WCAG AA over bright user photos.
+- Home screen icon labels (`11.5 sp`, single-line ellipsis) use contrast-aware floating shadow text (introduced in v2.3, replacing the earlier default `#141A24` micro-pill scrim on procedural wallpapers): `#F8FAFC` ink with subtle dark drop shadow over dark wallpapers, and dark ink over light wallpapers. High-alpha scrims remain reserved for compact pill or focus surfaces where needed (for example, `FocusListFloatingLabel` and bright custom photos).
 
 ## 3. Typography, Spacing, and Shape Tokens
 

@@ -779,7 +779,7 @@ class SpotlightViewModelTest {
             viewModel.uiState.value.results.matchingShortcuts.map { it.shortcut.id }.toSet(),
         )
 
-        // Lock Private Space — private shortcuts must vanish immediately without waiting 60s
+        // Locking Private Space must immediately drop cached private shortcuts.
         appCatalog.syncInstalledApps(listOf(app1), isPrivateSpaceLocked = true)
         advanceUntilIdle()
 
@@ -827,7 +827,7 @@ class SpotlightViewModelTest {
         advanceUntilIdle()
         assertEquals(calendar.key, viewModel.uiState.value.results.matchingApps.first().key)
 
-        // User rapidly types "chr" and hits Enter in <90ms — uiState.results is still stale ("c")
+        // User types "chr" and hits Enter before the 90ms debounce updates uiState.results.
         viewModel.updateQuery("chr")
         advanceTimeBy(20L)
         assertEquals("c", viewModel.uiState.value.results.query)

@@ -286,9 +286,7 @@ object AppLibraryClassifier {
         return null
     }
 
-    /**
-     * Normalizes Unicode diacritics and leading punctuation/emoji so app lists sort and group reliably (E33).
-     */
+    /** Normalizes diacritics and leading punctuation for reliable app sorting and grouping. */
     fun buildSortKey(label: String, locale: Locale = Locale.getDefault()): String {
         val decomposed = Normalizer.normalize(label.trim(), Normalizer.Form.NFKD)
         val withoutMarks = DIACRITICS_REGEX.replace(decomposed, "")

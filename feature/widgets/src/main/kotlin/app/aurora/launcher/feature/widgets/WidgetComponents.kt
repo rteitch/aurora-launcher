@@ -51,6 +51,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
@@ -176,6 +177,7 @@ import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.PhotoWidgetConfig
 import app.aurora.launcher.core.model.QuickNoteItem
+import app.aurora.launcher.core.model.WidgetPlacementResult
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WidgetStatus
 import app.aurora.launcher.core.model.WorkspaceItem
@@ -401,7 +403,7 @@ internal fun builtInWidgetSearchKeywords(kind: BuiltInWidgetKind): String = when
     BuiltInWidgetKind.IOS_CLOCK -> "ios aurora clock watch time analog digital timezone jam"
     BuiltInWidgetKind.IOS_CALENDAR -> "ios aurora calendar date month week schedule kalender"
     BuiltInWidgetKind.IOS_BATTERIES -> "ios aurora batteries battery device ram storage ring baterai"
-    BuiltInWidgetKind.IOS_APP_SUGGESTIONS -> "ios aurora siri app suggestions smart grid top apps"
+    BuiltInWidgetKind.IOS_APP_SUGGESTIONS -> "ios aurora app suggestions frequent grid top apps"
     BuiltInWidgetKind.IOS_NOTES -> "ios aurora quick notes sticky checklist todo catatan"
     BuiltInWidgetKind.IOS_WORLD_CLOCK -> "ios aurora world clock timezone cities global analog jam dunia kota zona waktu"
     BuiltInWidgetKind.IOS_PHOTOS -> "ios aurora photos photo picture frame gallery featured foto gambar galeri bingkai"
@@ -486,6 +488,7 @@ internal fun collectExistingWidgetIds(snapshot: WorkspaceSnapshot?): Set<Int> {
 
 data class WidgetPickerUiState(
     val isLoading: Boolean = true,
+    val loadError: Boolean = false,
     val query: String = "",
     val candidates: List<WidgetProviderCandidate> = emptyList(),
     val showSmartGlanceCandidate: Boolean = false,
@@ -507,6 +510,7 @@ class WidgetPickerViewModel @Inject constructor(
 
     private data class PickerLocalState(
         val isLoading: Boolean = true,
+        val loadError: Boolean = false,
         val query: String = "",
         val candidates: List<WidgetProviderCandidate> = emptyList(),
     )
@@ -572,6 +576,7 @@ class WidgetPickerViewModel @Inject constructor(
     ) { local, s ->
         WidgetPickerUiState(
             isLoading = local.isLoading,
+            loadError = local.loadError,
             query = local.query,
             candidates = local.candidates,
             showSmartGlanceCandidate = !s.showSmartHeaderOnPage1,
@@ -606,15 +611,24 @@ class WidgetPickerViewModel @Inject constructor(
         lastGridSpec = gridSpec
         loadProvidersJob?.cancel()
         loadProvidersJob = viewModelScope.launch {
-            localState.update { it.copy(isLoading = true) }
-            val providers = runCatching {
+            localState.update { it.copy(isLoading = true, loadError = false) }
+            runCatching {
                 hostManager.listInstalledProviders(gridSpec)
-            }.getOrDefault(emptyList())
-            localState.update {
-                it.copy(
-                    isLoading = false,
-                    candidates = providers,
-                )
+            }.onSuccess { providers ->
+                localState.update {
+                    it.copy(
+                        isLoading = false,
+                        loadError = false,
+                        candidates = providers,
+                    )
+                }
+            }.onFailure {
+                localState.update {
+                    it.copy(
+                        isLoading = false,
+                        loadError = true,
+                    )
+                }
             }
         }
     }
@@ -631,8 +645,25 @@ class WidgetPickerViewModel @Inject constructor(
         gridSpec: GridSpec,
         onComplete: (Boolean) -> Unit,
     ) {
+        placeBuiltInWidgetWithResult(
+            kind = kind,
+            spanX = spanX,
+            spanY = spanY,
+            preferredPageId = preferredPageId,
+            gridSpec = gridSpec,
+        ) { result -> onComplete(result != null) }
+    }
+
+    fun placeBuiltInWidgetWithResult(
+        kind: BuiltInWidgetKind,
+        spanX: Int = kind.defaultSpanX,
+        spanY: Int = kind.defaultSpanY,
+        preferredPageId: PageId?,
+        gridSpec: GridSpec,
+        onComplete: (WidgetPlacementResult?) -> Unit,
+    ) {
         if (uiState.value.desktopLocked) {
-            onComplete(false)
+            onComplete(null)
             return
         }
         val (clampedX, clampedY) = clampBuiltInSpan(kind, spanX, spanY, gridSpec)
@@ -645,7 +676,7 @@ class WidgetPickerViewModel @Inject constructor(
             val existingIds = collectExistingWidgetIds(snapshot) + sessionAllocatedBuiltInIds
             val builtInWidgetId = AuroraBuiltInWidget.allocateBuiltInWidgetId(existingIds)
             sessionAllocatedBuiltInIds.add(builtInWidgetId.value)
-            val itemId = workspaceRepository.placeWidget(
+            val result = workspaceRepository.placeWidgetWithResult(
                 candidate = candidate,
                 appWidgetId = builtInWidgetId,
                 preferredPageId = preferredPageId,
@@ -653,11 +684,11 @@ class WidgetPickerViewModel @Inject constructor(
                 needsConfig = false,
                 reservePage0TopRow = !uiState.value.showSmartGlanceCandidate,
             )
-            if (itemId == null) {
+            if (result == null) {
                 sessionAllocatedBuiltInIds.remove(builtInWidgetId.value)
-                onComplete(false)
+                onComplete(null)
             } else {
-                onComplete(true)
+                onComplete(result)
             }
         }
     }
@@ -670,13 +701,30 @@ class WidgetPickerViewModel @Inject constructor(
         hasSystemAppWidgets: Boolean = false,
         onComplete: (Boolean) -> Unit,
     ) {
+        commitPlacedWidgetWithResult(
+            candidate = candidate,
+            appWidgetId = appWidgetId,
+            preferredPageId = preferredPageId,
+            gridSpec = gridSpec,
+            hasSystemAppWidgets = hasSystemAppWidgets,
+        ) { result -> onComplete(result != null) }
+    }
+
+    fun commitPlacedWidgetWithResult(
+        candidate: WidgetProviderCandidate,
+        appWidgetId: Int,
+        preferredPageId: PageId?,
+        gridSpec: GridSpec,
+        hasSystemAppWidgets: Boolean = false,
+        onComplete: (WidgetPlacementResult?) -> Unit,
+    ) {
         if (uiState.value.desktopLocked) {
             hostManager.releaseUncommittedWidgetId(appWidgetId, hasSystemAppWidgets)
-            onComplete(false)
+            onComplete(null)
             return
         }
         viewModelScope.launch {
-            val itemId = workspaceRepository.placeWidget(
+            val result = workspaceRepository.placeWidgetWithResult(
                 candidate = candidate,
                 appWidgetId = AppWidgetId(appWidgetId),
                 preferredPageId = preferredPageId,
@@ -684,11 +732,11 @@ class WidgetPickerViewModel @Inject constructor(
                 needsConfig = false,
                 reservePage0TopRow = !uiState.value.showSmartGlanceCandidate,
             )
-            if (itemId == null) {
+            if (result == null) {
                 hostManager.releaseUncommittedWidgetId(appWidgetId, hasSystemAppWidgets)
-                onComplete(false)
+                onComplete(null)
             } else {
-                onComplete(true)
+                onComplete(result)
             }
         }
     }
@@ -714,6 +762,7 @@ fun WidgetPickerOverlay(
     photoWidget: PhotoWidgetConfig = PhotoWidgetConfig(),
     customAppLabels: Map<String, String> = emptyMap(),
     hasSystemAppWidgets: Boolean = false,
+    onWidgetPlacedOnPage: (Int) -> Unit = {},
 ) {
     val reduceMotion = AuroraTheme.reduceMotion
 
@@ -825,7 +874,7 @@ fun WidgetPickerOverlay(
         )
         val isCompactLandscape = configuration.screenWidthDp > configuration.screenHeightDp &&
             configuration.screenHeightDp < 500
-        val addedNotice = stringResource(R.string.home_grid_added_notice)
+        val context = LocalContext.current
         val fullNotice = stringResource(R.string.home_grid_full_notice)
         val lockedNotice = stringResource(R.string.home_grid_locked_notice)
         val errorNotice = stringResource(R.string.widgets_error_card)
@@ -844,16 +893,19 @@ fun WidgetPickerOverlay(
             if (result.resultCode == Activity.RESULT_OK) {
                 val pending = resolvedViewModel.consumePendingWidgetPlacement()
                 if (pending != null && pending.appWidgetId > 0) {
-                    resolvedViewModel.commitPlacedWidget(
+                    resolvedViewModel.commitPlacedWidgetWithResult(
                         candidate = pending.candidate,
                         appWidgetId = pending.appWidgetId,
                         preferredPageId = preferredPageId,
                         gridSpec = gridSpec,
                         hasSystemAppWidgets = hasSystemAppWidgets,
-                    ) { ok ->
-                        onShowMessage(if (ok) addedNotice else fullNotice)
-                        if (ok) {
+                    ) { placement ->
+                        if (placement != null) {
+                            onShowMessage(context.getString(R.string.widgets_added_to_page, placement.pageIndex + 1))
+                            onWidgetPlacedOnPage(placement.pageIndex)
                             dismissWithClear()
+                        } else {
+                            onShowMessage(fullNotice)
                         }
                     }
                 }
@@ -876,16 +928,19 @@ fun WidgetPickerOverlay(
                 } else {
                     val consumed = resolvedViewModel.consumePendingWidgetPlacement()
                     if (consumed != null) {
-                        resolvedViewModel.commitPlacedWidget(
+                        resolvedViewModel.commitPlacedWidgetWithResult(
                             candidate = consumed.candidate,
                             appWidgetId = consumed.appWidgetId,
                             preferredPageId = preferredPageId,
                             gridSpec = gridSpec,
                             hasSystemAppWidgets = hasSystemAppWidgets,
-                        ) { ok ->
-                            onShowMessage(if (ok) addedNotice else fullNotice)
-                            if (ok) {
+                        ) { placement ->
+                            if (placement != null) {
+                                onShowMessage(context.getString(R.string.widgets_added_to_page, placement.pageIndex + 1))
+                                onWidgetPlacedOnPage(placement.pageIndex)
                                 dismissWithClear()
+                            } else {
+                                onShowMessage(fullNotice)
                             }
                         }
                     }
@@ -1132,7 +1187,13 @@ fun WidgetPickerOverlay(
                                 .background(if (isSelected) palette.accent else palette.surfaceVariant)
                                 .border(
                                     width = 1.dp,
-                                    color = if (isSelected) palette.accent else palette.outline.copy(alpha = 0.35f),
+                                    color = if (isSelected) {
+                                        palette.accent
+                                    } else if (palette.isDark) {
+                                        Color(0xFF7A879C)
+                                    } else {
+                                        palette.outline
+                                    },
                                     shape = chipShape,
                                 )
                                 .auroraFocusRing(chipShape)
@@ -1155,13 +1216,24 @@ fun WidgetPickerOverlay(
                     }
                 }
 
+                val trimmedQuery = localQuery.text.trim()
+                val hasSearchQuery = trimmedQuery.isNotEmpty()
                 val hasNothingToShow = filteredBuiltInKinds.isEmpty() &&
                     filteredGroups.isEmpty() &&
                     !showSmartGlanceItem &&
-                    !state.isLoading
+                    !state.isLoading &&
+                    !state.loadError
+                val isTabletWidth = configuration.screenWidthDp >= 600
+                val gridColumns = if (pickerColumns >= 3) 6 else 2
+                val builtInSpanCount = when {
+                    pickerColumns >= 3 -> 3
+                    isTabletWidth -> 1
+                    else -> gridColumns
+                }
+                val candidateSpanCount = if (pickerColumns >= 3) 2 else 1
 
                 when {
-                    hasNothingToShow -> {
+                    state.loadError && !state.isLoading && filteredBuiltInKinds.isEmpty() && filteredGroups.isEmpty() && !showSmartGlanceItem -> {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                             modifier = Modifier
@@ -1169,21 +1241,73 @@ fun WidgetPickerOverlay(
                                 .padding(vertical = AuroraSpacing.lg),
                         ) {
                             Text(
-                                text = stringResource(R.string.widgets_empty_title),
+                                text = stringResource(R.string.widgets_load_error_title),
                                 style = AuroraTypography.titleMedium,
                                 color = palette.onSurface,
                             )
-                            Text(
-                                text = stringResource(R.string.widgets_empty_body),
-                                style = AuroraTypography.bodyMedium,
-                                color = palette.onSurfaceSecondary,
-                            )
+                            TextButton(
+                                onClick = { resolvedViewModel.loadProviders(gridSpec) },
+                                shape = RoundedCornerShape(AuroraRadii.input),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.widgets_load_error_retry),
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+
+                    hasNothingToShow -> {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = AuroraSpacing.lg),
+                        ) {
+                            if (hasSearchQuery) {
+                                Text(
+                                    text = stringResource(R.string.widgets_search_empty_title, trimmedQuery),
+                                    style = AuroraTypography.titleMedium,
+                                    color = palette.onSurface,
+                                )
+                                TextButton(
+                                    onClick = {
+                                        localQuery = TextFieldValue("")
+                                        resolvedViewModel.updateQuery("")
+                                    },
+                                    shape = RoundedCornerShape(AuroraRadii.input),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                        .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_clear_search),
+                                        color = palette.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.widgets_empty_title),
+                                    style = AuroraTypography.titleMedium,
+                                    color = palette.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(R.string.widgets_empty_body),
+                                    style = AuroraTypography.bodyMedium,
+                                    color = palette.onSurfaceSecondary,
+                                )
+                            }
                         }
                     }
 
                     else -> {
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(pickerColumns),
+                            columns = GridCells.Fixed(gridColumns),
                             contentPadding = PaddingValues(bottom = AuroraSpacing.lg),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1214,7 +1338,7 @@ fun WidgetPickerOverlay(
                                 items(
                                     items = filteredBuiltInKinds,
                                     key = { "builtin_${it.name}" },
-                                    span = { GridItemSpan(maxLineSpan) },
+                                    span = { GridItemSpan(builtInSpanCount) },
                                 ) { kind ->
                                     val itemAnimModifier = if (reduceMotion) {
                                         Modifier
@@ -1241,16 +1365,19 @@ fun WidgetPickerOverlay(
                                             if (state.desktopLocked) {
                                                 onShowMessage(lockedNotice)
                                             } else {
-                                                resolvedViewModel.placeBuiltInWidget(
+                                                resolvedViewModel.placeBuiltInWidgetWithResult(
                                                     kind = kind,
                                                     spanX = spanX,
                                                     spanY = spanY,
                                                     preferredPageId = preferredPageId,
                                                     gridSpec = gridSpec,
-                                                ) { ok ->
-                                                    onShowMessage(if (ok) addedNotice else fullNotice)
-                                                    if (ok) {
+                                                ) { placement ->
+                                                    if (placement != null) {
+                                                        onShowMessage(context.getString(R.string.widgets_added_to_page, placement.pageIndex + 1))
+                                                        onWidgetPlacedOnPage(placement.pageIndex)
                                                         dismissWithClear()
+                                                    } else {
+                                                        onShowMessage(fullNotice)
                                                     }
                                                 }
                                             }
@@ -1277,7 +1404,8 @@ fun WidgetPickerOverlay(
                                                 onShowMessage(lockedNotice)
                                             } else {
                                                 resolvedViewModel.restoreSmartHeader(gridSpec) {
-                                                    onShowMessage(addedNotice)
+                                                    onShowMessage(context.getString(R.string.widgets_added_to_page, 1))
+                                                    onWidgetPlacedOnPage(0)
                                                     dismissWithClear()
                                                 }
                                             }
@@ -1286,7 +1414,7 @@ fun WidgetPickerOverlay(
                                 }
                             }
 
-                            if (state.isLoading || filteredGroups.isNotEmpty()) {
+                            if (state.isLoading || state.loadError || filteredGroups.isNotEmpty()) {
                                 item(key = "hdr_system_app_widgets", span = { GridItemSpan(maxLineSpan) }) {
                                     Column(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1330,6 +1458,38 @@ fun WidgetPickerOverlay(
                                         )
                                     }
                                 }
+                            } else if (state.loadError) {
+                                item(key = "error_system_widgets", span = { GridItemSpan(maxLineSpan) }) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(AuroraRadii.card))
+                                            .background(palette.surfaceVariant)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.widgets_load_error_title),
+                                            style = AuroraTypography.bodyMedium,
+                                            color = palette.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = { resolvedViewModel.loadProviders(gridSpec) },
+                                            shape = RoundedCornerShape(AuroraRadii.input),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.widgets_load_error_retry),
+                                                color = palette.accent,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
                             } else {
                                 filteredGroups.forEach { (appName, list) ->
                                     item(key = "hdr_$appName", span = { GridItemSpan(maxLineSpan) }) {
@@ -1341,7 +1501,11 @@ fun WidgetPickerOverlay(
                                             modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
                                         )
                                     }
-                                    items(list, key = { it.provider.asCompactKey() }) { candidate ->
+                                    items(
+                                        items = list,
+                                        key = { it.provider.asCompactKey() },
+                                        span = { GridItemSpan(candidateSpanCount) },
+                                    ) { candidate ->
                                         val itemAnimModifier = if (reduceMotion) {
                                             Modifier
                                         } else {
@@ -1375,16 +1539,19 @@ fun WidgetPickerOverlay(
                                                                 onShowMessage(errorNotice)
                                                             }
                                                         } else {
-                                                            resolvedViewModel.commitPlacedWidget(
+                                                            resolvedViewModel.commitPlacedWidgetWithResult(
                                                                 candidate = candidate,
                                                                 appWidgetId = allocated,
                                                                 preferredPageId = preferredPageId,
                                                                 gridSpec = gridSpec,
                                                                 hasSystemAppWidgets = hasSystemAppWidgets,
-                                                            ) { ok ->
-                                                                onShowMessage(if (ok) addedNotice else fullNotice)
-                                                                if (ok) {
+                                                            ) { placement ->
+                                                                if (placement != null) {
+                                                                    onShowMessage(context.getString(R.string.widgets_added_to_page, placement.pageIndex + 1))
+                                                                    onWidgetPlacedOnPage(placement.pageIndex)
                                                                     dismissWithClear()
+                                                                } else {
+                                                                    onShowMessage(fullNotice)
                                                                 }
                                                             }
                                                         }
@@ -1446,24 +1613,12 @@ private fun IosBuiltInWidgetGalleryCard(
     val safePresetIdx = selectedPresetIdx.coerceIn(0, (presets.size - 1).coerceAtLeast(0))
     val selectedSpan = presets[safePresetIdx]
 
-    val title = when (kind) {
-        BuiltInWidgetKind.IOS_CLOCK -> stringResource(WidgetsR.string.ios_widget_clock_title)
-        BuiltInWidgetKind.IOS_CALENDAR -> stringResource(WidgetsR.string.ios_widget_calendar_title)
-        BuiltInWidgetKind.IOS_BATTERIES -> stringResource(WidgetsR.string.ios_widget_batteries_title)
-        BuiltInWidgetKind.IOS_APP_SUGGESTIONS -> stringResource(WidgetsR.string.ios_widget_suggestions_title)
-        BuiltInWidgetKind.IOS_NOTES -> stringResource(WidgetsR.string.ios_widget_notes_title)
-        BuiltInWidgetKind.IOS_WORLD_CLOCK -> stringResource(R.string.ios_widget_world_clock_title)
-        BuiltInWidgetKind.IOS_PHOTOS -> stringResource(R.string.ios_widget_photos_title)
-        BuiltInWidgetKind.IOS_MEDIA_CONTROLS -> stringResource(R.string.ios_widget_media_title)
-        BuiltInWidgetKind.IOS_FOCUS_TIMER -> stringResource(R.string.ios_widget_timer_title)
-        BuiltInWidgetKind.IOS_COUNTDOWN -> stringResource(R.string.ios_widget_countdown_title)
-        BuiltInWidgetKind.IOS_SHORTCUTS -> stringResource(R.string.ios_widget_shortcuts_title)
-    }
+    val title = resolveBuiltInWidgetLabel(kind)
     val subtitle = when (kind) {
         BuiltInWidgetKind.IOS_CLOCK -> stringResource(WidgetsR.string.ios_widget_clock_subtitle)
         BuiltInWidgetKind.IOS_CALENDAR -> stringResource(WidgetsR.string.ios_widget_calendar_subtitle)
         BuiltInWidgetKind.IOS_BATTERIES -> stringResource(WidgetsR.string.ios_widget_batteries_subtitle)
-        BuiltInWidgetKind.IOS_APP_SUGGESTIONS -> stringResource(WidgetsR.string.ios_widget_suggestions_subtitle)
+        BuiltInWidgetKind.IOS_APP_SUGGESTIONS -> stringResource(R.string.ios_widget_builtin_desc_suggestions)
         BuiltInWidgetKind.IOS_NOTES -> stringResource(WidgetsR.string.ios_widget_notes_subtitle)
         BuiltInWidgetKind.IOS_WORLD_CLOCK -> stringResource(R.string.ios_widget_world_clock_desc)
         BuiltInWidgetKind.IOS_PHOTOS -> stringResource(R.string.ios_widget_photos_desc)
@@ -1517,32 +1672,45 @@ private fun IosBuiltInWidgetGalleryCard(
         val stackVertically = maxWidth < 328.dp
 
         val previewBlock: @Composable () -> Unit = {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .then(if (stackVertically) Modifier.fillMaxWidth() else Modifier)
-                    .heightIn(min = 104.dp),
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = if (stackVertically) Modifier.fillMaxWidth() else Modifier,
             ) {
                 Box(
-                    modifier = Modifier.size(width = previewWidth, height = previewHeight),
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.heightIn(min = 104.dp),
                 ) {
-                    IosBuiltInWidgetSurface(
-                        kind = kind,
-                        spanX = selectedSpan.first,
-                        spanY = selectedSpan.second,
-                        isEditMode = false,
-                        isPreview = true,
-                        onLongClick = {},
-                        suggestedApps = suggestedApps,
-                        iconLoader = iconLoader,
-                        iconPackPackage = iconPackPackage,
-                        iconOverrides = iconOverrides,
-                        customAppLabels = customAppLabels,
-                        quickNotes = quickNotes,
-                        worldClockZones = worldClockZones,
-                        countdownWidget = countdownWidget,
-                        photoWidget = photoWidget,
-                        modifier = Modifier.fillMaxSize(),
+                    Box(
+                        modifier = Modifier.size(width = previewWidth, height = previewHeight),
+                    ) {
+                        IosBuiltInWidgetSurface(
+                            kind = kind,
+                            spanX = selectedSpan.first,
+                            spanY = selectedSpan.second,
+                            isEditMode = false,
+                            isPreview = true,
+                            onLongClick = {},
+                            suggestedApps = suggestedApps,
+                            iconLoader = iconLoader,
+                            iconPackPackage = iconPackPackage,
+                            iconOverrides = iconOverrides,
+                            customAppLabels = customAppLabels,
+                            quickNotes = quickNotes,
+                            worldClockZones = worldClockZones,
+                            countdownWidget = countdownWidget,
+                            photoWidget = photoWidget,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                if (kind == BuiltInWidgetKind.IOS_BATTERIES) {
+                    Text(
+                        text = stringResource(R.string.ios_widget_preview_sample),
+                        style = AuroraTypography.labelSmall,
+                        color = palette.onSurfaceSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1623,11 +1791,11 @@ private fun IosBuiltInWidgetGalleryCard(
                             containerColor = palette.accent,
                             contentColor = palette.onAccent,
                         ),
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(AuroraRadii.input),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
                             .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                            .auroraFocusRing(CircleShape)
+                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
                             .semantics { contentDescription = addCd },
                     ) {
                         Icon(
@@ -1719,7 +1887,7 @@ private fun SmartGlanceCandidateCard(
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                text = stringResource(R.string.widgets_add_button),
+                text = stringResource(R.string.widgets_add_compact),
                 style = AuroraTypography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -1977,6 +2145,7 @@ fun WidgetHostSlot(
     val context = LocalContext.current
     val builtInKind = remember(widget.provider) { AuroraBuiltInWidget.fromProvider(widget.provider) }
     val errorText = stringResource(R.string.widgets_error_card)
+    val hostErrorLabel = stringResource(R.string.widget_unavailable_label)
     val missingText = stringResource(R.string.widgets_missing_provider)
     val rebindNeededText = stringResource(R.string.widgets_rebind_needed)
     val needsConfigCta = stringResource(R.string.widgets_needs_config_cta)
@@ -2120,6 +2289,7 @@ fun WidgetHostSlot(
                     onUpdateCountdownWidget = onUpdateCountdownWidget,
                     onUpdatePhotoWidget = onUpdatePhotoWidget,
                     onShowMessage = reportFeedback,
+                    appWidgetId = widget.appWidgetId.value,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -2250,11 +2420,12 @@ fun WidgetHostSlot(
                         AndroidView(
                             factory = { ctx ->
                                 lastAppliedSizeRef[0] = null
-                                val created = hostManager.createHostView(ctx, widget.appWidgetId.value, errorText)
+                                val created = hostManager.createHostView(ctx, widget.appWidgetId.value, hostErrorLabel)
                                 if (created == null) {
                                     hostViewUnavailable = true
                                     android.widget.FrameLayout(ctx)
                                 } else {
+                                    created.setErrorTheme(palette.isDark)
                                     created.setOnLongPressListener(
                                         if (isDragging || isEditMode) null else longPressCallback,
                                     )
@@ -2263,6 +2434,7 @@ fun WidgetHostSlot(
                             },
                             update = { view ->
                                 (view as? app.aurora.launcher.core.platform.SafeAppWidgetHostView)?.apply {
+                                    setErrorTheme(palette.isDark)
                                     val frozen = isDragging || isEditMode
                                     setDragFrozen(frozen)
                                     setOnLongPressListener(if (frozen) null else longPressCallback)
@@ -2307,7 +2479,9 @@ fun WidgetHostSlot(
             AuroraRemoveBadge(
                 contentDescription = removeLabel,
                 onClick = { onRemove(widget.id) },
-                modifier = Modifier.align(Alignment.TopStart),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = (-10).dp, y = (-10).dp),
             )
 
             if (!isBrokenCard) {
@@ -2949,7 +3123,7 @@ private fun WidgetStackVerticalDots(
 ) {
     val palette = AuroraTheme.palette
     val indicatorAlpha by animateFloatAsState(
-        targetValue = if (isScrolling) 0.90f else 0.42f,
+        targetValue = if (isScrolling) 1.0f else 0.85f,
         animationSpec = if (reduceMotion) snap() else tween(durationMillis = 220),
         label = "stackDotsAlpha",
     )
@@ -2986,21 +3160,43 @@ private fun WidgetStackVerticalDots(
                     .size(width = 3.5.dp, height = dotHeight)
                     .clip(CircleShape)
                     .background(
-                        if (isActive) palette.accent else palette.onSurfaceSecondary.copy(alpha = 0.45f),
+                        if (isActive) {
+                            palette.accent
+                        } else if (palette.isDark) {
+                            Color(0xFF8D98A9)
+                        } else {
+                            Color(0xFF6E7B8B)
+                        },
                     ),
             )
         }
     }
 }
 
+@Composable
+private fun resolveBuiltInWidgetLabel(kind: BuiltInWidgetKind): String = when (kind) {
+    BuiltInWidgetKind.IOS_CLOCK -> stringResource(R.string.ios_widget_builtin_label_clock)
+    BuiltInWidgetKind.IOS_WORLD_CLOCK -> stringResource(R.string.ios_widget_builtin_label_world_clock)
+    BuiltInWidgetKind.IOS_CALENDAR -> stringResource(R.string.ios_widget_builtin_label_calendar)
+    BuiltInWidgetKind.IOS_BATTERIES -> stringResource(R.string.ios_widget_builtin_label_batteries)
+    BuiltInWidgetKind.IOS_APP_SUGGESTIONS -> stringResource(R.string.ios_widget_builtin_label_suggestions)
+    BuiltInWidgetKind.IOS_NOTES -> stringResource(R.string.ios_widget_builtin_label_notes)
+    BuiltInWidgetKind.IOS_PHOTOS -> stringResource(R.string.ios_widget_builtin_label_photos)
+    BuiltInWidgetKind.IOS_MEDIA_CONTROLS -> stringResource(R.string.ios_widget_builtin_label_media)
+    BuiltInWidgetKind.IOS_FOCUS_TIMER -> stringResource(R.string.ios_widget_builtin_label_focus_timer)
+    BuiltInWidgetKind.IOS_COUNTDOWN -> stringResource(R.string.ios_widget_builtin_label_countdown)
+    BuiltInWidgetKind.IOS_SHORTCUTS -> stringResource(R.string.ios_widget_builtin_label_shortcuts)
+}
+
 internal fun resolveWidgetStackDisplayLabel(
     widget: WorkspaceItem.Widget,
     index: Int,
     resolvedProviderLabel: String? = null,
+    fallbackLabel: String = "Widget #${index + 1}",
 ): String {
     return widget.label.trim().takeIf { it.isNotEmpty() }
         ?: resolvedProviderLabel?.trim()?.takeIf { it.isNotEmpty() }
-        ?: "Widget #${index + 1}"
+        ?: fallbackLabel
 }
 
 @Composable
@@ -3059,13 +3255,22 @@ private fun WidgetStackManageDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 stack.widgets.forEachIndexed { idx, child ->
-                    val providerLabel = remember(child.provider, child.appWidgetId.value) {
-                        AuroraBuiltInWidget.fromProvider(child.provider)?.defaultLabel
+                    val builtInChildKind = remember(child.provider) {
+                        AuroraBuiltInWidget.fromProvider(child.provider)
+                    }
+                    val builtInLabel = builtInChildKind?.let { resolveBuiltInWidgetLabel(it) }
+                    val providerLabel = remember(child.provider, child.appWidgetId.value, builtInLabel) {
+                        builtInLabel
                             ?: hostManager.getProviderInfo(child.appWidgetId.value)?.let { info ->
                                 runCatching { info.loadLabel(context.packageManager)?.toString() }.getOrNull()
                             }
                     }
-                    val displayLabel = resolveWidgetStackDisplayLabel(child, idx, providerLabel)
+                    val displayLabel = resolveWidgetStackDisplayLabel(
+                        widget = child,
+                        index = idx,
+                        resolvedProviderLabel = providerLabel,
+                        fallbackLabel = stringResource(R.string.ios_widget_stack_fallback_title, idx + 1),
+                    )
                     val isActive = idx == activeIndex
                     val itemShape = RoundedCornerShape(AuroraRadii.input)
 

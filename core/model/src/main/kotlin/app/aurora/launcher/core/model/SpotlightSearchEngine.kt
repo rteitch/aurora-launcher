@@ -569,14 +569,12 @@ object SpotlightSearchEngine {
     ): Int {
         if (normalizedQuery.length < 3) return 0
 
-        // 1. Compact ordered subsequence match (e.g. "gmal" -> "gmail", "whtsap" -> "whatsapp")
         val compactLabel = normalizedLabel.replace(" ", "")
         val subseqBonus = subsequenceMatchScore(normalizedQuery, compactLabel)
         if (subseqBonus > 0) {
             return subseqBonus
         }
 
-        // 2. Bounded Damerau-Levenshtein edit distance against full compact label or individual words
         val maxEdits = when {
             normalizedQuery.length >= 6 -> 2
             normalizedQuery.length >= 4 -> 1

@@ -27,6 +27,7 @@ import app.aurora.launcher.core.model.DropTarget
 import app.aurora.launcher.core.model.GridOccupancyEngine
 import app.aurora.launcher.core.model.GridPreset
 import app.aurora.launcher.core.model.GridSpec
+import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
@@ -810,7 +811,7 @@ class CoreDataWave1ARemediationTest {
             assertEquals(5, parsedPreImport.dockSlots)
 
             // Local existing valid photoWidget.imagePath is preserved on import while caption updates
-            assertEquals(localPhotoFile.absolutePath, settingsRepo.currentSettings.photoWidget.imagePath)
+            assertEquals(localPhotoFile.canonicalPath, settingsRepo.currentSettings.photoWidget.imagePath?.let { File(it).canonicalPath })
             assertEquals(999L, settingsRepo.currentSettings.photoWidget.updatedAtEpochMs)
             assertEquals("Shared Caption", settingsRepo.currentSettings.photoWidget.caption)
 
@@ -857,6 +858,111 @@ class CoreDataWave1ARemediationTest {
         // Removing personal app also deletes its usage slots
         repo.syncInstalledApps(emptyList())
         assertTrue(dao.deletedUsageSlotKeys.contains(personal.key))
+    }
+
+    @Test
+    fun `AppCatalogRepositoryImpl retains custom metadata across temporary disappearance and prunes icon overrides on confirmed uninstall`() = runBlocking {
+        val dao = InMemoryFullAuroraDao()
+        val repo = AppCatalogRepositoryImpl(
+            dao = dao,
+            dispatchers = testDispatchers(),
+            transactionExecutor = { block -> block() },
+        )
+        val key = ComponentKey("com.example.hidden", "Main", 0L)
+        val entry = AppEntry(
+            key = key,
+            label = "Hidden",
+            sortKey = "hidden",
+            isHidden = true,
+            isLocked = true,
+            launchCount = 7,
+            lastLaunchEpochMs = 1_234L,
+        )
+        repo.syncInstalledApps(listOf(entry))
+        repo.setIconOverride(
+            IconOverrideSpec(component = key, customImagePath = "/files/custom_icons/hidden.png"),
+        )
+
+        // Simulate temporary disable/replacing race: disappears then returns in next sync.
+        repo.syncInstalledApps(emptyList())
+        repo.syncInstalledApps(listOf(AppEntry(key = key, label = "Hidden", sortKey = "hidden")))
+        val restored = dao.getApps().single { it.packageName == key.packageName }
+        assertTrue(restored.isHidden)
+        assertTrue(restored.isLocked)
+        assertEquals(7, restored.launchCount)
+        assertEquals(1_234L, restored.lastLaunchAt)
+
+        // Confirmed permanent uninstall prunes icon_override and returns custom icon path for deletion.
+        val prunedPaths = repo.pruneIconOverridesForRemovedPackages(setOf(RemovedPackage(key.packageName, 0L)))
+        assertEquals(listOf("/files/custom_icons/hidden.png"), prunedPaths)
+        assertTrue(dao.getIconOverrides().isEmpty())
+    }
+
+    @Test
+    fun `wipeAllLocalData prevents stale syncCloudLayoutMirror resurrection and clears caches, prefs, and tmp files`() = runBlocking {
+        val tempFilesDir = Files.createTempDirectory("aurora_wipe_files_").toFile()
+        val tempCacheDir = Files.createTempDirectory("aurora_wipe_cache_").toFile()
+        val dao = InMemoryFullAuroraDao()
+        val dispatchers = testDispatchers()
+        val workspaceRepo = WorkspaceRepositoryImpl(
+            cloudBackupFileProvider = { File(tempFilesDir, "cloud_backup/workspace_layout.json") },
+            dao = dao,
+            dispatchers = dispatchers,
+            transactionExecutor = { block -> block() },
+        )
+        val badgeStore = app.aurora.launcher.core.platform.NotificationBadgeStore()
+        badgeStore.onConnected(
+            listOf(app.aurora.launcher.core.platform.RawBadgeEntry("com.chat", false, false, 3)),
+        )
+        var focusPrefsDeleted = false
+        var additionalWipeCalled = false
+        val backupRepo = BackupRepositoryImpl(
+            filesDirProvider = { tempFilesDir },
+            dao = dao,
+            workspaceRepository = workspaceRepo,
+            settingsRepository = FakeSettingsRepository(),
+            dispatchers = dispatchers,
+            transactionExecutor = { block -> block() },
+            cacheDirProvider = { tempCacheDir },
+            deleteFocusTimersPrefs = { focusPrefsDeleted = true },
+            badgeStore = badgeStore,
+            appCatalogRepository = AppCatalogRepositoryImpl(dao, dispatchers) { it() },
+        )
+        backupRepo.setAdditionalWipeCallback { additionalWipeCalled = true }
+
+        val tmpStaging = File(tempCacheDir, "wallpaper_staging_123.tmp").apply { writeText("tmp") }
+        val keepCache = File(tempCacheDir, "icons_keep.png").apply { writeText("png") }
+        val staleSnapshot = WorkspaceSnapshot(
+            pages = listOf(WorkspacePage(PageId(1L), 0, emptyList())),
+            dockItems = emptyList(),
+            gridSpec = GridSpec(4, 6, 4),
+        )
+        try {
+            val staleGen = 0L
+            backupRepo.wipeAllLocalData()
+            // Late stale mirror write captured before wipe must NOT resurrect workspace_layout.json
+            workspaceRepo.syncCloudLayoutMirror(staleSnapshot, expectedGeneration = staleGen)
+
+            assertFalse(File(tempFilesDir, "cloud_backup/workspace_layout.json").exists())
+            assertTrue(focusPrefsDeleted)
+            assertTrue(additionalWipeCalled)
+            assertTrue(badgeStore.countsByPackage.value.isEmpty())
+            assertFalse(badgeStore.listenerConnected.value)
+            assertFalse(tmpStaging.exists())
+            assertTrue(keepCache.exists())
+            // Canonical path rejection on untrusted wallpaper path
+            val spoofDir = Files.createTempDirectory("aurora_spoof_wp_").toFile()
+            val spoofFile = File(spoofDir, "wallpaper_custom_999.jpg").apply { writeText("x") }
+            try {
+                assertNull(BackupRepositoryImpl.resolveOwnedCustomWallpaperPath(spoofFile.absolutePath, tempFilesDir))
+            } finally {
+                spoofDir.deleteRecursively()
+            }
+        } finally {
+            workspaceRepo.clearCloudLayoutMirror()
+            tempFilesDir.deleteRecursively()
+            tempCacheDir.deleteRecursively()
+        }
     }
 
     private class InMemoryFullAuroraDao(
@@ -983,11 +1089,17 @@ class CoreDataWave1ARemediationTest {
             shortcutsFlow.value = shortcuts.values.toList()
         }
 
+        private val iconOverridesMap = LinkedHashMap<ComponentKey, IconOverrideEntity>()
         override fun observeIconOverrides(): Flow<List<IconOverrideEntity>> = emptyFlow()
-        override suspend fun getIconOverrides(): List<IconOverrideEntity> = emptyList()
-        override suspend fun upsertIconOverride(override: IconOverrideEntity) = Unit
-        override suspend fun deleteIconOverride(pkg: String, cls: String, userSerial: Long) = Unit
-        override suspend fun deleteAllIconOverrides() = Unit
+        override suspend fun getIconOverrides(): List<IconOverrideEntity> = synchronized(iconOverridesMap) { iconOverridesMap.values.toList() }
+        override suspend fun upsertIconOverride(override: IconOverrideEntity) = synchronized(iconOverridesMap) {
+            iconOverridesMap[ComponentKey(override.packageName, override.activityClass, override.userSerial)] = override
+        }
+        override suspend fun deleteIconOverride(pkg: String, cls: String, userSerial: Long) = synchronized(iconOverridesMap) {
+            iconOverridesMap.remove(ComponentKey(pkg, cls, userSerial))
+            Unit
+        }
+        override suspend fun deleteAllIconOverrides() = synchronized(iconOverridesMap) { iconOverridesMap.clear() }
 
         override suspend fun getDailyUsage(pkg: String, epochDay: Long): AppUsageDailyEntity? = null
         override suspend fun upsertDailyUsage(entity: AppUsageDailyEntity) = Unit

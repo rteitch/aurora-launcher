@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Galeri Widget Bawaan -->
+    <string name="ios_widgets_gallery_title">Widget Bawaan</string>
+    <string name="ios_widgets_gallery_subtitle">Widget bawaan langsung pakai tanpa pengaturan</string>
+    <string name="ios_widget_size_cd">Ukuran %1$d kali %2$d</string>
+    <string name="ios_widget_add_cd">Tambah %1$s (%2$d kali %3$d)</string>
+
+    <!-- Widget Jam -->
+    <string name="ios_widget_clock_title">Jam</string>
+    <string name="ios_widget_clock_subtitle">Jam analog dengan waktu &amp; tanggal langsung</string>
+    <string name="ios_widget_clock_cd">Widget jam, %1$s, %2$s. Ketuk untuk membuka Jam.</string>
+
+    <!-- Widget Kalender -->
+    <string name="ios_widget_calendar_title">Kalender</string>
+    <string name="ios_widget_calendar_subtitle">Tanggal hari ini &amp; kalender bulanan langsung</string>
+    <string name="ios_widget_calendar_week">Minggu %1$d</string>
+    <string name="ios_widget_calendar_cd">Widget kalender, %1$s. Ketuk untuk membuka Kalender.</string>
+
+    <!-- Widget Baterai & Perangkat -->
+    <string name="ios_widget_batteries_title">Baterai &amp; Perangkat</string>
+    <string name="ios_widget_batteries_subtitle">Cincin langsung untuk baterai, RAM &amp; penyimpanan</string>
+    <string name="ios_widget_battery_label">Baterai</string>
+    <string name="ios_widget_ram_label">RAM Bebas</string>
+    <string name="ios_widget_storage_label">Penyimpanan</string>
+    <string name="ios_widget_battery_charging">Mengisi</string>
+    <string name="ios_widget_battery_on_battery">Pakai Baterai</string>
+    <string name="ios_widget_battery_full">Penuh</string>
+    <string name="ios_widget_batteries_cd">Widget baterai, baterai %1$d persen, %2$s. Ketuk untuk membuka pengaturan Baterai.</string>
+
+    <!-- Widget Saran Aplikasi -->
+    <string name="ios_widget_suggestions_title">Saran Aplikasi</string>
+    <string name="ios_widget_suggestions_subtitle">Grid aplikasi yang sering Anda gunakan</string>
+    <string name="ios_widget_suggestions_empty_title">Saran Aplikasi</string>
+    <string name="ios_widget_suggestions_empty_body">Buka aplikasi untuk membangun saran teratas Anda.</string>
+    <string name="ios_widget_suggestions_cd">Widget Saran Aplikasi</string>
+
+    <!-- Widget Catatan Cepat -->
+    <string name="ios_widget_notes_title">Catatan Cepat</string>
+    <string name="ios_widget_notes_subtitle">Daftar centang cepat di Layar Utama</string>
+    <string name="ios_widget_notes_empty_hint">Ketuk + untuk menambah catatan cepat</string>
+    <string name="ios_widget_notes_add_cd">Tambah catatan cepat</string>
+    <string name="ios_widget_notes_dialog_title">Catatan Cepat</string>
+    <string name="ios_widget_notes_input_placeholder">Tulis catatan cepat...</string>
+    <string name="ios_widget_notes_add_action">Tambah</string>
+    <string name="ios_widget_notes_delete_cd">Hapus catatan</string>
+    <string name="ios_widget_notes_toggle_cd">Centang catatan %1$s</string>
+    <string name="ios_widget_notes_more_count">+%1$d lainnya</string>
+    <string name="ios_widget_notes_dialog_empty">Belum ada catatan. Ketik di atas untuk menyimpan catatan pertama Anda.</string>
+    <string name="ios_widget_notes_count_summary">%1$d dari %2$d selesai</string>
+</resources>

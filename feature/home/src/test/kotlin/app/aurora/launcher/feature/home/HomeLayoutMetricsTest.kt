@@ -836,21 +836,21 @@ class HomeLayoutMetricsTest {
     @Test
     fun `resolveLandscapeDesktopMaxWidthDp constrains landscape grid proportionally and clamps safely`() {
         assertEquals(
-            464,
+            592,
             HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
                 screenWidthDp = 752,
                 columns = 4,
             ),
         )
         assertEquals(
-            580,
+            740,
             HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
                 screenWidthDp = 915,
                 columns = 5,
             ),
         )
         assertEquals(
-            696,
+            888,
             HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
                 screenWidthDp = 915,
                 columns = 6,
@@ -940,7 +940,7 @@ class HomeLayoutMetricsTest {
             showEditBottomBar = true,
         )
         assertEquals(
-            44f + HomeLayoutMetricsCalculator.EDIT_BOTTOM_BAR_HEIGHT_DP + 20f,
+            56f + HomeLayoutMetricsCalculator.EDIT_BOTTOM_BAR_HEIGHT_DP + 20f,
             portraitNoDockEditBar,
             0.01f,
         )
@@ -1083,5 +1083,28 @@ class HomeLayoutMetricsTest {
             "Page indicator visual capsule stays sleek (<= 20dp)",
             HomeLayoutMetricsCalculator.PAGE_INDICATOR_VISUAL_HEIGHT_DP <= 20f,
         )
+    }
+
+    @Test
+    fun `landscape 2400x1080 balances wider 4-col grid with matched vertical dock icons`() {
+        val dock = HomeLayoutMetricsCalculator.computeDockMetrics(
+            safeWidthDp = 866f,
+            safeHeightDp = 387f,
+            preferredIconSizeDp = 60,
+            dockSlotCount = 4,
+            isTabletViewport = false,
+            isLandscapeCompactHeight = true,
+        )
+        assertEquals(DockPlacement.END, dock.placement)
+        assertTrue(
+            "Vertical dock icon (${dock.iconSizeDp}dp) should sit in balanced 40..48dp range",
+            dock.iconSizeDp in 40f..48f,
+        )
+        assertEquals(12f, dock.containerPaddingVerticalDp, 0.01f)
+        val gridMaxWidth = HomeLayoutMetricsCalculator.resolveLandscapeDesktopMaxWidthDp(
+            screenWidthDp = (866f - dock.workspaceReserveEndDp).toInt(),
+            columns = 4,
+        )
+        assertEquals(592, gridMaxWidth)
     }
 }

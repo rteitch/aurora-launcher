@@ -389,7 +389,7 @@ class PlatformRemediationTest {
             setHasListener(true)
         }
 
-        // Case 1: Non-clickable widget area — no child handles ACTION_DOWN, so no UP/CANCEL ever arrives.
+        // Case 1: Non-clickable widget area - no child handles ACTION_DOWN, so no UP/CANCEL ever arrives.
         tracker.onInterceptTouchEvent(MotionEvent.ACTION_DOWN, 24f, 24f)
         tracker.onDispatchTouchEventResult(MotionEvent.ACTION_DOWN, handled = false)
         scheduled.toList().forEach { it.run() }
@@ -677,6 +677,90 @@ class PlatformRemediationTest {
         assertFalse(manager.isPreviewCacheInitializedForTest())
         manager.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
         assertFalse(manager.isPreviewCacheInitializedForTest())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `ControlPanelGateway rejects revoked WRITE_SETTINGS synchronously and recovers after transient torch unavailability`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val dispatchers = AuroraDispatchers(main = testDispatcher, io = testDispatcher, default = testDispatcher)
+        var canWrite = true
+        var cameraAvailable = false
+        var setTorchResult: SystemResult<Boolean> = SystemResult.Failure("Camera in use")
+        val gateway = object : ControlPanelGateway(context = null, dispatchers = dispatchers) {
+            override val hasPlatformContext: Boolean = true
+            override fun isMainThreadCheck(): Boolean = true
+            override fun hasTorchHardwareAvailable(): Boolean = true
+            override fun ensureTorchHardwareReady(): Boolean = cameraAvailable
+            override fun applyTorchHardware(next: Boolean): SystemResult<Boolean> = setTorchResult
+            override fun canWriteSystemSettings(): Boolean = canWrite
+            override fun readInitialSnapshotFromSystem(): ControlPanelSnapshot =
+                ControlPanelSnapshot(isTorchAvailable = cameraAvailable, canWriteSettings = canWrite)
+        }
+
+        // Initial snapshot grants WRITE_SETTINGS; then user revokes it externally.
+        gateway.refreshSnapshot()
+        advanceUntilIdle()
+        assertTrue(gateway.state.value.canWriteSettings)
+
+        canWrite = false
+        val brightnessRes = gateway.setScreenBrightness(200)
+        val adaptiveRes = gateway.setAdaptiveBrightnessEnabled(true)
+        assertTrue(brightnessRes is SystemResult.Failure)
+        assertTrue(adaptiveRes is SystemResult.Failure)
+        assertFalse(gateway.state.value.canWriteSettings)
+        assertFalse(gateway.state.value.isAdaptiveBrightness)
+
+        // Torch unavailable -> fails; then camera becomes available -> recovers and rolls back on failure.
+        gateway.toggleTorch()
+        advanceUntilIdle()
+        assertFalse(gateway.state.value.isTorchOn)
+
+        cameraAvailable = true
+        setTorchResult = SystemResult.Failure("Camera busy")
+        gateway.toggleTorch()
+        advanceUntilIdle()
+        assertFalse("Async torch failure must roll back optimistic state", gateway.state.value.isTorchOn)
+
+        setTorchResult = SystemResult.Success(true)
+        gateway.toggleTorch()
+        advanceUntilIdle()
+        assertTrue(gateway.state.value.isTorchOn)
+    }
+
+    @Test
+    fun `IconCacheAndLoader enforces byte cap and canonical custom_icons containment, and WallpaperGateway caps low-RAM decode at 2048px`() {
+        val output = java.io.ByteArrayOutputStream()
+        val smallInput = java.io.ByteArrayInputStream(ByteArray(1024))
+        assertEquals(1024L, IconCacheAndLoader.copyStreamWithByteCap(smallInput, output, maxBytes = 2048L))
+
+        val oversizedInput = java.io.ByteArrayInputStream(ByteArray(4096))
+        var threw = false
+        try {
+            IconCacheAndLoader.copyStreamWithByteCap(oversizedInput, java.io.ByteArrayOutputStream(), maxBytes = 2048L)
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue("copyStreamWithByteCap must reject streams exceeding cap", threw)
+
+        val tempRoot = File(System.getProperty("java.io.tmpdir"), "aurora_icon_sec_${System.nanoTime()}").apply { mkdirs() }
+        val ownedDir = File(tempRoot, "custom_icons").apply { mkdirs() }
+        val ownedFile = File(ownedDir, "ok.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val outsideFile = File(tempRoot, "evil.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        try {
+            val loader = IconCacheAndLoader(context = null).apply {
+                customIconsDirOverrideForTest = ownedDir
+            }
+            assertNotNull(loader.resolveValidatedCustomIconFile(ownedFile.absolutePath))
+            assertNull(loader.resolveValidatedCustomIconFile(outsideFile.absolutePath))
+            assertNull(loader.resolveValidatedCustomIconFile(File(ownedDir, "../evil.png").absolutePath))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+
+        assertEquals(2048, WallpaperGateway.resolveMaxDecodeDimension(isLowRamDevice = true, totalMemBytes = 4_000_000_000L))
+        assertEquals(2048, WallpaperGateway.resolveMaxDecodeDimension(isLowRamDevice = false, totalMemBytes = 3L * 1024L * 1024L * 1024L))
+        assertEquals(2560, WallpaperGateway.resolveMaxDecodeDimension(isLowRamDevice = false, totalMemBytes = 6L * 1024L * 1024L * 1024L))
     }
 
     private fun fakeImageBitmap(): ImageBitmap = Proxy.newProxyInstance(

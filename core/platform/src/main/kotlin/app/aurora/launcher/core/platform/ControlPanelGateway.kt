@@ -230,7 +230,9 @@ open class ControlPanelGateway(
                 }
             }.getOrNull()
             resolvedTorchCameraId = camId
-            hardwareInitialized.set(true)
+            if (camId != null) {
+                hardwareInitialized.set(true)
+            }
 
             if (camMgr != null && camId != null && torchCallbackRegistered.compareAndSet(false, true)) {
                 safeSystemCall {
@@ -333,7 +335,8 @@ open class ControlPanelGateway(
         val adaptiveUnchanged = adaptiveRevision.get() == startAdaptiveRev
         return current.copy(
             isTorchAvailable = fresh.isTorchAvailable || current.isTorchAvailable,
-            isTorchOn = if (torchUnchanged) current.isTorchOn else current.isTorchOn,
+            // Live torch state is owned by TorchCallback; readInitialSnapshot has no sync getter.
+            isTorchOn = current.isTorchOn,
             mediaVolume = if (volUnchanged) fresh.mediaVolume else current.mediaVolume,
             maxMediaVolume = if (volUnchanged) fresh.maxMediaVolume else current.maxMediaVolume,
             brightness = if (brightnessUnchanged) fresh.brightness else current.brightness,
@@ -385,11 +388,14 @@ open class ControlPanelGateway(
 
     open fun refreshState() = refreshSnapshot()
 
-    private fun applyTorchTargetBlocking(explicitTarget: Boolean?): SystemResult<Boolean> {
+    private fun applyTorchTargetBlocking(
+        explicitTarget: Boolean?,
+        fallbackOnFailure: Boolean = false,
+    ): SystemResult<Boolean> {
         synchronized(torchExecutionLock) {
             if (!ensureTorchHardwareReady()) {
                 torchRevision.incrementAndGet()
-                _state.update { it.copy(isTorchOn = false) }
+                _state.update { it.copy(isTorchOn = false, isTorchAvailable = false) }
                 return SystemResult.Failure("Flashlight unavailable")
             }
             torchRevision.incrementAndGet()
@@ -398,7 +404,7 @@ open class ControlPanelGateway(
             if (result is SystemResult.Success) {
                 _state.update { it.copy(isTorchOn = result.data, isTorchAvailable = true) }
             } else if (result is SystemResult.Failure) {
-                _state.update { it.copy(isTorchOn = false) }
+                _state.update { it.copy(isTorchOn = fallbackOnFailure) }
             }
             return result
         }
@@ -408,25 +414,27 @@ open class ControlPanelGateway(
         if (!hasPlatformContext) return SystemResult.Failure("Flashlight unavailable")
         if (!hasTorchHardwareAvailable()) return SystemResult.Failure("Flashlight unavailable")
         if (isMainThreadCheck()) {
+            val prev: Boolean
             val next: Boolean
             synchronized(torchDispatchLock) {
                 if (hardwareInitialized.get() && resolvedTorchCameraId == null) {
                     return SystemResult.Failure("Flashlight unavailable")
                 }
-                next = !_state.value.isTorchOn
+                prev = _state.value.isTorchOn
+                next = !prev
                 torchRevision.incrementAndGet()
                 _state.update { it.copy(isTorchOn = next) }
             }
             gatewayScope.launch {
                 torchMutationMutex.withLock {
                     if (hasTorchHardwareAvailable()) {
-                        applyTorchTargetBlocking(next)
+                        applyTorchTargetBlocking(explicitTarget = next, fallbackOnFailure = prev)
                     }
                 }
             }
             return SystemResult.Success(next)
         }
-        return applyTorchTargetBlocking(explicitTarget = null)
+        return applyTorchTargetBlocking(explicitTarget = null, fallbackOnFailure = false)
     }
 
     open fun setMediaVolume(volume: Int): SystemResult<Unit> {
@@ -483,7 +491,7 @@ open class ControlPanelGateway(
     open fun setAdaptiveBrightnessEnabled(enabled: Boolean): SystemResult<Boolean> {
         if (!hasPlatformContext) return SystemResult.Failure("Context unavailable")
         if (isMainThreadCheck()) {
-            if (!_state.value.canWriteSettings && !canWriteSystemSettings()) {
+            if (!canWriteSystemSettings()) {
                 _state.update { it.copy(canWriteSettings = false) }
                 return SystemResult.Failure("Write settings permission required")
             }
@@ -530,7 +538,7 @@ open class ControlPanelGateway(
     open fun setScreenBrightness(value: Int): SystemResult<Unit> {
         if (!hasPlatformContext) return SystemResult.Failure("Context unavailable")
         if (isMainThreadCheck()) {
-            if (!_state.value.canWriteSettings && !canWriteSystemSettings()) {
+            if (!canWriteSystemSettings()) {
                 _state.update { it.copy(canWriteSettings = false) }
                 return SystemResult.Failure("Write settings permission required")
             }

@@ -13,6 +13,7 @@ import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.PageSortOrder
 import app.aurora.launcher.core.model.RemovedPackage
+import app.aurora.launcher.core.model.WidgetPlacementResult
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WorkspaceSnapshot
 import kotlinx.coroutines.flow.Flow
@@ -60,6 +61,8 @@ interface AppCatalogRepository {
     suspend fun setCategoryOverride(key: ComponentKey, group: LibraryGroup?)
     suspend fun setIconOverride(spec: IconOverrideSpec) {}
     suspend fun clearIconOverride(key: ComponentKey) {}
+    suspend fun pruneIconOverridesForRemovedPackages(removed: Set<RemovedPackage>): List<String> = emptyList()
+    fun clearTransientMetadata() {}
 }
 
 interface WorkspaceRepository {
@@ -116,6 +119,24 @@ interface WorkspaceRepository {
         needsConfig: Boolean,
         reservePage0TopRow: Boolean = false,
     ): ItemId?
+    suspend fun placeWidgetWithResult(
+        candidate: WidgetProviderCandidate,
+        appWidgetId: AppWidgetId,
+        preferredPageId: PageId?,
+        gridSpec: GridSpec,
+        needsConfig: Boolean,
+        reservePage0TopRow: Boolean = false,
+    ): WidgetPlacementResult? {
+        placeWidget(
+            candidate = candidate,
+            appWidgetId = appWidgetId,
+            preferredPageId = preferredPageId,
+            gridSpec = gridSpec,
+            needsConfig = needsConfig,
+            reservePage0TopRow = reservePage0TopRow,
+        )
+        return null
+    }
     suspend fun markWidgetConfigured(appWidgetId: AppWidgetId)
     suspend fun resizeWidget(itemId: ItemId, newSpanX: Int, newSpanY: Int, gridSpec: GridSpec): Boolean
     suspend fun setWidgetStackActiveIndex(stackId: ItemId, activeIndex: Int)
@@ -218,4 +239,5 @@ interface BackupRepository {
     suspend fun importBackupJson(rawJson: String): SystemResult<Int> = importBackupJson(rawJson, null)
     suspend fun importBackupJson(rawJson: String, passphrase: String?): SystemResult<Int>
     suspend fun wipeAllLocalData(): List<AppWidgetId>
+    fun setAdditionalWipeCallback(callback: (() -> Unit)?) {}
 }

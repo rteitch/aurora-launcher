@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- iOS-Style Built-In Widgets Gallery -->
-    <string name="ios_widgets_gallery_title">iOS-Style Widgets</string>
+    <!-- Built-In Widgets Gallery -->
+    <string name="ios_widgets_gallery_title">Built-In Widgets</string>
     <string name="ios_widgets_gallery_subtitle">Instant built-in widgets with zero setup</string>
     <string name="ios_widget_size_cd">Size %1$d by %2$d</string>
     <string name="ios_widget_add_cd">Add %1$s (%2$d by %3$d)</string>
@@ -30,7 +30,7 @@
 
     <!-- App Suggestions Widget -->
     <string name="ios_widget_suggestions_title">App Suggestions</string>
-    <string name="ios_widget_suggestions_subtitle">Smart grid of your top apps</string>
+    <string name="ios_widget_suggestions_subtitle">Grid of your frequently used apps</string>
     <string name="ios_widget_suggestions_empty_title">App Suggestions</string>
     <string name="ios_widget_suggestions_empty_body">Launch apps to build your top suggestions.</string>
     <string name="ios_widget_suggestions_cd">App Suggestions widget</string>

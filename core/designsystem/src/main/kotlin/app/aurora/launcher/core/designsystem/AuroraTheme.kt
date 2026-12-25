@@ -10,6 +10,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SliderColors
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -49,9 +51,9 @@ data class AuroraPalette(
     val glassHairline: Color,
     val iconLabelText: Color,
     val iconLabelScrim: Color,
+    val badgeRed: Color = Color(0xFFC62828),
 )
 
-// Contrast-verified with contrast-check.py in DESIGN.md
 val AuroraLightPalette = AuroraPalette(
     isDark = false,
     background = Color(0xFFF6F5F0),
@@ -81,7 +83,7 @@ val AuroraDarkPalette = AuroraPalette(
     onSurfaceSecondary = Color(0xFFA8B3C4),
     accent = Color(0xFF5CC8FF),
     onAccent = Color(0xFF08131E),
-    outline = Color(0xFF5B677A),
+    outline = Color(0xFF6E7D94),
     error = Color(0xFFFF8A80),
     glassFill = Color(0x47080B10),
     glassSolidFallback = Color(0xEB141B26),
@@ -261,11 +263,7 @@ private fun adaptiveAccentSpecFor(
     -> null
 }
 
-/**
- * Resolves a WCAG AA contrast-verified (>= 4.5:1 on background, surface, and onAccent)
- * wallpaper-adaptive [AuroraPalette] with harmonious accent and subtle glass tinting.
- * Returns [base] unchanged when [enabled] is false or [style] is user/system supplied.
- */
+/** Returns [base] unchanged when [enabled] is false or [style] is user/system supplied. */
 fun resolveWallpaperAdaptivePalette(
     base: AuroraPalette,
     style: WallpaperStyle,
@@ -422,6 +420,17 @@ object AuroraTheme {
         @ReadOnlyComposable
         get() = LocalReduceMotion.current
 }
+
+@Composable
+fun auroraSliderColors(
+    palette: AuroraPalette = AuroraTheme.palette,
+): SliderColors = SliderDefaults.colors(
+    thumbColor = palette.accent,
+    activeTrackColor = palette.accent,
+    inactiveTrackColor = palette.outline.copy(alpha = 0.92f),
+    activeTickColor = palette.onAccent,
+    inactiveTickColor = palette.onSurfaceSecondary,
+)
 
 @Composable
 fun AuroraLauncherTheme(

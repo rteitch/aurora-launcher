@@ -171,4 +171,35 @@ class AuroraBuiltInWidgetTest {
         assertEquals(CountdownWidgetConfig(), json.decodeFromString<CountdownWidgetConfig>("{}"))
         assertEquals(PhotoWidgetConfig(), json.decodeFromString<PhotoWidgetConfig>("{}"))
     }
+
+    @Test
+    fun `classifyBackupError maps backup failure messages to semantic codes`() {
+        assertEquals(BackupErrorCode.WRONG_PASSWORD, classifyBackupError("Encrypted backup requires a passphrase"))
+        assertEquals(BackupErrorCode.WRONG_PASSWORD, classifyBackupError("Decryption failed. Incorrect passphrase or corrupted file."))
+        assertEquals(BackupErrorCode.WRONG_PASSWORD, classifyBackupError("AEAD tag mismatch"))
+        assertEquals(BackupErrorCode.TOO_LARGE, classifyBackupError("Backup exceeds 5 MB security limit"))
+        assertEquals(BackupErrorCode.TOO_LARGE, classifyBackupError("Encrypted backup envelope exceeds 7 MB security limit"))
+        assertEquals(BackupErrorCode.TOO_LARGE, classifyBackupError("File is too large"))
+        assertEquals(BackupErrorCode.LIMIT_EXCEEDED, classifyBackupError("Backup exceeds maximum of 15 pages"))
+        assertEquals(BackupErrorCode.LIMIT_EXCEEDED, classifyBackupError("Backup item count (1200) exceeds limit (1000)"))
+        assertEquals(BackupErrorCode.GENERIC, classifyBackupError("exportBackup invalid system state"))
+        assertEquals(BackupErrorCode.INVALID_FORMAT, classifyBackupError("Invalid ciphertext payload size"))
+        assertEquals(BackupErrorCode.INVALID_FORMAT, classifyBackupError("Invalid or corrupted backup JSON format"))
+        assertEquals(BackupErrorCode.INVALID_FORMAT, classifyBackupError("Unsupported backup schema version: 9"))
+        assertEquals(BackupErrorCode.INVALID_FORMAT, classifyBackupError("Unsupported encrypted backup envelope version: 99"))
+        assertEquals(BackupErrorCode.INVALID_FORMAT, classifyBackupError("Payload is not an encrypted backup envelope"))
+        assertEquals(BackupErrorCode.INVALID_FORMAT, classifyBackupError("Backup file is empty"))
+        assertEquals(BackupErrorCode.GENERIC, classifyBackupError("Unexpected IO failure"))
+    }
+
+    @Test
+    fun `built-in widget subtitles avoid brand-heavy phrasing`() {
+        assertEquals(
+            "Grid of your frequently used apps",
+            BuiltInWidgetKind.IOS_APP_SUGGESTIONS.subtitle,
+        )
+        BuiltInWidgetKind.entries.forEach { kind ->
+            assertFalse("${kind.name} subtitle contains iOS", kind.subtitle.contains("iOS", ignoreCase = true))
+        }
+    }
 }

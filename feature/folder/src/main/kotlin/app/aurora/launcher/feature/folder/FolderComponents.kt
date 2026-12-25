@@ -507,7 +507,7 @@ fun FolderTilePreview(
                             .sizeIn(maxWidth = iconSize, maxHeight = iconSize)
                             .aspectRatio(1f),
                     ) {
-                        // Subtle stacked-card top edge accent so users immediately recognize a cover folder
+                        // Top stacked card edge marks a cover folder.
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -813,7 +813,7 @@ fun FolderTilePreview(
                         .align(Alignment.TopEnd)
                         .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFC62828))
+                        .background(palette.badgeRed)
                         .border(1.dp, Color.White, CircleShape)
                         .padding(horizontal = 4.dp),
                 ) {
@@ -971,14 +971,14 @@ fun FolderOverlayModal(
             },
             label = "folderScrimAlpha",
         ) { enterExitState ->
-            if (enterExitState == EnterExitState.Visible) 0.52f else 0f
+            if (enterExitState == EnterExitState.Visible) 0.56f else 0f
         }
         val fallbackTitle = stringResource(R.string.folder_default_name)
         val visibleChildren = remember(activeFolder.children, catalogByKey) {
             filterVisibleFolderChildren(activeFolder.children, catalogByKey)
         }
         var isEditingTitle by rememberSaveable(activeFolder.id.value) { mutableStateOf(false) }
-        // Stable key on folder ID only (not activeFolder.title) + synchronous TextFieldValue keeps IME cursor steady while typing.
+        // Key by folder ID with synchronous TextFieldValue so IME cursor stays steady.
         var draftTitle by rememberSaveable(activeFolder.id.value, stateSaver = TextFieldValue.Saver) {
             val initialTitle = activeFolder.title.ifBlank { fallbackTitle }
             mutableStateOf(
@@ -1313,8 +1313,8 @@ fun FolderOverlayModal(
                             palette.surface.copy(
                                 alpha = when {
                                     glassTier == GlassTier.TIER_C_SOLID -> 0.98f
-                                    palette.isDark -> 0.86f
-                                    else -> 0.95f
+                                    palette.isDark -> 0.95f
+                                    else -> 0.98f
                                 },
                             ),
                         )
@@ -1405,74 +1405,34 @@ fun FolderOverlayModal(
                                     )
                                 }
                             } else {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = activeFolder.title.ifBlank { fallbackTitle },
-                                        style = AuroraTypography.titleLarge,
-                                        color = palette.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.folder_item_count, visibleChildren.size),
-                                        style = AuroraTypography.bodyMedium,
-                                        color = palette.onSurfaceSecondary,
-                                    )
-                                }
-                                if (onAddAppsToFolder != null) {
-                                    IconButton(
-                                        onClick = {
-                                            runFolderLayoutMutation(
-                                                desktopLocked = desktopLocked,
-                                                lockedNotice = gridLockedNotice,
-                                                onShowMessage = onShowMessage,
-                                            ) {
-                                                showAddAppsDialog = true
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .defaultMinSize(
-                                                minWidth = 44.dp,
-                                                minHeight = 44.dp,
-                                            )
-                                            .auroraFocusRing(CircleShape),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Add,
-                                            contentDescription = stringResource(R.string.folder_add_apps_cd),
-                                            tint = palette.accent,
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        runFolderLayoutMutation(
-                                            desktopLocked = desktopLocked,
-                                            lockedNotice = gridLockedNotice,
-                                            onShowMessage = onShowMessage,
+                                val wrapHeaderActions = configuration.screenWidthDp < 380 || density.fontScale > 1.3f
+                                val addButton: (@Composable () -> Unit)? = if (onAddAppsToFolder != null) {
+                                    {
+                                        IconButton(
+                                            onClick = {
+                                                runFolderLayoutMutation(
+                                                    desktopLocked = desktopLocked,
+                                                    lockedNotice = gridLockedNotice,
+                                                    onShowMessage = onShowMessage,
+                                                ) {
+                                                    showAddAppsDialog = true
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                                .auroraFocusRing(CircleShape),
                                         ) {
-                                            val currentTitle = activeFolder.title.ifBlank { fallbackTitle }
-                                            draftTitle = TextFieldValue(
-                                                text = currentTitle,
-                                                selection = TextRange(currentTitle.length),
+                                            Icon(
+                                                imageVector = Icons.Outlined.Add,
+                                                contentDescription = stringResource(R.string.folder_add_apps_cd),
+                                                tint = palette.accent,
                                             )
-                                            isEditingTitle = true
                                         }
-                                    },
-                                    modifier = Modifier
-                                        .defaultMinSize(
-                                            minWidth = 44.dp,
-                                            minHeight = 44.dp,
-                                        )
-                                        .auroraFocusRing(CircleShape),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Edit,
-                                        contentDescription = stringResource(R.string.folder_rename_action),
-                                        tint = palette.onSurface,
-                                    )
+                                    }
+                                } else {
+                                    null
                                 }
-                                if (onSortAlphabetically != null && visibleChildren.size > 1) {
+                                val editButton: @Composable () -> Unit = {
                                     IconButton(
                                         onClick = {
                                             runFolderLayoutMutation(
@@ -1480,37 +1440,129 @@ fun FolderOverlayModal(
                                                 lockedNotice = gridLockedNotice,
                                                 onShowMessage = onShowMessage,
                                             ) {
-                                                onSortAlphabetically(activeFolder.id)
+                                                val currentTitle = activeFolder.title.ifBlank { fallbackTitle }
+                                                draftTitle = TextFieldValue(
+                                                    text = currentTitle,
+                                                    selection = TextRange(currentTitle.length),
+                                                )
+                                                isEditingTitle = true
                                             }
                                         },
                                         modifier = Modifier
-                                            .defaultMinSize(
-                                                minWidth = 44.dp,
-                                                minHeight = 44.dp,
-                                            )
+                                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                                             .auroraFocusRing(CircleShape),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.SortByAlpha,
-                                            contentDescription = stringResource(R.string.folder_sort_alphabetical),
+                                            imageVector = Icons.Outlined.Edit,
+                                            contentDescription = stringResource(R.string.folder_rename_action),
                                             tint = palette.onSurface,
                                         )
                                     }
                                 }
-                                IconButton(
-                                    onClick = dismissWithFocusClear,
-                                    modifier = Modifier
-                                        .defaultMinSize(
-                                            minWidth = 44.dp,
-                                            minHeight = 44.dp,
+                                val sortButton: (@Composable () -> Unit)? = if (onSortAlphabetically != null && visibleChildren.size > 1) {
+                                    {
+                                        IconButton(
+                                            onClick = {
+                                                runFolderLayoutMutation(
+                                                    desktopLocked = desktopLocked,
+                                                    lockedNotice = gridLockedNotice,
+                                                    onShowMessage = onShowMessage,
+                                                ) {
+                                                    onSortAlphabetically(activeFolder.id)
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                                .auroraFocusRing(CircleShape),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.SortByAlpha,
+                                                contentDescription = stringResource(R.string.folder_sort_alphabetical),
+                                                tint = palette.onSurface,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                }
+                                val closeButton: @Composable () -> Unit = {
+                                    IconButton(
+                                        onClick = dismissWithFocusClear,
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                            .auroraFocusRing(CircleShape),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = stringResource(R.string.action_close),
+                                            tint = palette.onSurface,
                                         )
-                                        .auroraFocusRing(CircleShape),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = stringResource(R.string.action_close),
-                                        tint = palette.onSurface,
-                                    )
+                                    }
+                                }
+                                if (wrapHeaderActions) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = activeFolder.title.ifBlank { fallbackTitle },
+                                                    style = AuroraTypography.titleLarge,
+                                                    color = palette.onSurface,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.folder_item_count, visibleChildren.size),
+                                                    style = AuroraTypography.bodyMedium,
+                                                    color = palette.onSurfaceSecondary,
+                                                )
+                                            }
+                                            closeButton()
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            addButton?.invoke()
+                                            editButton()
+                                            sortButton?.invoke()
+                                        }
+                                    }
+                                } else {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = activeFolder.title.ifBlank { fallbackTitle },
+                                            style = AuroraTypography.titleLarge,
+                                            color = palette.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.folder_item_count, visibleChildren.size),
+                                            style = AuroraTypography.bodyMedium,
+                                            color = palette.onSurfaceSecondary,
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        addButton?.invoke()
+                                        editButton()
+                                        sortButton?.invoke()
+                                        closeButton()
+                                    }
                                 }
                             }
                         }
@@ -1534,10 +1586,49 @@ fun FolderOverlayModal(
                             )
                             if (activeFolder.children.isNotEmpty()) {
                                 Text(
-                                    text = stringResource(R.string.library_empty_body),
+                                    text = stringResource(R.string.folder_hidden_only_body),
                                     style = AuroraTypography.bodyMedium,
                                     color = palette.onSurfaceSecondary,
                                 )
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.folder_empty_title),
+                                    style = AuroraTypography.titleMedium,
+                                    color = palette.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(R.string.folder_empty_body),
+                                    style = AuroraTypography.bodyMedium,
+                                    color = palette.onSurfaceSecondary,
+                                )
+                                if (onAddAppsToFolder != null) {
+                                    Button(
+                                        onClick = {
+                                            runFolderLayoutMutation(
+                                                desktopLocked = desktopLocked,
+                                                lockedNotice = gridLockedNotice,
+                                                onShowMessage = onShowMessage,
+                                            ) {
+                                                showAddAppsDialog = true
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.accent,
+                                            contentColor = palette.onAccent,
+                                        ),
+                                        shape = RoundedCornerShape(AuroraRadii.input),
+                                        modifier = Modifier
+                                            .padding(top = AuroraSpacing.xs)
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.folder_add_apps_cta),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -1679,7 +1770,7 @@ fun FolderOverlayModal(
                                         onClick = {
                                             selectedChildForAction = null
                                             onLaunchShortcut(LaunchTarget.Dynamic(shortcut))
-                                            onDismiss()
+                                            dismissWithFocusClear()
                                         },
                                     )
                                 }
@@ -1711,7 +1802,7 @@ fun FolderOverlayModal(
                                         val targetKey = actionTarget.component
                                         selectedChildForAction = null
                                         onOpenAppInfo(targetKey)
-                                        onDismiss()
+                                        dismissWithFocusClear()
                                     },
                                 )
                             }
@@ -1889,7 +1980,7 @@ fun FolderOverlayModal(
                 )
             }
 
-            // Uninstall confirmation protected by filterTouchesWhenObscured (section 11.3)
+            // Filter obscured touches on destructive confirmation.
             val hostView = LocalView.current
             val confirmingUninstall = uninstallConfirmTarget
             DisposableEffect(confirmingUninstall != null) {
@@ -1922,7 +2013,7 @@ fun FolderOverlayModal(
                             onClick = {
                                 uninstallConfirmTarget = null
                                 onUninstallApp(targetKey)
-                                onDismiss()
+                                dismissWithFocusClear()
                             },
                         ) {
                             Text(
@@ -1962,7 +2053,7 @@ private fun AddAppsToFolderDialog(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val searchFocusRequester = remember { FocusRequester() }
-    // Synchronous TextFieldValue preserves IME composition and prevents cursor jumps while filtering.
+    // Synchronous TextFieldValue prevents IME composition glitches during async filtering.
     var searchQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(""))
     }
@@ -2033,14 +2124,37 @@ private fun AddAppsToFolderDialog(
                     )
 
                     if (filteredApps.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.library_empty_title),
-                            style = AuroraTypography.bodyMedium,
-                            color = palette.onSurfaceSecondary,
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = AuroraSpacing.md),
-                        )
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.library_empty_search_title,
+                                    searchQuery.text.trim(),
+                                ),
+                                style = AuroraTypography.bodyMedium,
+                                color = palette.onSurfaceSecondary,
+                            )
+                            TextButton(
+                                onClick = {
+                                    searchQuery = TextFieldValue("")
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus(force = true)
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.action_clear_search),
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                     } else {
                         LazyColumn(
                             verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),

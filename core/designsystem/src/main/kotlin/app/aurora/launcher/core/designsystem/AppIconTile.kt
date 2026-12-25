@@ -154,7 +154,7 @@ fun AppIconTile(
     val isLiquidGlass = effectiveStyle == IconVisualStyle.LIQUID_GLASS
     val isMonochrome = effectiveStyle == IconVisualStyle.MONOCHROME
 
-    // Jiggle runs only during user-activated EditMode and stops when Reduce Motion is enabled (E26, R-19)
+    // Jiggle runs only in Edit Mode and stops when Reduce Motion is enabled.
     val sharedJiggle = if (isEditMode && !reduceMotion) LocalEditJiggleAngle.current else null
     val rotationAnim = when {
         !isEditMode || reduceMotion -> null
@@ -394,7 +394,11 @@ fun AppIconTile(
                     )
                     .border(
                         width = 0.75.dp,
-                        color = palette.glassHairline.copy(alpha = 0.28f),
+                        color = if (palette.isDark) {
+                            palette.glassHairline.copy(alpha = 0.28f)
+                        } else {
+                            palette.outline.copy(alpha = 0.36f)
+                        },
                         shape = resolvedShape,
                     )
             }
@@ -500,7 +504,7 @@ fun AppIconTile(
                     onClick = onRemoveClick,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .offset(x = (-8).dp, y = (-8).dp),
+                        .offset(x = (-14).dp, y = (-14).dp),
                 )
             } else if (badgeCount > 0) {
                 val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()
@@ -510,7 +514,7 @@ fun AppIconTile(
                         .align(Alignment.TopEnd)
                         .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFC62828))
+                        .background(palette.badgeRed)
                         .border(1.dp, Color.White, CircleShape)
                         .padding(horizontal = 4.dp),
                 ) {

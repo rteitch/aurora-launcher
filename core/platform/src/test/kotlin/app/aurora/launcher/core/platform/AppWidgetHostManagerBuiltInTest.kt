@@ -64,4 +64,35 @@ class AppWidgetHostManagerBuiltInTest {
         assertNull(manager.createHostViewInternal(activityContext = null, appWidgetId = 42, errorText = "Error"))
         assertTrue(manager.hasActiveWidgetsForTest())
     }
+
+    @Test
+    fun `createHostViewInternal does not mutate manager-wide defaultErrorLabel`() {
+        val manager = AppWidgetHostManager(context = null)
+        manager.setDefaultErrorLabel("Global label")
+        val field = AppWidgetHostManager::class.java.getDeclaredField("defaultErrorLabel").apply {
+            isAccessible = true
+        }
+        assertEquals("Global label", field.get(manager))
+        manager.createHostViewInternal(activityContext = null, appWidgetId = 42, errorText = "Per-widget label")
+        assertEquals("Global label", field.get(manager))
+    }
+
+    @Test
+    fun `buildPreviewCacheKey varies with theme mode and density`() {
+        val key = systemCandidate.provider.asCompactKey()
+        val lightMdpi = AppWidgetHostManager.buildPreviewCacheKey(key, isNightMode = false, densityDpi = 160)
+        val darkMdpi = AppWidgetHostManager.buildPreviewCacheKey(key, isNightMode = true, densityDpi = 160)
+        val darkXxhdpi = AppWidgetHostManager.buildPreviewCacheKey(key, isNightMode = true, densityDpi = 480)
+        assertTrue(lightMdpi != darkMdpi)
+        assertTrue(darkMdpi != darkXxhdpi)
+    }
+
+    @Test
+    fun `hashCacheKey returns bounded key even for very long inputs`() {
+        val loader = IconCacheAndLoader(context = null)
+        val longKey = "com.example." + "a".repeat(400) + "/VeryLongActivityName@0"
+        val hash = loader.hashCacheKey(longKey)
+        assertTrue(hash.isNotEmpty())
+        assertTrue("Hash must fit safely within filesystem filename limits", hash.length <= 64)
+    }
 }

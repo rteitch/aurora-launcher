@@ -52,10 +52,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.BrightnessMedium
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DoNotDisturbOn
 import androidx.compose.material.icons.outlined.FlashlightOff
@@ -68,7 +68,6 @@ import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -129,6 +128,7 @@ import app.aurora.launcher.core.designsystem.AuroraTypography
 import app.aurora.launcher.core.designsystem.GlassSurface
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.auroraFocusRing
+import app.aurora.launcher.core.designsystem.auroraSliderColors
 import app.aurora.launcher.core.model.GlassTier
 import app.aurora.launcher.core.model.ViewportClassifier
 import app.aurora.launcher.core.platform.ControlPanelGateway
@@ -209,6 +209,7 @@ private fun readControlPanelBatteryPercent(context: Context): Int? = runCatching
 private data class ControlTileSpec(
     val icon: ImageVector,
     val label: String,
+    val subtitle: String? = null,
     val active: Boolean = false,
     val enabled: Boolean = true,
     val isToggle: Boolean = false,
@@ -266,15 +267,6 @@ class ControlPanelViewModel @Inject constructor(
                 req.onCommitted?.invoke()
             }
         }
-    }
-
-    fun boostRam(): Long {
-        val runtime = Runtime.getRuntime()
-        val memBefore = runtime.totalMemory() - runtime.freeMemory()
-        iconLoader.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
-        val memAfter = runtime.totalMemory() - runtime.freeMemory()
-        val freedBytes = (memBefore - memAfter).coerceAtLeast(0L)
-        return (freedBytes / (1024L * 1024L)).coerceAtLeast(1L)
     }
 
     fun trimIconCacheAsync(onComplete: () -> Unit) {
@@ -417,6 +409,8 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
         )
     }
     val ramBoostCleanMsg = stringResource(R.string.control_ram_boost_clean)
+    val adaptiveFailedMsg = stringResource(R.string.control_adaptive_brightness_failed)
+    val mediaToggleHint = stringResource(R.string.control_media_toggle_hint)
     val torchUnavailableMsg = stringResource(R.string.control_panel_torch_unavailable)
     val swipeUpCd = stringResource(R.string.control_swipe_up_dismiss_cd)
     val context = LocalContext.current
@@ -474,10 +468,13 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
 
     BackHandler(enabled = isVisible, onBack = onDismiss)
 
+    val opensSettingsHint = stringResource(R.string.control_tile_opens_settings_hint)
+
         val tiles = listOf(
             ControlTileSpec(
                 icon = Icons.Outlined.Wifi,
                 label = stringResource(R.string.control_internet),
+                subtitle = opensSettingsHint,
                 onClick = {
                     viewModel.openInternet()
                     onDismiss()
@@ -486,6 +483,7 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
             ControlTileSpec(
                 icon = Icons.Outlined.Bluetooth,
                 label = stringResource(R.string.control_bluetooth),
+                subtitle = opensSettingsHint,
                 onClick = {
                     viewModel.openBluetooth()
                     onDismiss()
@@ -508,7 +506,7 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                 },
             ),
             ControlTileSpec(
-                icon = Icons.Outlined.AutoAwesome,
+                icon = Icons.Outlined.CleaningServices,
                 label = stringResource(R.string.control_ram_boost),
                 onClick = {
                     viewModel.trimIconCacheAsync {
@@ -519,6 +517,7 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
             ControlTileSpec(
                 icon = Icons.Outlined.DoNotDisturbOn,
                 label = stringResource(R.string.control_dnd),
+                subtitle = opensSettingsHint,
                 onClick = {
                     viewModel.openSoundDnd()
                     onDismiss()
@@ -591,7 +590,7 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
             },
             label = "controlPanelScrimAlpha",
         ) { enterExitState ->
-            if (enterExitState == EnterExitState.Visible) 0.48f else 0f
+            if (enterExitState == EnterExitState.Visible) 0.58f else 0f
         }
 
         Box(
@@ -662,8 +661,8 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                             palette.surface.copy(
                                 alpha = when {
                                     glassTier == GlassTier.TIER_C_SOLID -> 0.98f
-                                    palette.isDark -> 0.88f
-                                    else -> 0.96f
+                                    palette.isDark -> 0.95f
+                                    else -> 0.98f
                                 },
                             ),
                         )
@@ -722,7 +721,7 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                                     .background(palette.surfaceVariant)
                                                     .border(
                                                         width = 0.75.dp,
-                                                        color = palette.outline.copy(alpha = 0.25f),
+                                                        color = palette.outline.copy(alpha = 0.85f),
                                                         shape = CircleShape,
                                                     )
                                                     .padding(horizontal = 8.dp, vertical = 2.dp),
@@ -737,13 +736,16 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                                         )
                                                         .padding(1.5.dp),
                                                 ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxHeight()
-                                                            .fillMaxWidth((pct.coerceIn(0, 100) / 100f).coerceAtLeast(0.08f))
-                                                            .clip(RoundedCornerShape(1.dp))
-                                                            .background(if (pct <= 15) palette.error else palette.accent),
-                                                    )
+                                                    val fillFraction = if (pct <= 0) 0f else (pct.coerceIn(0, 100) / 100f)
+                                                    if (fillFraction > 0f) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxHeight()
+                                                                .fillMaxWidth(fillFraction)
+                                                                .clip(RoundedCornerShape(1.dp))
+                                                                .background(if (pct <= 15) palette.error else palette.accent),
+                                                        )
+                                                    }
                                                 }
                                                 Text(
                                                     text = "$pct%",
@@ -784,6 +786,7 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                 ControlTileButton(
                                     icon = tile.icon,
                                     label = tile.label,
+                                    subtitle = tile.subtitle,
                                     active = tile.active,
                                     enabled = tile.enabled,
                                     isToggle = tile.isToggle,
@@ -799,71 +802,78 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                         }
                     }
 
-                    // Media playback transport card
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(AuroraRadii.card))
                             .background(palette.surfaceVariant)
-                            .border(0.75.dp, palette.outline.copy(alpha = 0.25f), RoundedCornerShape(AuroraRadii.card))
+                            .border(0.75.dp, palette.outline, RoundedCornerShape(AuroraRadii.card))
                             .padding(vertical = AuroraSpacing.xs),
                     ) {
-                        IconButton(
-                            onClick = { viewModel.mediaPrev() },
-                            modifier = Modifier
-                                .defaultMinSize(
-                                    minWidth = AuroraSpacing.minTouchTarget,
-                                    minHeight = AuroraSpacing.minTouchTarget,
-                                )
-                                .auroraFocusRing(CircleShape),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.SkipPrevious,
-                                contentDescription = stringResource(R.string.control_media_prev),
-                                tint = palette.onSurface,
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.mediaPlayPause() },
-                            modifier = Modifier
-                                .defaultMinSize(
-                                    minWidth = AuroraSpacing.minTouchTarget,
-                                    minHeight = AuroraSpacing.minTouchTarget,
+                            IconButton(
+                                onClick = { viewModel.mediaPrev() },
+                                modifier = Modifier
+                                    .defaultMinSize(
+                                        minWidth = AuroraSpacing.minTouchTarget,
+                                        minHeight = AuroraSpacing.minTouchTarget,
+                                    )
+                                    .auroraFocusRing(CircleShape),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.SkipPrevious,
+                                    contentDescription = stringResource(R.string.control_media_prev),
+                                    tint = palette.onSurface,
                                 )
-                                .auroraFocusRing(CircleShape),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PlayArrow,
-                                contentDescription = stringResource(R.string.control_media_play_pause),
-                                tint = palette.accent,
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.mediaNext() },
-                            modifier = Modifier
-                                .defaultMinSize(
-                                    minWidth = AuroraSpacing.minTouchTarget,
-                                    minHeight = AuroraSpacing.minTouchTarget,
+                            }
+                            IconButton(
+                                onClick = { viewModel.mediaPlayPause() },
+                                modifier = Modifier
+                                    .defaultMinSize(
+                                        minWidth = AuroraSpacing.minTouchTarget,
+                                        minHeight = AuroraSpacing.minTouchTarget,
+                                    )
+                                    .auroraFocusRing(CircleShape),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PlayArrow,
+                                    contentDescription = mediaToggleHint,
+                                    tint = palette.accent,
                                 )
-                                .auroraFocusRing(CircleShape),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.SkipNext,
-                                contentDescription = stringResource(R.string.control_media_next),
-                                tint = palette.onSurface,
-                            )
+                            }
+                            IconButton(
+                                onClick = { viewModel.mediaNext() },
+                                modifier = Modifier
+                                    .defaultMinSize(
+                                        minWidth = AuroraSpacing.minTouchTarget,
+                                        minHeight = AuroraSpacing.minTouchTarget,
+                                    )
+                                    .auroraFocusRing(CircleShape),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.SkipNext,
+                                    contentDescription = stringResource(R.string.control_media_next),
+                                    tint = palette.onSurface,
+                                )
+                            }
                         }
+                        Text(
+                            text = mediaToggleHint,
+                            style = AuroraTypography.labelSmall,
+                            color = palette.onSurfaceSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 2.dp),
+                        )
                     }
 
-                    val sliderColors = SliderDefaults.colors(
-                        thumbColor = palette.accent,
-                        activeTrackColor = palette.accent,
-                        inactiveTrackColor = palette.outline.copy(alpha = if (palette.isDark) 0.42f else 0.48f),
-                    )
+                    val sliderColors = auroraSliderColors(palette)
 
-                    // Media volume slider
                     Column {
                         val maxVolInt = state.maxMediaVolume.coerceAtLeast(1)
                         val maxVol = maxVolInt.toFloat()
@@ -928,7 +938,6 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                         )
                     }
 
-                    // Brightness slider or compact opt-in permission row
                     val brightnessLabel = stringResource(R.string.control_brightness_label)
                     val adaptiveLabel = stringResource(R.string.control_panel_adaptive_brightness)
                     val adaptiveOnDesc = stringResource(R.string.control_panel_adaptive_brightness_on)
@@ -957,12 +966,13 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                     modifier = Modifier.weight(1f),
                                 )
                                 val adaptiveActive = state.isAdaptiveBrightness
+                                val adaptiveChipShape = remember { RoundedCornerShape(AuroraRadii.input) }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier
-                                        .defaultMinSize(minHeight = 36.dp)
-                                        .clip(CircleShape)
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .clip(adaptiveChipShape)
                                         .background(
                                             if (adaptiveActive) {
                                                 palette.accent
@@ -975,11 +985,11 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                             color = if (adaptiveActive) {
                                                 palette.accent
                                             } else {
-                                                palette.outline.copy(alpha = 0.34f)
+                                                palette.outline
                                             },
-                                            shape = CircleShape,
+                                            shape = adaptiveChipShape,
                                         )
-                                        .auroraFocusRing(CircleShape)
+                                        .auroraFocusRing(adaptiveChipShape)
                                         .semantics {
                                             stateDescription = if (adaptiveActive) adaptiveOnDesc else adaptiveOffDesc
                                         }
@@ -989,7 +999,10 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                             onValueChange = { enabled ->
                                                 brightnessDragSeq++
                                                 dragBrightnessFraction = null
-                                                viewModel.setAdaptiveBrightness(enabled)
+                                                viewModel.setAdaptiveBrightness(
+                                                    enabled = enabled,
+                                                    onFailure = { onShowMessage(adaptiveFailedMsg) },
+                                                )
                                             },
                                         )
                                         .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1056,7 +1069,7 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                 .background(palette.surfaceVariant)
                                 .border(
                                     width = 0.75.dp,
-                                    color = palette.outline.copy(alpha = 0.25f),
+                                    color = palette.outline,
                                     shape = RoundedCornerShape(AuroraRadii.card),
                                 )
                                 .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.xs),
@@ -1074,18 +1087,19 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                            val grantChipShape = remember { RoundedCornerShape(AuroraRadii.input) }
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                                    .clip(CircleShape)
+                                    .clip(grantChipShape)
                                     .background(palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.14f))
                                     .border(
                                         width = 1.dp,
-                                        color = palette.accent.copy(alpha = 0.45f),
-                                        shape = CircleShape,
+                                        color = palette.accent.copy(alpha = 0.85f),
+                                        shape = grantChipShape,
                                     )
-                                    .auroraFocusRing(CircleShape)
+                                    .auroraFocusRing(grantChipShape)
                                     .clickable(role = Role.Button) {
                                         viewModel.requestBrightnessPermission()
                                         onDismiss()
@@ -1109,7 +1123,10 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp)
+                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
                             .semantics { contentDescription = swipeUpCd }
+                            .clickable(role = Role.Button, onClick = onDismiss)
                             .pointerInput(dismissUpThresholdPx, reduceMotion) {
                                 var dragAccumulator = 0f
                                 detectVerticalDragGestures(
@@ -1129,7 +1146,7 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                                 if (reduceMotion) {
                                                     dragOffsetY.snapTo(0f)
                                                 } else {
-                                                    dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                                                    dragOffsetY.animateTo(0f, AuroraMotion.sheetSpring())
                                                 }
                                             }
                                         }
@@ -1140,13 +1157,13 @@ private fun AnimatedVisibilityScope.ControlPanelOverlayContent(
                                             if (reduceMotion) {
                                                 dragOffsetY.snapTo(0f)
                                             } else {
-                                                dragOffsetY.animateTo(0f, AuroraMotion.defaultSpring())
+                                                dragOffsetY.animateTo(0f, AuroraMotion.sheetSpring())
                                             }
                                         }
                                     },
                                 )
                             }
-                            .padding(top = AuroraSpacing.xs, bottom = 12.dp),
+                            .padding(vertical = AuroraSpacing.xs),
                     ) {
                         Box(
                             modifier = Modifier
@@ -1167,13 +1184,14 @@ private fun ControlTileButton(
     active: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     enabled: Boolean = true,
     isToggle: Boolean = false,
     minHeight: Dp = 64.dp,
     compactPadding: Boolean = false,
 ) {
     val palette = AuroraTheme.palette
-    val shape = RoundedCornerShape(AuroraRadii.card)
+    val shape = remember { RoundedCornerShape(AuroraRadii.card) }
     val bgColor = when {
         !enabled -> palette.surfaceVariant.copy(alpha = 0.55f)
         active -> palette.accent
@@ -1184,10 +1202,15 @@ private fun ControlTileButton(
         active -> palette.onAccent
         else -> palette.onSurface
     }
+    val subtitleColor = when {
+        !enabled -> palette.onSurfaceSecondary
+        active -> palette.onAccent.copy(alpha = 0.85f)
+        else -> palette.onSurfaceSecondary
+    }
     val borderColor = when {
-        !enabled -> palette.outline.copy(alpha = 0.22f)
+        !enabled -> palette.outline.copy(alpha = 0.55f)
         active -> palette.accent
-        else -> palette.outline.copy(alpha = 0.34f)
+        else -> palette.outline
     }
     val interactionModifier = if (isToggle) {
         Modifier.toggleable(
@@ -1214,7 +1237,22 @@ private fun ControlTileButton(
                 vertical = AuroraSpacing.sm,
             ),
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = fgColor)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = fgColor)
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = AuroraTypography.labelSmall,
+                    color = subtitleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         Text(
             text = label,
             style = AuroraTypography.labelMedium,

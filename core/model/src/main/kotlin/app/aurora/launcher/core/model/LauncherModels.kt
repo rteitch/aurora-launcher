@@ -190,6 +190,12 @@ data class GridSpec(
     }
 }
 
+data class WidgetPlacementResult(
+    val itemId: ItemId,
+    val pageId: PageId,
+    val pageIndex: Int,
+)
+
 data class WorkspaceSnapshot(
     val pages: List<WorkspacePage>,
     val dockItems: List<WorkspaceItem>,
@@ -243,3 +249,31 @@ data class CatalogInvalidationEvent(
     val changedPackages: Set<String> = emptySet(),
     val fullInvalidation: Boolean = false,
 )
+
+enum class BackupErrorCode {
+    INVALID_FORMAT,
+    TOO_LARGE,
+    LIMIT_EXCEEDED,
+    WRONG_PASSWORD,
+    GENERIC,
+}
+
+private val AUTH_TAG_WORD_REGEX = Regex("\\btag\\b")
+
+fun classifyBackupError(message: String): BackupErrorCode {
+    val lower = message.lowercase()
+    return when {
+        "passphrase" in lower || "password" in lower || "decrypt" in lower ||
+            "aead" in lower || AUTH_TAG_WORD_REGEX.containsMatchIn(lower) -> BackupErrorCode.WRONG_PASSWORD
+        "invalid system state" in lower -> BackupErrorCode.GENERIC
+        "exceeds maximum" in lower || "exceeds limit" in lower ||
+            "maximum of" in lower || "item count" in lower -> BackupErrorCode.LIMIT_EXCEEDED
+        "unsupported" in lower || "not an encrypted" in lower -> BackupErrorCode.INVALID_FORMAT
+        "5 mb" in lower || "7 mb" in lower || "too large" in lower ||
+            "exceeds 5" in lower || "exceeds 7" in lower || "envelope" in lower -> BackupErrorCode.TOO_LARGE
+        "invalid" in lower || "corrupt" in lower || "json" in lower ||
+            "empty" in lower || "payload size" in lower || "nesting" in lower ||
+            "schema" in lower || "format" in lower || "dimension" in lower -> BackupErrorCode.INVALID_FORMAT
+        else -> BackupErrorCode.GENERIC
+    }
+}

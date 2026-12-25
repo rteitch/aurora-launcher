@@ -73,8 +73,22 @@ open class WallpaperGateway(
     companion object {
         private const val MAX_SOURCE_BYTES = 20L * 1024L * 1024L
         private const val MAX_DECODE_DIMENSION = 2560
+        private const val MAX_DECODE_DIMENSION_LOW_RAM = 2048
+        private const val LOW_RAM_TOTAL_MEM_THRESHOLD_BYTES = 3L * 1024L * 1024L * 1024L
         private const val CUSTOM_WALLPAPER_PREFIX = "wallpaper_custom_"
         internal const val LIGHT_LUMINANCE_THRESHOLD = 0.22
+
+        internal fun resolveMaxDecodeDimension(
+            isLowRamDevice: Boolean,
+            totalMemBytes: Long?,
+        ): Int = if (
+            isLowRamDevice ||
+            (totalMemBytes != null && totalMemBytes in 1L..LOW_RAM_TOTAL_MEM_THRESHOLD_BYTES)
+        ) {
+            MAX_DECODE_DIMENSION_LOW_RAM
+        } else {
+            MAX_DECODE_DIMENSION
+        }
 
         private const val EXIF_ORIENTATION_NORMAL = 1
         private const val EXIF_ORIENTATION_FLIP_HORIZONTAL = 2
@@ -174,7 +188,7 @@ open class WallpaperGateway(
         withContext(dispatchers?.io ?: Dispatchers.IO) {
             val ctx = context ?: return@withContext SystemResult.Failure("No context")
             safeSystemCall {
-                val tempFile = File(ctx.cacheDir, "wallpaper_staging.tmp")
+                val tempFile = File.createTempFile("wallpaper_staging_", ".tmp", ctx.cacheDir)
                 try {
                     ctx.contentResolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(tempFile).use { output ->
@@ -192,10 +206,20 @@ open class WallpaperGateway(
                         }
                     } ?: throw IllegalArgumentException("Unable to read selected image")
 
+                    val am = ctx.getSystemService(ActivityManager::class.java)
+                    val totalMemBytes = safeSystemCall {
+                        val memInfo = ActivityManager.MemoryInfo()
+                        am?.getMemoryInfo(memInfo)
+                        memInfo.totalMem.takeIf { it > 0L }
+                    }.getOrNull()
+                    val maxDecodeDim = resolveMaxDecodeDimension(
+                        isLowRamDevice = am?.isLowRamDevice == true,
+                        totalMemBytes = totalMemBytes,
+                    )
                     val oriented = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        decodeOrientedWallpaperApi28(tempFile)
+                        decodeOrientedWallpaperApi28(tempFile, maxDecodeDim)
                     } else {
-                        decodeOrientedWallpaperLegacy(tempFile)
+                        decodeOrientedWallpaperLegacy(tempFile, maxDecodeDim)
                     }
                     val isLightBackdrop: Boolean
                     val targetName = "${CUSTOM_WALLPAPER_PREFIX}${System.currentTimeMillis()}.jpg"
@@ -236,6 +260,8 @@ open class WallpaperGateway(
             is SystemResult.Failure -> result
         }
 
+    open fun filesDirOrNull(): File? = context?.filesDir
+
     open fun deleteCustomWallpapers() {
         val ctx = context ?: return
         safeSystemCall {
@@ -254,15 +280,15 @@ open class WallpaperGateway(
     }
 
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun decodeOrientedWallpaperApi28(file: File): Bitmap {
+    private fun decodeOrientedWallpaperApi28(file: File, maxDecodeDim: Int): Bitmap {
         val source = ImageDecoder.createSource(file)
         return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             val rawW = info.size.width
             val rawH = info.size.height
             require(rawW > 0 && rawH > 0) { "Unsupported image format" }
             val maxSide = max(rawW, rawH)
-            if (maxSide > MAX_DECODE_DIMENSION) {
-                val scale = MAX_DECODE_DIMENSION.toFloat() / maxSide.toFloat()
+            if (maxSide > maxDecodeDim) {
+                val scale = maxDecodeDim.toFloat() / maxSide.toFloat()
                 decoder.setTargetSize(
                     (rawW * scale).roundToInt().coerceAtLeast(1),
                     (rawH * scale).roundToInt().coerceAtLeast(1),
@@ -274,7 +300,7 @@ open class WallpaperGateway(
         }
     }
 
-    private fun decodeOrientedWallpaperLegacy(file: File): Bitmap {
+    private fun decodeOrientedWallpaperLegacy(file: File, maxDecodeDim: Int): Bitmap {
         val exifOrientation = readLegacyExifOrientation(file.absolutePath)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -283,7 +309,7 @@ open class WallpaperGateway(
         }
 
         var sampleSize = 1
-        while (max(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > MAX_DECODE_DIMENSION) {
+        while (max(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > maxDecodeDim) {
             sampleSize *= 2
         }
 

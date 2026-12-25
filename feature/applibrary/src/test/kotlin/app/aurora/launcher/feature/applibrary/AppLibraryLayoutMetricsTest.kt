@@ -127,6 +127,11 @@ class AppLibraryLayoutMetricsTest {
         assertTrue(compactFull.size <= 16)
         assertEquals("A", compactFull.first())
         assertEquals("#", compactFull.last())
+
+        val largeFont = selectDisplayedScrubberLetters(maxHeightDp = 600, populatedLetters = allLetters, fontScale = 1.5f)
+        assertTrue(largeFont.size <= 16)
+        assertEquals("A", largeFont.first())
+        assertEquals("#", largeFont.last())
     }
 
     @Test

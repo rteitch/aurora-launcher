@@ -132,9 +132,9 @@ class OnboardingViewModel @Inject constructor(
             try {
                 val current = settingsRepository.currentSettingsOrNull()
                     ?: settingsRepository.settings.first()
-                if (current.onboardingCompleted) return@launch
-                isDefaultFlow.value = withContext(dispatchers.io) {
-                    roleGateway.isDefaultHomeLauncher()
+                if (current.onboardingCompleted) {
+                    onDone()
+                    return@launch
                 }
                 settingsRepository.updateSettings { cur ->
                     cur.copy(

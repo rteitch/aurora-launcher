@@ -65,6 +65,12 @@ class NotificationBadgeStore @Inject constructor() {
         }
     }
 
+    fun clearAll() {
+        _listenerConnected.value = false
+        _countsByPackage.value = emptyMap()
+        _listenerRevokedNoticePending.value = false
+    }
+
     fun consumeRevokedNotice() {
         _listenerRevokedNoticePending.value = false
     }

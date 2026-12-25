@@ -87,8 +87,8 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FlashlightOff
@@ -113,9 +113,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -141,6 +143,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
@@ -148,6 +151,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -169,16 +173,21 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.aurora.launcher.core.designsystem.AuroraDarkPalette
+import app.aurora.launcher.core.designsystem.AuroraLightPalette
 import app.aurora.launcher.core.designsystem.AuroraMotion
 import app.aurora.launcher.core.designsystem.AuroraRadii
 import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.AuroraTheme
 import app.aurora.launcher.core.designsystem.AuroraTypography
+import app.aurora.launcher.core.designsystem.LocalAuroraPalette
 import app.aurora.launcher.core.designsystem.LocalAuroraSystemClockBattery
 import app.aurora.launcher.core.designsystem.R as DesignR
 import app.aurora.launcher.core.designsystem.SquircleShape
 import app.aurora.launcher.core.designsystem.auroraFocusRing
 import app.aurora.launcher.core.model.AppEntry
+import app.aurora.launcher.core.model.AppWidgetId
+import app.aurora.launcher.core.model.AuroraBuiltInWidget
 import app.aurora.launcher.core.model.BuiltInWidgetKind
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.CountdownWidgetConfig
@@ -219,15 +228,16 @@ import kotlin.math.sin
 private class WidgetPlainRef<T>(var value: T)
 
 private val IosClockOrange = Color(0xFFFF9F0A)
-private val IosClockOrangeLightText = Color(0xFFB85D00)
-private val IosCalendarCoralDark = Color(0xFFFF453A)
+private val IosClockOrangeLightText = Color(0xFF9C4C00)
+private val IosCalendarCoralDark = Color(0xFFC92A2A)
+private val IosCalendarCoralDarkText = Color(0xFFFF6B63)
 private val IosCalendarCoralLight = Color(0xFFD92D20)
 private val IosBatteryGreenDark = Color(0xFF30D158)
-private val IosBatteryGreenLight = Color(0xFF1A8E3D)
+private val IosBatteryGreenLight = Color(0xFF147231)
 private val IosBatteryAmberDark = Color(0xFFFF9F0A)
-private val IosBatteryAmberLight = Color(0xFFB86600)
+private val IosBatteryAmberLight = Color(0xFF965000)
 private val IosBatteryRedDark = Color(0xFFFF453A)
-private val IosBatteryRedLight = Color(0xFFD92D20)
+private val IosBatteryRedLight = Color(0xFFC62828)
 private val IosRamCyanDark = Color(0xFF64D2FF)
 private val IosRamCyanLight = Color(0xFF0A6FB8)
 private val IosStorageTealDark = Color(0xFF32D7C0)
@@ -344,10 +354,23 @@ internal fun worldClockCityCode(zoneId: String, @Suppress("UNUSED_PARAMETER") lo
         "Australia/Sydney" -> "SYD"
         "Asia/Dubai" -> "DXB"
         "America/Los_Angeles" -> "LAX"
+        "America/Toronto" -> "YYZ"
+        "America/Chicago" -> "CHI"
         "Europe/Paris" -> "PAR"
+        "Europe/Berlin" -> "BER"
+        "Europe/Amsterdam" -> "AMS"
         "Asia/Seoul" -> "SEL"
         "Asia/Hong_Kong" -> "HKG"
+        "Asia/Taipei" -> "TPE"
+        "Asia/Shanghai" -> "SHA"
         "Asia/Jakarta" -> "JKT"
+        "Asia/Makassar" -> "UPG"
+        "Asia/Jayapura" -> "DJJ"
+        "Asia/Bangkok" -> "BKK"
+        "Asia/Manila" -> "MNL"
+        "Asia/Kuala_Lumpur" -> "KUL"
+        "Asia/Ho_Chi_Minh" -> "SGN"
+        "Asia/Kolkata", "Asia/Calcutta" -> "DEL"
         else -> {
             val tail = zoneId.substringAfterLast('/').replace("_", "")
             val letters = tail.filter { it.isLetterOrDigit() }.take(3).uppercase(Locale.US)
@@ -358,17 +381,24 @@ internal fun worldClockCityCode(zoneId: String, @Suppress("UNUSED_PARAMETER") lo
 
 internal fun isWorldClockDaytime(hour24: Int): Boolean = hour24 in 6..17
 
-internal fun formatWorldClockHourOffset(targetOffsetSeconds: Int, localOffsetSeconds: Int): String {
+internal fun formatWorldClockHourOffset(
+    targetOffsetSeconds: Int,
+    localOffsetSeconds: Int,
+    hourFormatPattern: String = "%+dh",
+    locale: Locale = Locale.US,
+): String {
     val diffMinutes = (targetOffsetSeconds - localOffsetSeconds) / 60
-    if (diffMinutes == 0) return "+0h"
+    if (diffMinutes == 0) return String.format(locale, hourFormatPattern, 0)
     val sign = if (diffMinutes > 0) "+" else "-"
     val absMinutes = abs(diffMinutes)
     val hours = absMinutes / 60
     val remMinutes = absMinutes % 60
+    val signedHours = if (diffMinutes > 0) hours else -hours
+    val unit = hourFormatPattern.removePrefix("%+d").ifEmpty { "h" }
     return when {
-        remMinutes == 0 -> "$sign${hours}h"
-        remMinutes == 30 -> "$sign${hours}.5h"
-        else -> "$sign${hours}h${remMinutes}m"
+        remMinutes == 0 -> String.format(locale, hourFormatPattern, signedHours)
+        remMinutes == 30 -> "$sign${hours}.5$unit"
+        else -> "$sign${hours}${unit}${remMinutes}m"
     }
 }
 
@@ -377,6 +407,140 @@ internal fun computeFocusTimerRemainingSeconds(endElapsedRealtimeMs: Long, nowEl
 
 internal fun computeFocusTimerEndElapsedRealtimeMs(nowElapsedRealtimeMs: Long, remainingSeconds: Int): Long =
     nowElapsedRealtimeMs + remainingSeconds.coerceAtLeast(0) * 1000L
+
+internal data class FocusTimerPersistedState(
+    val totalMinutes: Int = 25,
+    val remainingSeconds: Int = 25 * 60,
+    val isRunning: Boolean = false,
+    val endWallClockMs: Long = 0L,
+)
+
+internal fun computeFocusTimerEndWallClockMs(nowWallClockMs: Long, remainingSeconds: Int): Long =
+    nowWallClockMs + remainingSeconds.coerceAtLeast(0) * 1000L
+
+internal fun computeFocusTimerRemainingSecondsWallClock(endWallClockMs: Long, nowWallClockMs: Long): Int =
+    ceil((endWallClockMs - nowWallClockMs) / 1000.0).toInt().coerceAtLeast(0)
+
+internal fun reconcilePersistedFocusTimer(
+    state: FocusTimerPersistedState,
+    nowWallClockMs: Long,
+): Pair<FocusTimerPersistedState, Boolean> {
+    if (!state.isRunning || state.endWallClockMs <= 0L) {
+        return state to false
+    }
+    val maxSeconds = state.totalMinutes.coerceIn(1, 180) * 60
+    val rawRecomputed = computeFocusTimerRemainingSecondsWallClock(state.endWallClockMs, nowWallClockMs)
+    return when {
+        rawRecomputed <= 0 -> {
+            state.copy(remainingSeconds = 0, isRunning = false, endWallClockMs = 0L) to true
+        }
+        rawRecomputed > maxSeconds -> {
+            val rebasedDeadlineMs = computeFocusTimerEndWallClockMs(nowWallClockMs, maxSeconds)
+            state.copy(remainingSeconds = maxSeconds, endWallClockMs = rebasedDeadlineMs) to false
+        }
+        else -> {
+            state.copy(remainingSeconds = rawRecomputed) to false
+        }
+    }
+}
+
+internal interface FocusTimerPrefsStore {
+    fun contains(key: String): Boolean
+    fun getInt(key: String, defaultValue: Int): Int
+    fun getBoolean(key: String, defaultValue: Boolean): Boolean
+    fun getLong(key: String, defaultValue: Long): Long
+    fun putState(prefix: String, state: FocusTimerPersistedState)
+    fun removePrefix(prefix: String)
+    fun clear()
+}
+
+private class SharedPreferencesFocusTimerStore(
+    private val context: Context,
+) : FocusTimerPrefsStore {
+    private val prefs by lazy {
+        context.getSharedPreferences(FocusTimerPersistence.PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    override fun contains(key: String): Boolean = prefs.contains(key)
+    override fun getInt(key: String, defaultValue: Int): Int = prefs.getInt(key, defaultValue)
+    override fun getBoolean(key: String, defaultValue: Boolean): Boolean = prefs.getBoolean(key, defaultValue)
+    override fun getLong(key: String, defaultValue: Long): Long = prefs.getLong(key, defaultValue)
+
+    override fun putState(prefix: String, state: FocusTimerPersistedState) {
+        prefs.edit()
+            .putInt("${prefix}totalMinutes", state.totalMinutes)
+            .putInt("${prefix}remainingSeconds", state.remainingSeconds)
+            .putBoolean("${prefix}isRunning", state.isRunning)
+            .putLong("${prefix}endWallClockMs", state.endWallClockMs)
+            .apply()
+    }
+
+    override fun removePrefix(prefix: String) {
+        prefs.edit()
+            .remove("${prefix}totalMinutes")
+            .remove("${prefix}remainingSeconds")
+            .remove("${prefix}isRunning")
+            .remove("${prefix}endWallClockMs")
+            .apply()
+    }
+
+    override fun clear() {
+        prefs.edit().clear().apply()
+    }
+}
+
+object FocusTimerPersistence {
+    const val PREFS_NAME = "aurora_focus_timers"
+
+    private fun keyPrefix(widgetId: Int): String = "timer_${widgetId}_"
+
+    internal fun loadFromStore(store: FocusTimerPrefsStore, widgetId: Int): FocusTimerPersistedState? {
+        if (!AuroraBuiltInWidget.isBuiltInId(AppWidgetId(widgetId))) return null
+        val prefix = keyPrefix(widgetId)
+        if (!store.contains("${prefix}totalMinutes")) return null
+        val totalMinutes = store.getInt("${prefix}totalMinutes", 25).coerceIn(1, 180)
+        val remainingSeconds = store.getInt("${prefix}remainingSeconds", totalMinutes * 60)
+            .coerceIn(0, totalMinutes * 60)
+        val isRunning = store.getBoolean("${prefix}isRunning", false)
+        val endWallClockMs = store.getLong("${prefix}endWallClockMs", 0L)
+        return FocusTimerPersistedState(
+            totalMinutes = totalMinutes,
+            remainingSeconds = remainingSeconds,
+            isRunning = isRunning,
+            endWallClockMs = endWallClockMs,
+        )
+    }
+
+    internal fun saveToStore(store: FocusTimerPrefsStore, widgetId: Int, state: FocusTimerPersistedState) {
+        if (!AuroraBuiltInWidget.isBuiltInId(AppWidgetId(widgetId))) return
+        store.putState(keyPrefix(widgetId), state)
+    }
+
+    internal fun removeFromStore(store: FocusTimerPrefsStore, widgetId: Int) {
+        if (!AuroraBuiltInWidget.isBuiltInId(AppWidgetId(widgetId))) return
+        store.removePrefix(keyPrefix(widgetId))
+    }
+
+    internal fun clearAllInStore(store: FocusTimerPrefsStore) {
+        store.clear()
+    }
+
+    internal fun load(context: Context, widgetId: Int): FocusTimerPersistedState? = runCatching {
+        loadFromStore(SharedPreferencesFocusTimerStore(context), widgetId)
+    }.getOrNull()
+
+    internal fun save(context: Context, widgetId: Int, state: FocusTimerPersistedState) {
+        runCatching { saveToStore(SharedPreferencesFocusTimerStore(context), widgetId, state) }
+    }
+
+    fun remove(context: Context, widgetId: Int) {
+        runCatching { removeFromStore(SharedPreferencesFocusTimerStore(context), widgetId) }
+    }
+
+    fun clearAll(context: Context) {
+        runCatching { clearAllInStore(SharedPreferencesFocusTimerStore(context)) }
+    }
+}
 
 internal fun narrowWeekdayHeadersSundayFirst(locale: Locale): List<String> =
     listOf(
@@ -453,6 +617,8 @@ internal fun computePhotoInSampleSize(
     return sample
 }
 
+val LocalWidgetIsLightChrome = compositionLocalOf<Boolean?> { null }
+
 @Composable
 internal fun IosBuiltInWidgetSurface(
     kind: BuiltInWidgetKind,
@@ -479,124 +645,136 @@ internal fun IosBuiltInWidgetSurface(
     onUpdateCountdownWidget: (CountdownWidgetConfig) -> Unit = {},
     onUpdatePhotoWidget: (PhotoWidgetConfig) -> Unit = {},
     onShowMessage: (String) -> Unit = {},
+    appWidgetId: Int = 0,
 ) {
-    when (kind) {
-        BuiltInWidgetKind.IOS_CLOCK -> IosClockWidget(
-            spanX = spanX,
-            spanY = spanY,
-            isEditMode = isEditMode,
-            isPreview = isPreview,
-            onLongClick = onLongClick,
-            modifier = modifier,
-        )
+    val lightChromeOverride = if (isPreview) null else LocalWidgetIsLightChrome.current
+    val currentPalette = AuroraTheme.palette
+    val resolvedPalette = when {
+        lightChromeOverride == true && currentPalette.isDark -> AuroraLightPalette
+        lightChromeOverride == false && !currentPalette.isDark -> AuroraDarkPalette
+        else -> currentPalette
+    }
+    CompositionLocalProvider(LocalAuroraPalette provides resolvedPalette) {
+        when (kind) {
+            BuiltInWidgetKind.IOS_CLOCK -> IosClockWidget(
+                spanX = spanX,
+                spanY = spanY,
+                isEditMode = isEditMode,
+                isPreview = isPreview,
+                onLongClick = onLongClick,
+                modifier = modifier,
+            )
 
-        BuiltInWidgetKind.IOS_CALENDAR -> IosCalendarWidget(
-            spanX = spanX,
-            spanY = spanY,
-            isEditMode = isEditMode,
-            isPreview = isPreview,
-            onLongClick = onLongClick,
-            modifier = modifier,
-        )
+            BuiltInWidgetKind.IOS_CALENDAR -> IosCalendarWidget(
+                spanX = spanX,
+                spanY = spanY,
+                isEditMode = isEditMode,
+                isPreview = isPreview,
+                onLongClick = onLongClick,
+                modifier = modifier,
+            )
 
-        BuiltInWidgetKind.IOS_BATTERIES -> IosBatteriesWidget(
-            spanX = spanX,
-            spanY = spanY,
-            isEditMode = isEditMode,
-            isPreview = isPreview,
-            onLongClick = onLongClick,
-            modifier = modifier,
-        )
+            BuiltInWidgetKind.IOS_BATTERIES -> IosBatteriesWidget(
+                spanX = spanX,
+                spanY = spanY,
+                isEditMode = isEditMode,
+                isPreview = isPreview,
+                onLongClick = onLongClick,
+                modifier = modifier,
+            )
 
-        BuiltInWidgetKind.IOS_APP_SUGGESTIONS -> IosAppSuggestionsWidget(
-            spanX = spanX,
-            spanY = spanY,
-            isEditMode = isEditMode,
-            isPreview = isPreview,
-            suggestedApps = suggestedApps,
-            iconLoader = iconLoader,
-            iconPackPackage = iconPackPackage,
-            iconOverrides = iconOverrides,
-            customAppLabels = customAppLabels,
-            onLaunchApp = onLaunchApp,
-            onLongClick = onLongClick,
-            modifier = modifier,
-        )
+            BuiltInWidgetKind.IOS_APP_SUGGESTIONS -> IosAppSuggestionsWidget(
+                spanX = spanX,
+                spanY = spanY,
+                isEditMode = isEditMode,
+                isPreview = isPreview,
+                suggestedApps = suggestedApps,
+                iconLoader = iconLoader,
+                iconPackPackage = iconPackPackage,
+                iconOverrides = iconOverrides,
+                customAppLabels = customAppLabels,
+                onLaunchApp = onLaunchApp,
+                onLongClick = onLongClick,
+                modifier = modifier,
+            )
 
-        BuiltInWidgetKind.IOS_NOTES -> IosNotesWidget(
-            spanX = spanX,
-            spanY = spanY,
-            isEditMode = isEditMode,
-            isPreview = isPreview,
-            quickNotes = quickNotes,
-            onToggleQuickNote = onToggleQuickNote,
-            onAddQuickNote = onAddQuickNote,
-            onDeleteQuickNote = onDeleteQuickNote,
-            onLongClick = onLongClick,
-            modifier = modifier,
-        )
+            BuiltInWidgetKind.IOS_NOTES -> IosNotesWidget(
+                spanX = spanX,
+                spanY = spanY,
+                isEditMode = isEditMode,
+                isPreview = isPreview,
+                quickNotes = quickNotes,
+                onToggleQuickNote = onToggleQuickNote,
+                onAddQuickNote = onAddQuickNote,
+                onDeleteQuickNote = onDeleteQuickNote,
+                onLongClick = onLongClick,
+                modifier = modifier,
+            )
 
-        BuiltInWidgetKind.IOS_WORLD_CLOCK -> IosWorldClockWidget(
-            spanX = spanX,
-            spanY = spanY,
-            isEditMode = isEditMode,
-            isPreview = isPreview,
-            worldClockZones = worldClockZones,
-            onUpdateWorldClockZones = onUpdateWorldClockZones,
-            onLongClick = onLongClick,
-            modifier = modifier,
-        )
+            BuiltInWidgetKind.IOS_WORLD_CLOCK -> IosWorldClockWidget(
+                spanX = spanX,
+                spanY = spanY,
+                isEditMode = isEditMode,
+                isPreview = isPreview,
+                worldClockZones = worldClockZones,
+                onUpdateWorldClockZones = onUpdateWorldClockZones,
+                onLongClick = onLongClick,
+                modifier = modifier,
+            )
 
-        BuiltInWidgetKind.IOS_PHOTOS -> IosPhotosWidget(
-            spanX = spanX,
-            spanY = spanY,
-            isEditMode = isEditMode,
-            isPreview = isPreview,
-            photoWidget = photoWidget,
-            onUpdatePhotoWidget = onUpdatePhotoWidget,
-            onShowMessage = onShowMessage,
-            onLongClick = onLongClick,
-            modifier = modifier,
-        )
+            BuiltInWidgetKind.IOS_PHOTOS -> IosPhotosWidget(
+                spanX = spanX,
+                spanY = spanY,
+                isEditMode = isEditMode,
+                isPreview = isPreview,
+                photoWidget = photoWidget,
+                onUpdatePhotoWidget = onUpdatePhotoWidget,
+                onShowMessage = onShowMessage,
+                onLongClick = onLongClick,
+                modifier = modifier,
+            )
 
-        BuiltInWidgetKind.IOS_MEDIA_CONTROLS -> IosMediaControlsWidget(
-            spanX = spanX,
-            spanY = spanY,
-            isEditMode = isEditMode,
-            isPreview = isPreview,
-            onLongClick = onLongClick,
-            modifier = modifier,
-        )
+            BuiltInWidgetKind.IOS_MEDIA_CONTROLS -> IosMediaControlsWidget(
+                spanX = spanX,
+                spanY = spanY,
+                isEditMode = isEditMode,
+                isPreview = isPreview,
+                onLongClick = onLongClick,
+                modifier = modifier,
+            )
 
-        BuiltInWidgetKind.IOS_FOCUS_TIMER -> IosFocusTimerWidget(
-            spanX = spanX,
-            spanY = spanY,
-            isEditMode = isEditMode,
-            isPreview = isPreview,
-            onLongClick = onLongClick,
-            modifier = modifier,
-        )
+            BuiltInWidgetKind.IOS_FOCUS_TIMER -> IosFocusTimerWidget(
+                spanX = spanX,
+                spanY = spanY,
+                isEditMode = isEditMode,
+                isPreview = isPreview,
+                appWidgetId = appWidgetId,
+                onShowMessage = onShowMessage,
+                onLongClick = onLongClick,
+                modifier = modifier,
+            )
 
-        BuiltInWidgetKind.IOS_COUNTDOWN -> IosCountdownWidget(
-            spanX = spanX,
-            spanY = spanY,
-            isEditMode = isEditMode,
-            isPreview = isPreview,
-            countdownWidget = countdownWidget,
-            onUpdateCountdownWidget = onUpdateCountdownWidget,
-            onLongClick = onLongClick,
-            modifier = modifier,
-        )
+            BuiltInWidgetKind.IOS_COUNTDOWN -> IosCountdownWidget(
+                spanX = spanX,
+                spanY = spanY,
+                isEditMode = isEditMode,
+                isPreview = isPreview,
+                countdownWidget = countdownWidget,
+                onUpdateCountdownWidget = onUpdateCountdownWidget,
+                onLongClick = onLongClick,
+                modifier = modifier,
+            )
 
-        BuiltInWidgetKind.IOS_SHORTCUTS -> IosShortcutsWidget(
-            spanX = spanX,
-            spanY = spanY,
-            isEditMode = isEditMode,
-            isPreview = isPreview,
-            onShowMessage = onShowMessage,
-            onLongClick = onLongClick,
-            modifier = modifier,
-        )
+            BuiltInWidgetKind.IOS_SHORTCUTS -> IosShortcutsWidget(
+                spanX = spanX,
+                spanY = spanY,
+                isEditMode = isEditMode,
+                isPreview = isPreview,
+                onShowMessage = onShowMessage,
+                onLongClick = onLongClick,
+                modifier = modifier,
+            )
+        }
     }
 }
 
@@ -709,10 +887,6 @@ private fun IosWidgetCardShell(
         content = content,
     )
 }
-
-// ============================================================================
-// 1. iOS CLOCK WIDGET (2x2 & 4x2)
-// ============================================================================
 
 @Immutable
 private data class IosClockSnapshot(
@@ -938,12 +1112,14 @@ fun IosClockWidget(
                     )
                 }
             } else {
+                val fontScale = LocalConfiguration.current.fontScale.coerceIn(0.85f, 2.0f)
                 val dialSize = minOf(availH, availW * 0.44f)
-                val timeFontSp = when {
-                    availH < 86.dp -> 20.sp
-                    availH < 120.dp -> 26.sp
-                    else -> 32.sp
+                val baseTimeSp = when {
+                    availH < 86.dp -> 20f
+                    availH < 120.dp -> 26f
+                    else -> 32f
                 }
+                val timeFontSp = (baseTimeSp / max(1f, fontScale * 0.85f)).coerceAtLeast(15f).sp
                 val dateFontSp = if (availH < 86.dp) 10.sp else 12.5.sp
                 val tzFontSp = if (availH < 86.dp) 9.sp else 11.sp
                 val tzColor = if (palette.isDark) IosClockOrange else IosClockOrangeLightText
@@ -989,8 +1165,7 @@ fun IosClockWidget(
                             ),
                             color = palette.onSurface,
                             maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Clip,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.height(if (isPreview) 1.dp else 3.dp))
                         Text(
@@ -1023,7 +1198,7 @@ private fun IosAnalogClockFace(
     val dialFill = if (isDark) Color(0xFF0A0D13) else Color(0xFFFFFFFF)
     val dialRing = if (isDark) Color.White.copy(alpha = 0.14f) else Color(0x2411161F)
     val majorTickColor = if (isDark) Color(0xFFF4F6FA) else Color(0xFF141A24)
-    val minorTickColor = if (isDark) Color(0xFF5D697D) else Color(0xFFA7B0BE)
+    val minorTickColor = if (isDark) Color(0xFF68758A) else Color(0xFF7C8798)
     val handColor = if (isDark) Color(0xFFF6F8FC) else Color(0xFF141A24)
 
     val numeralStyle = remember(isDark, compactNumerals) {
@@ -1097,7 +1272,6 @@ private fun IosAnalogClockFace(
             }
         }
 
-        // Hour hand
         val hourRad = (hourAngleDeg - 90.0) * (PI / 180.0)
         val hourCos = cos(hourRad).toFloat()
         val hourSin = sin(hourRad).toFloat()
@@ -1111,7 +1285,6 @@ private fun IosAnalogClockFace(
             cap = StrokeCap.Round,
         )
 
-        // Minute hand
         val minRad = (minuteAngleDeg - 90.0) * (PI / 180.0)
         val minCos = cos(minRad).toFloat()
         val minSin = sin(minRad).toFloat()
@@ -1125,16 +1298,11 @@ private fun IosAnalogClockFace(
             cap = StrokeCap.Round,
         )
 
-        // Iconic iOS orange center accent cap
         val outerCapRadius = (radius * 0.085f).coerceIn(2.4f, 6f)
         drawCircle(color = IosClockOrange, radius = outerCapRadius, center = center)
         drawCircle(color = dialFill, radius = outerCapRadius * 0.36f, center = center)
     }
 }
-
-// ============================================================================
-// 2. iOS CALENDAR WIDGET (2x2, 4x2, 4x4)
-// ============================================================================
 
 @Composable
 private fun rememberIosCalendarDate(
@@ -1299,19 +1467,20 @@ fun IosCalendarWidget(
     val palette = AuroraTheme.palette
     val today = rememberIosCalendarDate(context = context, isPreview = isPreview)
     val locale = Locale.getDefault()
-    val coralAccent = if (palette.isDark) IosCalendarCoralDark else IosCalendarCoralLight
+    val coralTodayFill = if (palette.isDark) IosCalendarCoralDark else IosCalendarCoralLight
+    val coralTextAccent = if (palette.isDark) IosCalendarCoralDarkText else IosCalendarCoralLight
 
-    val weekdayFullUpper = remember(today, locale) {
-        today.format(DateTimeFormatter.ofPattern("EEEE", locale)).uppercase(locale)
+    val weekdayFull = remember(today, locale) {
+        today.format(DateTimeFormatter.ofPattern("EEEE", locale))
     }
-    val weekdayShortUpper = remember(today, locale) {
-        today.format(DateTimeFormatter.ofPattern("EEE", locale)).uppercase(locale)
+    val weekdayShort = remember(today, locale) {
+        today.format(DateTimeFormatter.ofPattern("EEE", locale))
     }
     val monthYearLabel = remember(today, locale) {
         today.format(DateTimeFormatter.ofPattern("MMM yyyy", locale))
     }
-    val monthFullUpper = remember(today, locale) {
-        today.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale)).uppercase(locale)
+    val monthFullLabel = remember(today, locale) {
+        today.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale))
     }
     val weekNumber = remember(today) { today.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR) }
     val yearMonth = remember(today) { YearMonth.from(today) }
@@ -1322,6 +1491,8 @@ fun IosCalendarWidget(
     val weekCaption = stringResource(R.string.ios_widget_calendar_week, weekNumber)
     val cdText = stringResource(R.string.ios_widget_calendar_cd, fullDateSpoken)
 
+    val isWide = spanX >= 3
+    val isTall = spanY >= 3
     IosWidgetCardShell(
         isEditMode = isEditMode,
         isPreview = isPreview,
@@ -1333,14 +1504,18 @@ fun IosCalendarWidget(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(if (isPreview) 8.dp else 14.dp),
+                .padding(
+                    horizontal = when {
+                        isPreview -> 8.dp
+                        isWide -> 14.dp
+                        else -> 12.dp
+                    },
+                    vertical = if (isPreview) 8.dp else 12.dp,
+                ),
         ) {
             val availH = maxHeight
-            val isWide = spanX >= 3
-            val isTall = spanY >= 3
             when {
                 !isWide -> {
-                    // 2x2 Iconic iOS Calendar square card
                     val dayFontSp = when {
                         availH < 92.dp -> 28.sp
                         availH < 126.dp -> 38.sp
@@ -1352,13 +1527,13 @@ fun IosCalendarWidget(
                     ) {
                         Column {
                             Text(
-                                text = weekdayFullUpper,
+                                text = weekdayFull,
                                 style = AuroraTypography.labelSmall.copy(
-                                    fontSize = if (isPreview) 8.5.sp else 11.sp,
+                                    fontSize = if (isPreview) 8.5.sp else 11.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.5.sp,
+                                    letterSpacing = 0.sp,
                                 ),
-                                color = coralAccent,
+                                color = coralTextAccent,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1410,7 +1585,6 @@ fun IosCalendarWidget(
                 }
 
                 !isTall -> {
-                    // 4x2 Split iOS Calendar: left date hero + right live 7-column month grid
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(if (isPreview) 6.dp else 10.dp),
@@ -1424,13 +1598,13 @@ fun IosCalendarWidget(
                         ) {
                             Column {
                                 Text(
-                                    text = if (isPreview) weekdayShortUpper else weekdayFullUpper,
+                                    text = if (isPreview) weekdayShort else weekdayFull,
                                     style = AuroraTypography.labelSmall.copy(
-                                        fontSize = if (isPreview) 8.sp else 10.5.sp,
+                                        fontSize = if (isPreview) 8.sp else 11.sp,
                                         fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.4.sp,
+                                        letterSpacing = 0.sp,
                                     ),
-                                    color = coralAccent,
+                                    color = coralTextAccent,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1479,7 +1653,8 @@ fun IosCalendarWidget(
                         IosCalendarMonthGrid(
                             cells = monthCells,
                             todayDayOfMonth = today.dayOfMonth,
-                            coralAccent = coralAccent,
+                            todayFillColor = coralTodayFill,
+                            weekendTextColor = coralTextAccent,
                             compact = isPreview || availH < 130.dp,
                             modifier = Modifier
                                 .weight(0.65f)
@@ -1489,7 +1664,6 @@ fun IosCalendarWidget(
                 }
 
                 else -> {
-                    // 4x4 Large iOS Calendar: editorial header + spacious 7-column month grid
                     Column(
                         verticalArrangement = Arrangement.spacedBy(if (isPreview) 4.dp else 10.dp),
                         modifier = Modifier.fillMaxSize(),
@@ -1501,19 +1675,19 @@ fun IosCalendarWidget(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = monthFullUpper,
+                                    text = monthFullLabel,
                                     style = AuroraTypography.labelMedium.copy(
                                         fontSize = if (isPreview) 8.5.sp else 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.5.sp,
+                                        letterSpacing = 0.sp,
                                     ),
-                                    color = coralAccent,
+                                    color = coralTextAccent,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (!isPreview) {
                                     Text(
-                                        text = "$weekdayFullUpper ${today.dayOfMonth}",
+                                        text = "$weekdayFull ${today.dayOfMonth}",
                                         style = AuroraTypography.titleLarge.copy(
                                             fontWeight = FontWeight.Bold,
                                             fontFeatureSettings = "tnum",
@@ -1544,7 +1718,8 @@ fun IosCalendarWidget(
                         IosCalendarMonthGrid(
                             cells = monthCells,
                             todayDayOfMonth = today.dayOfMonth,
-                            coralAccent = coralAccent,
+                            todayFillColor = coralTodayFill,
+                            weekendTextColor = coralTextAccent,
                             compact = isPreview,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1561,7 +1736,8 @@ fun IosCalendarWidget(
 private fun IosCalendarMonthGrid(
     cells: List<Int?>,
     todayDayOfMonth: Int,
-    coralAccent: Color,
+    todayFillColor: Color,
+    weekendTextColor: Color,
     compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -1607,7 +1783,7 @@ private fun IosCalendarMonthGrid(
                                 lineHeight = (headerSp.value * 1.05f).sp,
                                 fontWeight = FontWeight.Bold,
                             ),
-                            color = if (isWeekend) coralAccent.copy(alpha = 0.85f) else palette.onSurfaceSecondary,
+                            color = if (isWeekend) weekendTextColor else palette.onSurfaceSecondary,
                             maxLines = 1,
                         )
                     }
@@ -1638,7 +1814,7 @@ private fun IosCalendarMonthGrid(
                                             if (isToday) {
                                                 Modifier
                                                     .clip(CircleShape)
-                                                    .background(coralAccent)
+                                                    .background(todayFillColor)
                                             } else {
                                                 Modifier
                                             },
@@ -1670,19 +1846,15 @@ private fun IosCalendarMonthGrid(
     }
 }
 
-// ============================================================================
-// 3. iOS BATTERIES & DEVICE WIDGET (2x2 & 4x2)
-// ============================================================================
-
 @Immutable
 private data class IosDeviceTelemetry(
     val batteryPercent: Int? = null,
     val isCharging: Boolean = false,
     val isFull: Boolean = false,
     val ramFreeFraction: Float = 0f,
-    val ramFreeLabel: String = "--",
+    val ramFreeLabel: String = "-",
     val storageFreeFraction: Float = 0f,
-    val storageFreeLabel: String = "--",
+    val storageFreeLabel: String = "-",
     val memoryReady: Boolean = false,
 )
 
@@ -1710,7 +1882,7 @@ private fun readMemoryAndStorageOffMain(context: Context): Triple<Float, String,
     val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
     val memInfo = ActivityManager.MemoryInfo()
     var ramFraction = 0f
-    var ramLabel = "--"
+    var ramLabel = "-"
     if (am != null) {
         runCatching {
             am.getMemoryInfo(memInfo)
@@ -1722,7 +1894,7 @@ private fun readMemoryAndStorageOffMain(context: Context): Triple<Float, String,
     }
 
     var storageFraction = 0f
-    var storageLabel = "--"
+    var storageLabel = "-"
     runCatching {
         val statFs = StatFs(Environment.getDataDirectory().path)
         val total = statFs.totalBytes
@@ -1901,7 +2073,7 @@ fun IosBatteriesWidget(
     val resolvedBatteryPct = telemetry.batteryPercent
     val batteryColor = batteryRingColor(resolvedBatteryPct ?: 50, palette.isDark)
     val batteryProgress = (resolvedBatteryPct ?: 0) / 100f
-    val batteryReadout = resolvedBatteryPct?.let { "$it%" } ?: "--"
+    val batteryReadout = resolvedBatteryPct?.let { "$it%" } ?: "-"
     val ramColor = if (palette.isDark) IosRamCyanDark else IosRamCyanLight
     val storageColor = if (palette.isDark) IosStorageTealDark else IosStorageTealLight
 
@@ -1910,11 +2082,19 @@ fun IosBatteriesWidget(
         telemetry.isCharging -> stringResource(R.string.ios_widget_battery_charging)
         else -> stringResource(R.string.ios_widget_battery_on_battery)
     }
-    val cdText = stringResource(
-        R.string.ios_widget_batteries_cd,
-        resolvedBatteryPct ?: 0,
-        batteryStatusText,
-    )
+    val cdText = if (resolvedBatteryPct != null) {
+        stringResource(
+            R.string.ios_widget_batteries_cd,
+            resolvedBatteryPct,
+            batteryStatusText,
+        )
+    } else {
+        stringResource(
+            DesignR.string.a11y_label_pair,
+            stringResource(R.string.ios_widget_batteries_title),
+            stringResource(DesignR.string.ios_widget_battery_reading),
+        )
+    }
 
     IosWidgetCardShell(
         isEditMode = isEditMode,
@@ -2155,7 +2335,7 @@ private fun IosTelemetryRing(
             )
             if (showChargingBolt) {
                 Icon(
-                    imageVector = Icons.Rounded.Bolt,
+                    imageVector = Icons.Rounded.BatteryChargingFull,
                     contentDescription = null,
                     tint = ringColor,
                     modifier = Modifier.size((iconSize * 0.72f).coerceAtLeast(10.dp)),
@@ -2164,10 +2344,6 @@ private fun IosTelemetryRing(
         }
     }
 }
-
-// ============================================================================
-// 4. iOS APP SUGGESTIONS WIDGET (4x2 & 4x4)
-// ============================================================================
 
 @Composable
 fun IosAppSuggestionsWidget(
@@ -2470,10 +2646,6 @@ private fun IosSuggestedAppTile(
     }
 }
 
-// ============================================================================
-// 5. iOS QUICK NOTES WIDGET (2x2, 4x2, 4x4)
-// ============================================================================
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun IosNotesWidget(
@@ -2498,7 +2670,7 @@ fun IosNotesWidget(
         }
     }
     val ruleColor = if (palette.isDark) Color.White.copy(alpha = 0.10f) else Color(0xFF11161F).copy(alpha = 0.10f)
-    val checkGold = if (palette.isDark) Color(0xFFF2B705) else Color(0xFFB57C00)
+    val checkGold = if (palette.isDark) Color(0xFFF2B705) else Color(0xFF8F6000)
     val titleText = stringResource(R.string.ios_widget_notes_title)
     val addNoteCd = stringResource(R.string.ios_widget_notes_add_cd)
 
@@ -2523,7 +2695,6 @@ fun IosNotesWidget(
         modifier = modifier,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Iconic iOS Notes warm amber header strip
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2574,7 +2745,6 @@ fun IosNotesWidget(
                 }
             }
 
-            // Clean ruled notes body
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2601,7 +2771,11 @@ fun IosNotesWidget(
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         Text(
-                            text = stringResource(R.string.ios_widget_notes_empty_hint),
+                            text = if (isPreview) {
+                                stringResource(DesignR.string.ios_widget_notes_preview_short)
+                            } else {
+                                stringResource(R.string.ios_widget_notes_empty_hint)
+                            },
                             style = AuroraTypography.bodySmall.copy(
                                 fontSize = if (isPreview) 8.5.sp else 11.5.sp,
                             ),
@@ -2746,7 +2920,7 @@ private fun IosNoteRowItem(
                 Icon(
                     imageVector = Icons.Outlined.Check,
                     contentDescription = null,
-                    tint = IosNotesHeaderInk,
+                    tint = if (palette.isDark) IosNotesHeaderInk else Color.White,
                     modifier = Modifier.size(if (compact) 8.dp else 12.dp),
                 )
             }
@@ -2758,7 +2932,7 @@ private fun IosNoteRowItem(
                 lineHeight = if (compact) 10.sp else 15.sp,
                 textDecoration = if (note.completed) TextDecoration.LineThrough else TextDecoration.None,
             ),
-            color = if (note.completed) palette.onSurfaceSecondary.copy(alpha = 0.75f) else palette.onSurface,
+            color = if (note.completed) palette.onSurfaceSecondary else palette.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -2780,7 +2954,7 @@ private fun IosQuickNotesDialog(
         configuration.screenHeightDp < 500
     val maxListHeight = (configuration.screenHeightDp * 0.42f).coerceIn(120f, 320f).dp
     var draftText by rememberSaveable { mutableStateOf("") }
-    val checkGold = if (palette.isDark) Color(0xFFF2B705) else Color(0xFFB57C00)
+    val checkGold = if (palette.isDark) Color(0xFFF2B705) else Color(0xFF8F6000)
     val deleteCd = stringResource(R.string.ios_widget_notes_delete_cd)
     val completedCount = remember(quickNotes) { quickNotes.count { it.completed } }
 
@@ -2854,7 +3028,9 @@ private fun IosQuickNotesDialog(
                             unfocusedTextColor = palette.onSurface,
                             cursorColor = palette.accent,
                         ),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                     )
                     Button(
                         onClick = { submitDraft() },
@@ -2921,7 +3097,7 @@ private fun IosQuickNotesDialog(
                                         Icon(
                                             imageVector = Icons.Outlined.Check,
                                             contentDescription = null,
-                                            tint = IosNotesHeaderInk,
+                                            tint = if (palette.isDark) IosNotesHeaderInk else Color.White,
                                             modifier = Modifier.size(13.dp),
                                         )
                                     }
@@ -2968,7 +3144,13 @@ private fun IosQuickNotesDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(AuroraRadii.input),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+            ) {
                 Text(
                     text = stringResource(DesignR.string.action_done),
                     color = palette.accent,
@@ -2978,10 +3160,6 @@ private fun IosQuickNotesDialog(
         },
     )
 }
-
-// ============================================================================
-// 6. iOS WORLD CLOCK WIDGET (2x2 & 4x2)
-// ============================================================================
 
 @Composable
 private fun rememberIosWorldClockNow(
@@ -3105,10 +3283,11 @@ fun IosWorldClockWidget(
     val meridiemFormatter = remember(locale) { DateTimeFormatter.ofPattern("a", locale) }
     val localZoneId = now.zone.id
     val localOffsetSeconds = now.offset.totalSeconds
+    val offsetHoursFormat = stringResource(DesignR.string.ios_widget_world_clock_offset_hours)
     val zoneIds = remember(worldClockZones, localZoneId) {
         resolveWorldClockZoneIds(worldClockZones, localZoneId)
     }
-    val citySlots = remember(now, zoneIds, timeFormatter, meridiemFormatter, is24Hour) {
+    val citySlots = remember(now, zoneIds, timeFormatter, meridiemFormatter, is24Hour, offsetHoursFormat, locale) {
         zoneIds.map { id ->
             val zoned = runCatching { now.withZoneSameInstant(ZoneId.of(id)) }.getOrDefault(now)
             WorldClockCitySlot(
@@ -3119,20 +3298,26 @@ fun IosWorldClockWidget(
                 isDaytime = isWorldClockDaytime(zoned.hour),
                 formattedDigital = zoned.format(timeFormatter),
                 meridiem = if (is24Hour) "" else zoned.format(meridiemFormatter).uppercase(locale),
-                offsetLabel = formatWorldClockHourOffset(zoned.offset.totalSeconds, localOffsetSeconds),
+                offsetLabel = formatWorldClockHourOffset(
+                    targetOffsetSeconds = zoned.offset.totalSeconds,
+                    localOffsetSeconds = localOffsetSeconds,
+                    hourFormatPattern = offsetHoursFormat,
+                    locale = locale,
+                ),
             )
         }
     }
 
     var showCityDialog by remember { mutableStateOf(false) }
     val isWide = spanX >= 3
+    val fontScale = LocalConfiguration.current.fontScale.coerceIn(0.85f, 2.0f)
     val titleText = stringResource(DesignR.string.ios_widget_world_clock_title)
     val localLabel = stringResource(DesignR.string.ios_widget_world_clock_local)
 
     IosWidgetCardShell(
         isEditMode = isEditMode,
         isPreview = isPreview,
-        contentDescriptionText = "$titleText, $localLabel",
+        contentDescriptionText = stringResource(DesignR.string.a11y_label_pair, titleText, localLabel),
         onClick = { showCityDialog = true },
         onLongClick = onLongClick,
         modifier = modifier,
@@ -3193,7 +3378,6 @@ fun IosWorldClockWidget(
                                     palette.onSurfaceSecondary
                                 },
                                 maxLines = 1,
-                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -3204,7 +3388,8 @@ fun IosWorldClockWidget(
                 val dialSize = minOf(availH * 0.34f, availW * 0.28f).coerceIn(22.dp, 46.dp)
                 val codeSp = if (isTightSquare) 9.sp else 12.sp
                 val offsetSp = if (isTightSquare) 7.5.sp else 9.5.sp
-                val timeSp = if (isTightSquare) 12.sp else 15.5.sp
+                val baseTimeSp = if (isTightSquare) 12f else 15.5f
+                val timeSp = (baseTimeSp / max(1f, fontScale * 0.8f)).coerceAtLeast(10f).sp
                 val ruleColor = palette.outline.copy(alpha = 0.22f)
                 val dualSlots = citySlots.take(2)
                 Column(
@@ -3267,7 +3452,7 @@ fun IosWorldClockWidget(
                                     ),
                                     color = palette.onSurface,
                                     maxLines = 1,
-                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 if (slot.meridiem.isNotEmpty()) {
                                     Text(
@@ -3279,7 +3464,7 @@ fun IosWorldClockWidget(
                                         ),
                                         color = palette.onSurfaceSecondary,
                                         maxLines = 1,
-                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -3325,9 +3510,23 @@ private fun WorldClockCodeLabel(
     textColor: Color,
     centered: Boolean = true,
 ) {
+    val localCd = if (isLocal) {
+        stringResource(
+            DesignR.string.a11y_label_pair,
+            code,
+            stringResource(DesignR.string.ios_widget_world_clock_local),
+        )
+    } else {
+        null
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
+        modifier = if (localCd != null) {
+            Modifier.semantics(mergeDescendants = true) { contentDescription = localCd }
+        } else {
+            Modifier
+        },
     ) {
         if (isLocal) {
             Box(
@@ -3349,7 +3548,6 @@ private fun WorldClockCodeLabel(
             ),
             color = textColor,
             maxLines = 1,
-            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -3528,7 +3726,13 @@ private fun IosWorldClockDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onOpenClock) {
+            TextButton(
+                onClick = onOpenClock,
+                shape = RoundedCornerShape(AuroraRadii.input),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+            ) {
                 Text(
                     text = stringResource(DesignR.string.ios_widget_world_clock_open_clock),
                     color = palette.onSurface,
@@ -3537,7 +3741,13 @@ private fun IosWorldClockDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(AuroraRadii.input),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+            ) {
                 Text(
                     text = stringResource(DesignR.string.action_done),
                     color = palette.accent,
@@ -3547,10 +3757,6 @@ private fun IosWorldClockDialog(
         },
     )
 }
-
-// ============================================================================
-// 7. iOS PHOTOS WIDGET (2x2, 4x2, 4x4)
-// ============================================================================
 
 private val AuroraPhotoStarCoords = listOf(
     Triple(0.14f, 0.13f, 1.3f),
@@ -3565,10 +3771,44 @@ private val AuroraPhotoStarCoords = listOf(
 )
 
 private const val WIDGET_PHOTO_CACHE_MAX_BYTES = 5 * 1024 * 1024
+private const val WIDGET_PHOTO_CACHE_LOW_RAM_BYTES = 2 * 1024 * 1024
+private const val LOW_RAM_HEAP_THRESHOLD_BYTES = 192L * 1024L * 1024L
 
-private val WidgetPhotoBitmapCache = object : LruCache<String, ImageBitmap>(WIDGET_PHOTO_CACHE_MAX_BYTES) {
+internal fun computeWidgetPhotoCacheMaxBytes(
+    maxHeapBytes: Long,
+    isLowRamDevice: Boolean,
+): Int = if (isLowRamDevice || maxHeapBytes <= LOW_RAM_HEAP_THRESHOLD_BYTES) {
+    WIDGET_PHOTO_CACHE_LOW_RAM_BYTES
+} else {
+    WIDGET_PHOTO_CACHE_MAX_BYTES
+}
+
+private val WidgetPhotoBitmapCache = object : LruCache<String, ImageBitmap>(
+    computeWidgetPhotoCacheMaxBytes(
+        maxHeapBytes = Runtime.getRuntime().maxMemory(),
+        isLowRamDevice = false,
+    ),
+) {
     override fun sizeOf(key: String, value: ImageBitmap): Int =
         (value.width * value.height * 4).coerceAtLeast(1)
+}
+
+@Volatile
+private var widgetPhotoCacheLowRamChecked = false
+
+private fun ensureWidgetPhotoCacheBudget(context: Context) {
+    if (widgetPhotoCacheLowRamChecked) return
+    widgetPhotoCacheLowRamChecked = true
+    val isLowRam = runCatching {
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+    }.getOrDefault(false)
+    if (isLowRam) {
+        WidgetPhotoBitmapCache.resize(WIDGET_PHOTO_CACHE_LOW_RAM_BYTES)
+    }
+}
+
+fun evictWidgetPhotoBitmapCache() {
+    runCatching { WidgetPhotoBitmapCache.evictAll() }
 }
 
 internal fun bucketWidgetPhotoDecodePx(rawMaxPx: Int): Int = when {
@@ -3579,18 +3819,22 @@ internal fun bucketWidgetPhotoDecodePx(rawMaxPx: Int): Int = when {
     else -> MAX_WIDGET_PHOTO_DIMENSION_PX
 }
 
+internal fun resolveOwnedWidgetPhotoFile(filesDir: File, path: String?): File? {
+    if (path.isNullOrBlank()) return null
+    return runCatching {
+        val photosDir = File(filesDir, "widget_photos").canonicalFile
+        val candidate = File(path).canonicalFile
+        if (candidate.parentFile == photosDir && candidate.isFile) candidate else null
+    }.getOrNull()
+}
+
 private fun deleteWidgetPhotoFileIfOwned(context: Context, path: String?) {
     deleteWidgetPhotoFileIfOwnedInDir(context.filesDir, path)
 }
 
 internal fun deleteWidgetPhotoFileIfOwnedInDir(filesDir: File, path: String?) {
-    if (path.isNullOrBlank()) return
     runCatching {
-        val photosDir = File(filesDir, "widget_photos").canonicalFile
-        val candidate = File(path).canonicalFile
-        if (candidate.parentFile == photosDir && candidate.isFile) {
-            candidate.delete()
-        }
+        resolveOwnedWidgetPhotoFile(filesDir, path)?.delete()
     }
 }
 
@@ -3611,16 +3855,17 @@ internal fun removeWidgetPhotoFromConfig(
 }
 
 private fun decodeWidgetPhotoOffMain(
+    filesDir: File,
     path: String,
     updatedAtEpochMs: Long,
     maxDecodePx: Int,
 ): ImageBitmap? = runCatching {
+    val file = resolveOwnedWidgetPhotoFile(filesDir, path) ?: return@runCatching null
+    if (file.length() <= 0L) return@runCatching null
     val safeMaxPx = maxDecodePx.coerceIn(256, MAX_WIDGET_PHOTO_DIMENSION_PX)
-    val cacheKey = "$path|$updatedAtEpochMs|$safeMaxPx"
+    val cacheKey = "${file.absolutePath}|$updatedAtEpochMs|$safeMaxPx"
     WidgetPhotoBitmapCache.get(cacheKey)?.let { return@runCatching it }
 
-    val file = File(path)
-    if (!file.isFile || file.length() <= 0L) return@runCatching null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.absolutePath, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
@@ -3728,7 +3973,7 @@ private fun importWidgetPhotoFromUriOffMain(context: Context, uri: Uri): String?
                     runCatching { existing.delete() }
                 }
             }
-            WidgetPhotoBitmapCache.evictAll()
+            evictWidgetPhotoBitmapCache()
             targetFile.absolutePath
         } finally {
             if (!finalBitmap.isRecycled) {
@@ -3838,8 +4083,10 @@ fun IosPhotosWidget(
                     decodedPhoto = null
                     return@LaunchedEffect
                 }
+                ensureWidgetPhotoCacheBudget(context)
                 val loaded = withContext(Dispatchers.IO) {
                     decodeWidgetPhotoOffMain(
+                        filesDir = context.filesDir,
                         path = path,
                         updatedAtEpochMs = photoWidget.updatedAtEpochMs,
                         maxDecodePx = maxDecodePx,
@@ -3892,12 +4139,22 @@ fun IosPhotosWidget(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = dateSubtitle,
+                    text = if (photoPath == null) {
+                        stringResource(
+                            if (isPreview) {
+                                DesignR.string.ios_widget_photos_preview_short
+                            } else {
+                                DesignR.string.ios_widget_photos_tap_to_choose
+                            },
+                        )
+                    } else {
+                        dateSubtitle
+                    },
                     style = AuroraTypography.labelSmall.copy(
                         fontSize = if (isPreview) 8.sp else 11.5.sp,
                         fontWeight = FontWeight.Medium,
                     ),
-                    color = Color.White.copy(alpha = 0.84f),
+                    color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -4069,7 +4326,7 @@ private fun IosPhotosConfigDialog(
                     ),
                 )
             } else {
-                onShowMessage(context.getString(DesignR.string.widgets_error_card))
+                onShowMessage(context.getString(DesignR.string.ios_widget_photos_import_error))
             }
         }
     }
@@ -4113,7 +4370,8 @@ private fun IosPhotosConfigDialog(
                     shape = RoundedCornerShape(AuroraRadii.input),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                        .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                        .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.AddPhotoAlternate,
@@ -4136,7 +4394,7 @@ private fun IosPhotosConfigDialog(
                             removeWidgetPhotoFromConfig(
                                 dialogScope = scope,
                                 deleteOwnedPhoto = { deleteWidgetPhotoFileIfOwned(context, previousPath) },
-                                evictPhotoCache = { WidgetPhotoBitmapCache.evictAll() },
+                                evictPhotoCache = { evictWidgetPhotoBitmapCache() },
                                 onSaveClearedConfig = {
                                     onSave(
                                         PhotoWidgetConfig(
@@ -4152,7 +4410,8 @@ private fun IosPhotosConfigDialog(
                         shape = RoundedCornerShape(AuroraRadii.input),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget),
+                            .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                     ) {
                         Text(
                             text = stringResource(DesignR.string.ios_widget_photos_reset_action),
@@ -4182,13 +4441,19 @@ private fun IosPhotosConfigDialog(
                         unfocusedTextColor = palette.onSurface,
                         cursorColor = palette.accent,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                 )
             }
         },
         dismissButton = {
             TextButton(
                 enabled = !isImporting,
+                shape = RoundedCornerShape(AuroraRadii.input),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                 onClick = onDismiss,
             ) {
                 Text(
@@ -4200,6 +4465,10 @@ private fun IosPhotosConfigDialog(
         confirmButton = {
             TextButton(
                 enabled = !isImporting,
+                shape = RoundedCornerShape(AuroraRadii.input),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                 onClick = {
                     onSave(
                         PhotoWidgetConfig(
@@ -4223,10 +4492,6 @@ private fun IosPhotosConfigDialog(
         },
     )
 }
-
-// ============================================================================
-// 8. iOS MEDIA CONTROLS WIDGET (2x2 & 4x2)
-// ============================================================================
 
 private fun hasMediaPlaybackUsage(configs: List<AudioPlaybackConfiguration>?): Boolean =
     configs.orEmpty().any { cfg ->
@@ -4353,9 +4618,9 @@ fun IosMediaControlsWidget(
     val mediaGradient = remember {
         Brush.linearGradient(
             colors = listOf(
-                Color(0xFFFA2D48),
-                Color(0xFFD62B67),
-                Color(0xFF592B97),
+                Color(0xFFC9183B),
+                Color(0xFF8F1D5B),
+                Color(0xFF462078),
             ),
         )
     }
@@ -4396,8 +4661,16 @@ fun IosMediaControlsWidget(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(if (isPreview) 8.dp else 14.dp),
+                .padding(
+                    horizontal = when {
+                        isPreview -> 8.dp
+                        isWide -> 14.dp
+                        else -> 4.dp
+                    },
+                    vertical = if (isPreview) 8.dp else 12.dp,
+                ),
         ) {
+            val availW = maxWidth
             val availH = maxHeight
             if (isWide) {
                 Column(
@@ -4441,34 +4714,18 @@ fun IosMediaControlsWidget(
                             )
                             if (!isPreview) {
                                 Text(
-                                    text = stringResource(DesignR.string.ios_widget_media_title),
+                                    text = if (isMusicActive) {
+                                        stringResource(DesignR.string.ios_widget_media_title)
+                                    } else {
+                                        openMusicLabel
+                                    },
                                     style = AuroraTypography.labelSmall.copy(
-                                        fontSize = 11.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = Color.White.copy(alpha = 0.80f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (!isPreview) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.20f))
-                                    .border(0.75.dp, Color.White.copy(alpha = 0.30f), CircleShape)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                            ) {
-                                Text(
-                                    text = openMusicLabel,
-                                    style = AuroraTypography.labelSmall.copy(
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
                                     ),
                                     color = Color.White,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -4509,29 +4766,34 @@ fun IosMediaControlsWidget(
                     }
                 }
             } else {
+                val needsTwoRowTransport = !isPreview && availW < 132.dp
                 Column(
                     verticalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = if (isPreview) 0.dp else 4.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(if (isPreview) 3.dp else 5.dp)) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(if (isPreview || availH < 96.dp) 22.dp else 32.dp)
-                                .clip(RoundedCornerShape(if (isPreview) 6.dp else 9.dp))
-                                .background(Color.White.copy(alpha = 0.22f)),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(if (isPreview || availH < 96.dp) 13.dp else 18.dp),
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(if (isPreview) 3.dp else 4.dp)) {
+                        if (isPreview || availH >= 136.dp || !needsTwoRowTransport) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(if (isPreview || availH < 96.dp) 22.dp else 30.dp)
+                                    .clip(RoundedCornerShape(if (isPreview) 6.dp else 9.dp))
+                                    .background(Color.White.copy(alpha = 0.22f)),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (isPreview || availH < 96.dp) 13.dp else 17.dp),
+                                )
+                            }
                         }
                         Text(
                             text = statusLabel,
                             style = AuroraTypography.labelLarge.copy(
-                                fontSize = if (isPreview || availH < 96.dp) 9.sp else 13.sp,
+                                fontSize = if (isPreview || availH < 96.dp) 9.sp else 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                             ),
                             color = Color.White,
@@ -4540,59 +4802,107 @@ fun IosMediaControlsWidget(
                         )
                     }
 
-                    val slotWidth = this@BoxWithConstraints.maxWidth / 3f
-                    val centerVisualSize = if (isPreview) {
-                        minOf(24.dp, (slotWidth - 3.dp).coerceAtLeast(18.dp))
+                    if (needsTwoRowTransport) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            IosMediaTransportButton(
+                                icon = if (isMusicActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescriptionText = playPauseCd,
+                                prominent = true,
+                                compact = false,
+                                interactive = interactive,
+                                onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, optimisticToggle = true) },
+                                onLongClick = onLongClick,
+                                visualSizeOverride = 40.dp,
+                                minTouchWidth = 44.dp,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                IosMediaTransportButton(
+                                    icon = Icons.Rounded.SkipPrevious,
+                                    contentDescriptionText = prevCd,
+                                    prominent = false,
+                                    compact = false,
+                                    interactive = interactive,
+                                    onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
+                                    onLongClick = onLongClick,
+                                    visualSizeOverride = 34.dp,
+                                    minTouchWidth = 44.dp,
+                                )
+                                IosMediaTransportButton(
+                                    icon = Icons.Rounded.SkipNext,
+                                    contentDescriptionText = nextCd,
+                                    prominent = false,
+                                    compact = false,
+                                    interactive = interactive,
+                                    onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_NEXT) },
+                                    onLongClick = onLongClick,
+                                    visualSizeOverride = 34.dp,
+                                    minTouchWidth = 44.dp,
+                                )
+                            }
+                        }
                     } else {
-                        minOf(42.dp, (slotWidth - 4.dp).coerceAtLeast(24.dp))
-                    }
-                    val sideVisualSize = if (isPreview) {
-                        minOf(20.dp, (slotWidth - 4.dp).coerceAtLeast(16.dp))
-                    } else {
-                        minOf(36.dp, (slotWidth - 6.dp).coerceAtLeast(22.dp))
-                    }
-                    val slotMinWidth = if (isPreview) 24.dp else minOf(44.dp, slotWidth)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        IosMediaTransportButton(
-                            icon = Icons.Rounded.SkipPrevious,
-                            contentDescriptionText = prevCd,
-                            prominent = false,
-                            compact = isPreview,
-                            interactive = interactive,
-                            onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
-                            onLongClick = onLongClick,
-                            visualSizeOverride = sideVisualSize,
-                            minTouchWidth = slotMinWidth,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IosMediaTransportButton(
-                            icon = if (isMusicActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescriptionText = playPauseCd,
-                            prominent = true,
-                            compact = isPreview,
-                            interactive = interactive,
-                            onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, optimisticToggle = true) },
-                            onLongClick = onLongClick,
-                            visualSizeOverride = centerVisualSize,
-                            minTouchWidth = slotMinWidth,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IosMediaTransportButton(
-                            icon = Icons.Rounded.SkipNext,
-                            contentDescriptionText = nextCd,
-                            prominent = false,
-                            compact = isPreview,
-                            interactive = interactive,
-                            onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_NEXT) },
-                            onLongClick = onLongClick,
-                            visualSizeOverride = sideVisualSize,
-                            minTouchWidth = slotMinWidth,
-                            modifier = Modifier.weight(1f),
-                        )
+                        val slotWidth = availW / 3f
+                        val centerVisualSize = if (isPreview) {
+                            minOf(24.dp, (slotWidth - 3.dp).coerceAtLeast(18.dp))
+                        } else {
+                            minOf(42.dp, (slotWidth - 4.dp).coerceAtLeast(32.dp))
+                        }
+                        val sideVisualSize = if (isPreview) {
+                            minOf(20.dp, (slotWidth - 4.dp).coerceAtLeast(16.dp))
+                        } else {
+                            minOf(36.dp, (slotWidth - 6.dp).coerceAtLeast(28.dp))
+                        }
+                        val slotMinWidth = if (isPreview) 24.dp else 44.dp
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            IosMediaTransportButton(
+                                icon = Icons.Rounded.SkipPrevious,
+                                contentDescriptionText = prevCd,
+                                prominent = false,
+                                compact = isPreview,
+                                interactive = interactive,
+                                onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
+                                onLongClick = onLongClick,
+                                visualSizeOverride = sideVisualSize,
+                                minTouchWidth = slotMinWidth,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IosMediaTransportButton(
+                                icon = if (isMusicActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescriptionText = playPauseCd,
+                                prominent = true,
+                                compact = isPreview,
+                                interactive = interactive,
+                                onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, optimisticToggle = true) },
+                                onLongClick = onLongClick,
+                                visualSizeOverride = centerVisualSize,
+                                minTouchWidth = slotMinWidth,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IosMediaTransportButton(
+                                icon = Icons.Rounded.SkipNext,
+                                contentDescriptionText = nextCd,
+                                prominent = false,
+                                compact = isPreview,
+                                interactive = interactive,
+                                onClick = { triggerTransport(KeyEvent.KEYCODE_MEDIA_NEXT) },
+                                onLongClick = onLongClick,
+                                visualSizeOverride = sideVisualSize,
+                                minTouchWidth = slotMinWidth,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
@@ -4663,16 +4973,12 @@ private fun IosMediaTransportButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (prominent) Color(0xFFD62B67) else Color.White,
+                tint = if (prominent) Color(0xFF8F1D5B) else Color.White,
                 modifier = Modifier.size(iconSize),
             )
         }
     }
 }
-
-// ============================================================================
-// 9. iOS FOCUS TIMER WIDGET (2x2 & 4x2)
-// ============================================================================
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -4683,13 +4989,78 @@ fun IosFocusTimerWidget(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
     isPreview: Boolean = false,
+    appWidgetId: Int = 0,
+    onShowMessage: (String) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val palette = AuroraTheme.palette
     val reduceMotion = AuroraTheme.reduceMotion
-    var totalMinutes by rememberSaveable { mutableIntStateOf(25) }
-    var remainingSeconds by rememberSaveable { mutableIntStateOf(25 * 60) }
-    var isRunning by rememberSaveable { mutableStateOf(false) }
-    var endElapsedRealtimeMs by rememberSaveable { mutableLongStateOf(0L) }
+    val fontScale = LocalConfiguration.current.fontScale.coerceIn(0.85f, 2.0f)
+    val timerFinishedMsg = stringResource(DesignR.string.ios_widget_timer_finished)
+
+    val isBuiltInTimer = AuroraBuiltInWidget.isBuiltInId(AppWidgetId(appWidgetId))
+    var totalMinutes by rememberSaveable(appWidgetId) { mutableIntStateOf(25) }
+    var remainingSeconds by rememberSaveable(appWidgetId) { mutableIntStateOf(25 * 60) }
+    var isRunning by rememberSaveable(appWidgetId) { mutableStateOf(false) }
+    var endWallClockMs by rememberSaveable(appWidgetId) { mutableLongStateOf(0L) }
+    var hasUserMutated by rememberSaveable(appWidgetId) { mutableStateOf(false) }
+    var hasHydratedPrefs by rememberSaveable(appWidgetId) { mutableStateOf(false) }
+
+    fun persistCurrentTimer(
+        nextTotalMinutes: Int = totalMinutes,
+        nextRemainingSeconds: Int = remainingSeconds,
+        nextIsRunning: Boolean = isRunning,
+        nextEndWallClockMs: Long = endWallClockMs,
+    ) {
+        if (!isPreview && isBuiltInTimer) {
+            FocusTimerPersistence.save(
+                context = context,
+                widgetId = appWidgetId,
+                state = FocusTimerPersistedState(
+                    totalMinutes = nextTotalMinutes,
+                    remainingSeconds = nextRemainingSeconds,
+                    isRunning = nextIsRunning,
+                    endWallClockMs = nextEndWallClockMs,
+                ),
+            )
+        }
+    }
+
+    fun notifyTimerFinished() {
+        runCatching { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+        onShowMessage(timerFinishedMsg)
+    }
+
+    LaunchedEffect(appWidgetId, isPreview) {
+        if (isPreview || !isBuiltInTimer || hasHydratedPrefs) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            FocusTimerPersistence.load(context, appWidgetId)
+        }
+        hasHydratedPrefs = true
+        if (hasUserMutated || loaded == null) return@LaunchedEffect
+        val (reconciled, didFinish) = reconcilePersistedFocusTimer(loaded, System.currentTimeMillis())
+        totalMinutes = reconciled.totalMinutes
+        remainingSeconds = reconciled.remainingSeconds
+        isRunning = reconciled.isRunning
+        endWallClockMs = reconciled.endWallClockMs
+        if (didFinish) {
+            persistCurrentTimer(
+                nextTotalMinutes = reconciled.totalMinutes,
+                nextRemainingSeconds = 0,
+                nextIsRunning = false,
+                nextEndWallClockMs = 0L,
+            )
+            notifyTimerFinished()
+        } else if (reconciled.endWallClockMs != loaded.endWallClockMs || reconciled.remainingSeconds != loaded.remainingSeconds) {
+            persistCurrentTimer(
+                nextTotalMinutes = reconciled.totalMinutes,
+                nextRemainingSeconds = reconciled.remainingSeconds,
+                nextIsRunning = reconciled.isRunning,
+                nextEndWallClockMs = reconciled.endWallClockMs,
+            )
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var isLifecycleStarted by remember(isPreview, lifecycleOwner) {
@@ -4697,20 +5068,33 @@ fun IosFocusTimerWidget(
     }
 
     if (!isPreview) {
-        DisposableEffect(lifecycleOwner) {
+        DisposableEffect(lifecycleOwner, appWidgetId) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_START -> {
                         isLifecycleStarted = true
-                        if (isRunning && endElapsedRealtimeMs > 0L) {
-                            val recomputed = computeFocusTimerRemainingSeconds(
-                                endElapsedRealtimeMs = endElapsedRealtimeMs,
-                                nowElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                        if (isBuiltInTimer && isRunning && endWallClockMs > 0L) {
+                            val (reconciled, didFinish) = reconcilePersistedFocusTimer(
+                                state = FocusTimerPersistedState(
+                                    totalMinutes = totalMinutes,
+                                    remainingSeconds = remainingSeconds,
+                                    isRunning = isRunning,
+                                    endWallClockMs = endWallClockMs,
+                                ),
+                                nowWallClockMs = System.currentTimeMillis(),
                             )
-                            remainingSeconds = recomputed
-                            if (recomputed == 0) {
-                                isRunning = false
-                                endElapsedRealtimeMs = 0L
+                            totalMinutes = reconciled.totalMinutes
+                            remainingSeconds = reconciled.remainingSeconds
+                            isRunning = reconciled.isRunning
+                            endWallClockMs = reconciled.endWallClockMs
+                            persistCurrentTimer(
+                                nextTotalMinutes = reconciled.totalMinutes,
+                                nextRemainingSeconds = reconciled.remainingSeconds,
+                                nextIsRunning = reconciled.isRunning,
+                                nextEndWallClockMs = reconciled.endWallClockMs,
+                            )
+                            if (didFinish) {
+                                notifyTimerFinished()
                             }
                         }
                     }
@@ -4730,23 +5114,42 @@ fun IosFocusTimerWidget(
         }
     }
 
-    // Runs ONLY while active AND foregrounded (ON_START..ON_STOP); anchored to monotonic elapsedRealtime.
-    LaunchedEffect(isRunning, isLifecycleStarted, endElapsedRealtimeMs, isPreview) {
+    // Runs only while active and foregrounded; anchored to wall-clock millis to survive process death and reboot.
+    LaunchedEffect(isRunning, isLifecycleStarted, endWallClockMs, isPreview) {
         if (!isRunning || !isLifecycleStarted || isPreview) return@LaunchedEffect
-        val deadlineMs = if (endElapsedRealtimeMs > 0L) {
-            endElapsedRealtimeMs
+        val deadlineMs = if (endWallClockMs > 0L) {
+            endWallClockMs
         } else {
-            computeFocusTimerEndElapsedRealtimeMs(SystemClock.elapsedRealtime(), remainingSeconds).also {
-                endElapsedRealtimeMs = it
+            computeFocusTimerEndWallClockMs(System.currentTimeMillis(), remainingSeconds).also {
+                endWallClockMs = it
+                persistCurrentTimer(nextEndWallClockMs = it)
             }
         }
         while (isRunning && isLifecycleStarted) {
-            val nowMs = SystemClock.elapsedRealtime()
-            val next = computeFocusTimerRemainingSeconds(deadlineMs, nowMs)
-            remainingSeconds = next
-            if (next <= 0) {
+            val nowMs = System.currentTimeMillis()
+            val (reconciled, didFinish) = reconcilePersistedFocusTimer(
+                state = FocusTimerPersistedState(
+                    totalMinutes = totalMinutes,
+                    remainingSeconds = remainingSeconds,
+                    isRunning = true,
+                    endWallClockMs = deadlineMs,
+                ),
+                nowWallClockMs = nowMs,
+            )
+            remainingSeconds = reconciled.remainingSeconds
+            if (didFinish) {
                 isRunning = false
-                endElapsedRealtimeMs = 0L
+                endWallClockMs = 0L
+                persistCurrentTimer(nextRemainingSeconds = 0, nextIsRunning = false, nextEndWallClockMs = 0L)
+                notifyTimerFinished()
+                break
+            }
+            if (reconciled.endWallClockMs != deadlineMs) {
+                endWallClockMs = reconciled.endWallClockMs
+                persistCurrentTimer(
+                    nextRemainingSeconds = reconciled.remainingSeconds,
+                    nextEndWallClockMs = reconciled.endWallClockMs,
+                )
                 break
             }
             val msLeft = (deadlineMs - nowMs).coerceAtLeast(0L)
@@ -4772,50 +5175,88 @@ fun IosFocusTimerWidget(
     val startCd = stringResource(DesignR.string.ios_widget_timer_start_cd)
     val pauseCd = stringResource(DesignR.string.ios_widget_timer_pause_cd)
     val resetCd = stringResource(DesignR.string.ios_widget_timer_reset_cd)
-    val ringAccent = IosClockOrange
-    val textAccent = if (palette.isDark) IosClockOrange else IosClockOrangeLightText
+    val ringAccent = if (palette.isDark) IosClockOrange else IosClockOrangeLightText
+    val textAccent = ringAccent
+    val activePlayIconTint = if (isRunning) textAccent else if (palette.isDark) Color(0xFF1A1100) else Color.White
+    val activePresetFillAlpha = if (palette.isDark) 0.22f else 0.16f
+    val runningPlayFillAlpha = if (palette.isDark) 0.22f else 0.14f
     val trackColor = ringAccent.copy(alpha = if (palette.isDark) 0.22f else 0.18f)
     val interactive = !isEditMode && !isPreview
     val isWide = spanX >= 3
 
     fun selectPreset(minutes: Int) {
+        hasUserMutated = true
         isRunning = false
-        endElapsedRealtimeMs = 0L
+        endWallClockMs = 0L
         totalMinutes = minutes
         remainingSeconds = minutes * 60
+        persistCurrentTimer(
+            nextTotalMinutes = minutes,
+            nextRemainingSeconds = minutes * 60,
+            nextIsRunning = false,
+            nextEndWallClockMs = 0L,
+        )
     }
 
     fun toggleStartPause() {
+        hasUserMutated = true
         if (isRunning) {
-            if (endElapsedRealtimeMs > 0L) {
-                remainingSeconds = computeFocusTimerRemainingSeconds(
-                    endElapsedRealtimeMs = endElapsedRealtimeMs,
-                    nowElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+            val nextRem = if (endWallClockMs > 0L) {
+                computeFocusTimerRemainingSecondsWallClock(
+                    endWallClockMs = endWallClockMs,
+                    nowWallClockMs = System.currentTimeMillis(),
                 )
+            } else {
+                remainingSeconds
             }
+            remainingSeconds = nextRem
             isRunning = false
-            endElapsedRealtimeMs = 0L
+            endWallClockMs = 0L
+            persistCurrentTimer(
+                nextRemainingSeconds = nextRem,
+                nextIsRunning = false,
+                nextEndWallClockMs = 0L,
+            )
         } else {
             val startFrom = if (remainingSeconds <= 0) totalMinutes * 60 else remainingSeconds
-            remainingSeconds = startFrom
-            endElapsedRealtimeMs = computeFocusTimerEndElapsedRealtimeMs(
-                nowElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+            val deadline = computeFocusTimerEndWallClockMs(
+                nowWallClockMs = System.currentTimeMillis(),
                 remainingSeconds = startFrom,
             )
+            remainingSeconds = startFrom
+            endWallClockMs = deadline
             isRunning = true
+            persistCurrentTimer(
+                nextRemainingSeconds = startFrom,
+                nextIsRunning = true,
+                nextEndWallClockMs = deadline,
+            )
         }
     }
 
     fun resetTimer() {
+        hasUserMutated = true
+        val fullSeconds = totalMinutes * 60
         isRunning = false
-        endElapsedRealtimeMs = 0L
-        remainingSeconds = totalMinutes * 60
+        endWallClockMs = 0L
+        remainingSeconds = fullSeconds
+        persistCurrentTimer(
+            nextRemainingSeconds = fullSeconds,
+            nextIsRunning = false,
+            nextEndWallClockMs = 0L,
+        )
     }
+
+    val timerCd = stringResource(
+        DesignR.string.a11y_label_pair,
+        stringResource(DesignR.string.ios_widget_timer_title),
+        stringResource(DesignR.string.a11y_label_pair, timeText, statusText),
+    )
 
     IosWidgetCardShell(
         isEditMode = isEditMode,
         isPreview = isPreview,
-        contentDescriptionText = "${stringResource(DesignR.string.ios_widget_timer_title)}, $timeText, $statusText",
+        contentDescriptionText = timerCd,
         onClick = null,
         onLongClick = onLongClick,
         modifier = modifier,
@@ -4829,11 +5270,12 @@ fun IosFocusTimerWidget(
             val availH = maxHeight
             if (isWide) {
                 val ringSize = minOf(availH, availW * 0.40f).coerceIn(44.dp, 114.dp)
-                val timeSp = when {
-                    isPreview || ringSize < 70.dp -> 12.sp
-                    ringSize < 94.dp -> 17.sp
-                    else -> 20.sp
+                val baseTimeSp = when {
+                    isPreview || ringSize < 70.dp -> 12f
+                    ringSize < 94.dp -> 17f
+                    else -> 20f
                 }
+                val timeSp = (baseTimeSp / max(1f, fontScale * 0.85f)).coerceAtLeast(10f).sp
                 val statusSp = if (isPreview || ringSize < 70.dp) 7.5.sp else 10.sp
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -4861,7 +5303,7 @@ fun IosFocusTimerWidget(
                                 ),
                                 color = palette.onSurface,
                                 maxLines = 1,
-                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = statusText,
@@ -4893,27 +5335,29 @@ fun IosFocusTimerWidget(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .defaultMinSize(minHeight = if (isPreview) 20.dp else 32.dp)
+                                        .defaultMinSize(minHeight = if (isPreview) 20.dp else 44.dp)
                                         .clip(pillShape)
                                         .background(
                                             if (selected) {
-                                                ringAccent.copy(alpha = if (palette.isDark) 0.28f else 0.20f)
+                                                ringAccent.copy(alpha = activePresetFillAlpha)
                                             } else {
                                                 palette.surfaceVariant
                                             },
                                         )
                                         .border(
                                             width = 0.75.dp,
-                                            color = if (selected) ringAccent else palette.outline.copy(alpha = 0.24f),
+                                            color = if (selected) ringAccent else palette.outline.copy(alpha = 0.35f),
                                             shape = pillShape,
                                         )
                                         .then(
                                             if (interactive) {
-                                                Modifier.combinedClickable(
-                                                    role = Role.RadioButton,
-                                                    onClick = { selectPreset(preset) },
-                                                    onLongClick = onLongClick,
-                                                )
+                                                Modifier
+                                                    .auroraFocusRing(pillShape)
+                                                    .combinedClickable(
+                                                        role = Role.RadioButton,
+                                                        onClick = { selectPreset(preset) },
+                                                        onLongClick = onLongClick,
+                                                    )
                                             } else {
                                                 Modifier
                                             },
@@ -4922,13 +5366,14 @@ fun IosFocusTimerWidget(
                                     Text(
                                         text = "${preset}m",
                                         style = AuroraTypography.labelSmall.copy(
-                                            fontSize = if (isPreview) 7.5.sp else 11.sp,
+                                            fontSize = (if (isPreview) 7.5f else 11f / max(1f, fontScale * 0.75f))
+                                                .coerceAtLeast(if (isPreview) 7.5f else 9f).sp,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             fontFeatureSettings = "tnum",
                                         ),
                                         color = if (selected) textAccent else palette.onSurface,
                                         maxLines = 1,
-                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -4946,7 +5391,7 @@ fun IosFocusTimerWidget(
                                     .weight(1f)
                                     .defaultMinSize(minHeight = if (isPreview) 24.dp else 44.dp)
                                     .clip(CircleShape)
-                                    .background(if (isRunning) ringAccent.copy(alpha = 0.22f) else ringAccent)
+                                    .background(if (isRunning) ringAccent.copy(alpha = runningPlayFillAlpha) else ringAccent)
                                     .then(
                                         if (isRunning) {
                                             Modifier.border(1.dp, ringAccent, CircleShape)
@@ -4975,7 +5420,7 @@ fun IosFocusTimerWidget(
                                 Icon(
                                     imageVector = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = null,
-                                    tint = if (isRunning) textAccent else Color(0xFF1A1100),
+                                    tint = activePlayIconTint,
                                     modifier = Modifier.size(if (isPreview) 15.dp else 24.dp),
                                 )
                             }
@@ -5019,11 +5464,12 @@ fun IosFocusTimerWidget(
                 val buttonHeight = if (isPreview) 22.dp else 44.dp
                 val ringSize = minOf(availW * 0.72f, (availH - buttonHeight - 4.dp).coerceAtLeast(42.dp))
                     .coerceIn(42.dp, 86.dp)
-                val timeSp = when {
-                    isPreview || ringSize < 56.dp -> 11.sp
-                    ringSize < 74.dp -> 14.5.sp
-                    else -> 17.sp
+                val baseTimeSp = when {
+                    isPreview || ringSize < 56.dp -> 11f
+                    ringSize < 74.dp -> 14.5f
+                    else -> 17f
                 }
+                val timeSp = (baseTimeSp / max(1f, fontScale * 0.85f)).coerceAtLeast(10f).sp
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -5064,7 +5510,7 @@ fun IosFocusTimerWidget(
                                 ),
                                 color = palette.onSurface,
                                 maxLines = 1,
-                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             if (ringSize >= 64.dp && !isPreview) {
                                 Text(
@@ -5093,7 +5539,7 @@ fun IosFocusTimerWidget(
                                 .weight(1f)
                                 .height(buttonHeight)
                                 .clip(CircleShape)
-                                .background(if (isRunning) ringAccent.copy(alpha = 0.22f) else ringAccent)
+                                .background(if (isRunning) ringAccent.copy(alpha = runningPlayFillAlpha) else ringAccent)
                                 .then(
                                     if (isRunning) {
                                         Modifier.border(1.dp, ringAccent, CircleShape)
@@ -5122,7 +5568,7 @@ fun IosFocusTimerWidget(
                             Icon(
                                 imageVector = if (isRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = null,
-                                tint = if (isRunning) textAccent else Color(0xFF1A1100),
+                                tint = activePlayIconTint,
                                 modifier = Modifier.size(if (isPreview) 14.dp else 22.dp),
                             )
                         }
@@ -5205,15 +5651,11 @@ private fun IosFocusTimerRingCanvas(
     }
 }
 
-// ============================================================================
-// 10. iOS COUNTDOWN WIDGET (2x2 & 4x2)
-// ============================================================================
-
 private val CountdownAccentGradients: List<Pair<Color, Color>> = listOf(
-    Color(0xFFFF5E57) to Color(0xFFC81E4B), // 0: Coral
-    Color(0xFF5E5CE6) to Color(0xFF33309C), // 1: Indigo
-    Color(0xFF28C76F) to Color(0xFF0C7B4E), // 2: Emerald
-    Color(0xFFFF9F0A) to Color(0xFFC85D00), // 3: Amber
+    Color(0xFFC41E49) to Color(0xFF881235),
+    Color(0xFF4E4CD6) to Color(0xFF33309C),
+    Color(0xFF0D7545) to Color(0xFF064E2D),
+    Color(0xFF9E4600) to Color(0xFF723100),
 )
 
 @Composable
@@ -5234,8 +5676,9 @@ fun IosCountdownWidget(
     val targetEpochDay = resolveCountdownTargetEpochDay(countdownWidget.targetEpochDay, todayEpochDay)
     val targetDate = remember(targetEpochDay) { safeLocalDateFromEpochDay(targetEpochDay) }
     val deltaDays = computeCountdownDayDelta(countdownWidget.targetEpochDay, todayEpochDay)
-    val formattedTargetDate = remember(targetDate, locale) {
-        targetDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy", locale))
+    val datePattern = stringResource(DesignR.string.ios_widget_countdown_default_date_fmt)
+    val formattedTargetDate = remember(targetDate, locale, datePattern) {
+        formatCountdownTargetDate(targetDate, datePattern, locale)
     }
     val accentIdx = normalizeCountdownAccentIndex(countdownWidget.accentIndex)
     val gradientColors = CountdownAccentGradients[accentIdx]
@@ -5243,20 +5686,28 @@ fun IosCountdownWidget(
         Brush.linearGradient(colors = listOf(gradientColors.first, gradientColors.second))
     }
 
-    val eventTitle = countdownWidget.title.trim().ifEmpty { "Target Day" }
+    val defaultTitle = stringResource(DesignR.string.ios_widget_countdown_default_title)
+    val eventTitle = resolveCountdownDisplayTitle(countdownWidget.title, defaultTitle)
     val deltaCaption = when {
         deltaDays > 0L -> stringResource(DesignR.string.ios_widget_countdown_days_left, deltaDays)
         deltaDays == 0L -> stringResource(DesignR.string.ios_widget_countdown_today)
         else -> stringResource(DesignR.string.ios_widget_countdown_days_ago, abs(deltaDays))
     }
     val heroNumber = abs(deltaDays).toString()
+    val fontScale = LocalConfiguration.current.fontScale.coerceIn(0.85f, 2.0f)
     val isWide = spanX >= 3
     var showEditDialog by remember { mutableStateOf(false) }
+
+    val countdownCd = stringResource(
+        DesignR.string.a11y_label_pair,
+        eventTitle,
+        stringResource(DesignR.string.a11y_label_pair, deltaCaption, formattedTargetDate),
+    )
 
     IosWidgetCardShell(
         isEditMode = isEditMode,
         isPreview = isPreview,
-        contentDescriptionText = "$eventTitle, $deltaCaption, $formattedTargetDate",
+        contentDescriptionText = countdownCd,
         backgroundBrush = cardGradient,
         onClick = { showEditDialog = true },
         onLongClick = onLongClick,
@@ -5265,15 +5716,23 @@ fun IosCountdownWidget(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(if (isPreview) 8.dp else 14.dp),
+                .padding(
+                    horizontal = when {
+                        isPreview -> 8.dp
+                        isWide -> 14.dp
+                        else -> 4.dp
+                    },
+                    vertical = if (isPreview) 8.dp else 12.dp,
+                ),
         ) {
             val availH = maxHeight
             if (!isWide) {
-                val numberSp = when {
-                    isPreview || availH < 92.dp -> 26.sp
-                    availH < 126.dp -> 36.sp
-                    else -> 42.sp
+                val baseNumberSp = when {
+                    isPreview || availH < 92.dp -> 26f
+                    availH < 126.dp -> 36f
+                    else -> 42f
                 }
+                val numberSp = (baseNumberSp / max(1f, fontScale * 0.85f)).coerceAtLeast(20f).sp
                 Column(
                     verticalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxSize(),
@@ -5286,7 +5745,7 @@ fun IosCountdownWidget(
                         Icon(
                             imageVector = Icons.Outlined.CalendarToday,
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.88f),
+                            tint = Color.White,
                             modifier = Modifier.size(if (isPreview) 10.dp else 13.dp),
                         )
                         Text(
@@ -5314,7 +5773,7 @@ fun IosCountdownWidget(
                             ),
                             color = Color.White,
                             maxLines = 1,
-                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = deltaCaption,
@@ -5322,7 +5781,7 @@ fun IosCountdownWidget(
                                 fontSize = if (isPreview) 8.sp else 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                             ),
-                            color = Color.White.copy(alpha = 0.90f),
+                            color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -5335,17 +5794,18 @@ fun IosCountdownWidget(
                             fontWeight = FontWeight.Medium,
                             fontFeatureSettings = "tnum",
                         ),
-                        color = Color.White.copy(alpha = 0.78f),
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             } else {
-                val numberSp = when {
-                    isPreview || availH < 92.dp -> 28.sp
-                    availH < 126.dp -> 40.sp
-                    else -> 46.sp
+                val baseNumberSp = when {
+                    isPreview || availH < 92.dp -> 28f
+                    availH < 126.dp -> 40f
+                    else -> 46f
                 }
+                val numberSp = (baseNumberSp / max(1f, fontScale * 0.85f)).coerceAtLeast(22f).sp
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(if (isPreview) 8.dp else 14.dp),
@@ -5366,7 +5826,7 @@ fun IosCountdownWidget(
                             ),
                             color = Color.White,
                             maxLines = 1,
-                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = deltaCaption,
@@ -5374,7 +5834,7 @@ fun IosCountdownWidget(
                                 fontSize = if (isPreview) 8.sp else 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                             ),
-                            color = Color.White.copy(alpha = 0.90f),
+                            color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -5409,7 +5869,7 @@ fun IosCountdownWidget(
                             Icon(
                                 imageVector = Icons.Outlined.CalendarToday,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.82f),
+                                tint = Color.White,
                                 modifier = Modifier.size(if (isPreview) 10.dp else 13.dp),
                             )
                             Text(
@@ -5419,7 +5879,7 @@ fun IosCountdownWidget(
                                     fontWeight = FontWeight.Medium,
                                     fontFeatureSettings = "tnum",
                                 ),
-                                color = Color.White.copy(alpha = 0.86f),
+                                color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -5462,8 +5922,9 @@ private fun IosCountdownConfigDialog(
     }
 
     val draftDate = remember(draftEpochDay) { safeLocalDateFromEpochDay(draftEpochDay) }
-    val draftFormattedDate = remember(draftDate, locale) {
-        draftDate.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", locale))
+    val draftDatePattern = stringResource(DesignR.string.ios_widget_countdown_default_date_fmt)
+    val draftFormattedDate = remember(draftDate, locale, draftDatePattern) {
+        formatCountdownTargetDate(draftDate, "EEE, $draftDatePattern", locale)
     }
     val draftDelta = draftEpochDay - todayEpochDay
     val draftDeltaLabel = when {
@@ -5514,7 +5975,9 @@ private fun IosCountdownConfigDialog(
                         unfocusedTextColor = palette.onSurface,
                         cursorColor = palette.accent,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -5536,12 +5999,22 @@ private fun IosCountdownConfigDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         val adjustments = listOf(
-                            "-7d" to { draftEpochDay = clampCountdownEpochDay(draftEpochDay - 7L) },
-                            "-1d" to { draftEpochDay = clampCountdownEpochDay(draftEpochDay - 1L) },
+                            stringResource(DesignR.string.ios_widget_countdown_offset_minus_days, 7) to {
+                                draftEpochDay = clampCountdownEpochDay(draftEpochDay - 7L)
+                            },
+                            stringResource(DesignR.string.ios_widget_countdown_offset_minus_days, 1) to {
+                                draftEpochDay = clampCountdownEpochDay(draftEpochDay - 1L)
+                            },
                             todayChipLabel to { draftEpochDay = clampCountdownEpochDay(todayEpochDay) },
-                            "+1d" to { draftEpochDay = clampCountdownEpochDay(draftEpochDay + 1L) },
-                            "+7d" to { draftEpochDay = clampCountdownEpochDay(draftEpochDay + 7L) },
-                            "+30d" to { draftEpochDay = clampCountdownEpochDay(draftEpochDay + 30L) },
+                            stringResource(DesignR.string.ios_widget_countdown_offset_plus_days, 1) to {
+                                draftEpochDay = clampCountdownEpochDay(draftEpochDay + 1L)
+                            },
+                            stringResource(DesignR.string.ios_widget_countdown_offset_plus_days, 7) to {
+                                draftEpochDay = clampCountdownEpochDay(draftEpochDay + 7L)
+                            },
+                            stringResource(DesignR.string.ios_widget_countdown_offset_plus_days, 30) to {
+                                draftEpochDay = clampCountdownEpochDay(draftEpochDay + 30L)
+                            },
                         )
                         adjustments.forEach { (label, action) ->
                             val chipShape = RoundedCornerShape(AuroraRadii.input)
@@ -5610,7 +6083,13 @@ private fun IosCountdownConfigDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(AuroraRadii.input),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+            ) {
                 Text(
                     text = stringResource(DesignR.string.action_cancel),
                     color = palette.onSurfaceSecondary,
@@ -5619,10 +6098,14 @@ private fun IosCountdownConfigDialog(
         },
         confirmButton = {
             TextButton(
+                shape = RoundedCornerShape(AuroraRadii.input),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                 onClick = {
                     onSave(
                         CountdownWidgetConfig(
-                            title = draftTitle.trim().ifEmpty { "Target Day" },
+                            title = draftTitle.trim(),
                             targetEpochDay = draftEpochDay,
                             accentIndex = draftAccentIndex,
                         ),
@@ -5638,10 +6121,6 @@ private fun IosCountdownConfigDialog(
         },
     )
 }
-
-// ============================================================================
-// 11. iOS SHORTCUTS / QUICK CONTROLS WIDGET (2x2 & 4x2)
-// ============================================================================
 
 private fun findTorchCameraId(cameraManager: CameraManager?): String? {
     if (cameraManager == null) return null
@@ -5723,14 +6202,44 @@ private fun launchShortcutVolume(context: Context) {
     }
 }
 
+private const val DEFAULT_COUNTDOWN_CONFIG_TITLE = "Target Day"
+
+internal fun resolveCountdownDisplayTitle(
+    configuredTitle: String,
+    localizedDefaultTitle: String,
+): String {
+    val trimmed = configuredTitle.trim()
+    return if (trimmed.isEmpty() || trimmed == DEFAULT_COUNTDOWN_CONFIG_TITLE) {
+        localizedDefaultTitle
+    } else {
+        trimmed
+    }
+}
+
+internal fun formatCountdownTargetDate(
+    targetDate: LocalDate,
+    datePattern: String,
+    locale: Locale,
+): String = targetDate.format(DateTimeFormatter.ofPattern(datePattern, locale))
+
+private val ShortcutBrushTorchOn = Brush.linearGradient(listOf(Color(0xFFFFB340), Color(0xFFFF8A00)))
+private val ShortcutBrushTorchOff = Brush.linearGradient(listOf(Color(0xFF434A5E), Color(0xFF282E3D)))
+private val ShortcutBrushWifi = Brush.linearGradient(listOf(Color(0xFF006AD6), Color(0xFF004A99)))
+private val ShortcutBrushBluetooth = Brush.linearGradient(listOf(Color(0xFF5652D9), Color(0xFF3430A3)))
+private val ShortcutBrushCamera = Brush.linearGradient(listOf(Color(0xFF007799), Color(0xFF00587A)))
+private val ShortcutBrushVolume = Brush.linearGradient(listOf(Color(0xFFC81E4B), Color(0xFF941236)))
+private val ShortcutBrushDisplay = Brush.linearGradient(listOf(Color(0xFFFFB340), Color(0xFFF08C00)))
+private val ShortcutBrushAlarm = Brush.linearGradient(listOf(Color(0xFF8B31BF), Color(0xFF5E1B8E)))
+private val ShortcutBrushSettings = Brush.linearGradient(listOf(Color(0xFF34D06B), Color(0xFF23B055)))
+
 @Immutable
 private data class IosShortcutTileSpec(
     val id: String,
     val label: String,
     val icon: ImageVector,
-    val startColor: Color,
-    val endColor: Color,
-    val activeGlow: Boolean = false,
+    val brush: Brush,
+    val isActive: Boolean = false,
+    val useDarkInk: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -5858,17 +6367,16 @@ fun IosShortcutsWidget(
             id = "torch",
             label = torchLabel,
             icon = if (isTorchOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
-            startColor = if (isTorchOn) Color(0xFFFFB340) else Color(0xFF434A5E),
-            endColor = if (isTorchOn) Color(0xFFFF8A00) else Color(0xFF282E3D),
-            activeGlow = isTorchOn,
+            brush = if (isTorchOn) ShortcutBrushTorchOn else ShortcutBrushTorchOff,
+            isActive = isTorchOn,
+            useDarkInk = isTorchOn,
             onClick = { toggleTorch() },
         ),
         IosShortcutTileSpec(
             id = "wifi",
             label = wifiLabel,
             icon = Icons.Rounded.Wifi,
-            startColor = Color(0xFF2997FF),
-            endColor = Color(0xFF0066CC),
+            brush = ShortcutBrushWifi,
             onClick = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     launchShortcutSettings(
@@ -5885,16 +6393,15 @@ fun IosShortcutsWidget(
             id = "bluetooth",
             label = bluetoothLabel,
             icon = Icons.Rounded.Bluetooth,
-            startColor = Color(0xFF6E6BF2),
-            endColor = Color(0xFF423EC4),
+            brush = ShortcutBrushBluetooth,
             onClick = { launchShortcutSettings(context, Settings.ACTION_BLUETOOTH_SETTINGS) },
         ),
         IosShortcutTileSpec(
             id = "camera",
             label = cameraLabel,
             icon = Icons.Rounded.PhotoCamera,
-            startColor = Color(0xFF34C4E8),
-            endColor = Color(0xFF0F82B8),
+            brush = ShortcutBrushCamera,
+            useDarkInk = false,
             onClick = {
                 scope.launch {
                     val resolved = withContext(Dispatchers.IO) {
@@ -5908,32 +6415,30 @@ fun IosShortcutsWidget(
             id = "volume",
             label = volumeLabel,
             icon = Icons.AutoMirrored.Rounded.VolumeUp,
-            startColor = Color(0xFFFF4D73),
-            endColor = Color(0xFFD61F4D),
+            brush = ShortcutBrushVolume,
             onClick = { launchShortcutVolume(context) },
         ),
         IosShortcutTileSpec(
             id = "display",
             label = displayLabel,
             icon = Icons.Rounded.BrightnessMedium,
-            startColor = Color(0xFFFFA629),
-            endColor = Color(0xFFD96B00),
+            brush = ShortcutBrushDisplay,
+            useDarkInk = true,
             onClick = { launchShortcutSettings(context, Settings.ACTION_DISPLAY_SETTINGS) },
         ),
         IosShortcutTileSpec(
             id = "alarm",
             label = alarmLabel,
             icon = Icons.Rounded.Alarm,
-            startColor = Color(0xFFC56CF0),
-            endColor = Color(0xFF8C36C9),
+            brush = ShortcutBrushAlarm,
             onClick = { launchClockApp(context) },
         ),
         IosShortcutTileSpec(
             id = "settings",
             label = settingsLabel,
             icon = Icons.Rounded.Settings,
-            startColor = Color(0xFF34D06B),
-            endColor = Color(0xFF159449),
+            brush = ShortcutBrushSettings,
+            useDarkInk = true,
             onClick = { launchShortcutSettings(context, Settings.ACTION_SETTINGS) },
         ),
     )
@@ -5976,9 +6481,10 @@ fun IosShortcutsWidget(
                         for (c in 0 until cols) {
                             val tile = tiles.getOrNull(r * cols + c)
                             if (tile != null) {
-                                val tileBrush = Brush.linearGradient(listOf(tile.startColor, tile.endColor))
-                                val iconTint = if (tile.activeGlow) Color(0xFF231300) else Color.White
-                                val textTint = if (tile.activeGlow) Color(0xFF231300) else Color.White
+                                val tileBrush = tile.brush
+                                val tileInk = if (tile.useDarkInk) Color(0xFF11161F) else Color.White
+                                val iconTint = tileInk
+                                val textTint = tileInk
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
@@ -5987,8 +6493,8 @@ fun IosShortcutsWidget(
                                         .clip(tileShape)
                                         .background(tileBrush)
                                         .border(
-                                            width = if (tile.activeGlow) 1.25.dp else 0.75.dp,
-                                            color = if (tile.activeGlow) {
+                                            width = if (tile.isActive) 1.25.dp else 0.75.dp,
+                                            color = if (tile.isActive) {
                                                 Color.White.copy(alpha = 0.75f)
                                             } else {
                                                 Color.White.copy(alpha = 0.22f)

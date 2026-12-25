@@ -8,6 +8,14 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -16,21 +24,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.aurora.launcher.core.common.safeSystemCall
 import app.aurora.launcher.core.data.repository.LauncherSettingsRepository
 import app.aurora.launcher.core.data.repository.WorkspaceRepository
 import app.aurora.launcher.core.designsystem.AuroraLauncherTheme
+import app.aurora.launcher.core.designsystem.AuroraRadii
+import app.aurora.launcher.core.designsystem.AuroraSpacing
 import app.aurora.launcher.core.designsystem.R
+import app.aurora.launcher.core.designsystem.auroraFocusRing
 import app.aurora.launcher.core.model.AppWidgetId
+import app.aurora.launcher.core.model.GridOccupancyEngine
+import app.aurora.launcher.core.model.GridSpec
 import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.ViewportClassifier
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WorkspaceItem
+import app.aurora.launcher.core.model.WorkspaceSnapshot
 import app.aurora.launcher.core.platform.AppWidgetHostManager
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +78,47 @@ internal sealed interface PinWidgetOutcome {
 }
 
 internal object PinWidgetCoordinator {
+    private const val MAX_PIN_LABEL_LEN = 64
+    private const val MAX_SHORTCUT_ID_LEN = 128
+
+    fun sanitizePinText(raw: String?, maxLength: Int = MAX_PIN_LABEL_LEN): String =
+        raw.orEmpty()
+            .filterNot { it.isISOControl() }
+            .trim()
+            .take(maxLength)
+
+    fun isValidShortcutId(raw: String?): Boolean {
+        if (raw.isNullOrBlank() || raw.length > MAX_SHORTCUT_ID_LEN) return false
+        return raw.none { it.isISOControl() }
+    }
+
+    fun hasSpaceForWidget(
+        snapshot: WorkspaceSnapshot,
+        spanX: Int,
+        spanY: Int,
+        reservePage0TopRow: Boolean,
+    ): Boolean {
+        val gridSpec = snapshot.gridSpec
+        val sx = spanX.coerceIn(1, gridSpec.columns)
+        val sy = spanY.coerceIn(1, gridSpec.rows)
+        val orderedPages = snapshot.pages.sortedBy { it.position }
+        for (page in orderedPages) {
+            val minRow = if (page.position == 0 && reservePage0TopRow && gridSpec.rows > 1) 1 else 0
+            if (GridOccupancyEngine.findFirstFreeSpan(
+                    items = page.items,
+                    columns = gridSpec.columns,
+                    rows = gridSpec.rows,
+                    spanX = sx,
+                    spanY = sy,
+                    minRow = minRow,
+                ) != null
+            ) {
+                return true
+            }
+        }
+        return snapshot.pages.size < GridOccupancyEngine.MAX_PAGES
+    }
+
     fun resolveStartupRestore(
         savedPendingConfigWidgetId: Int?,
         hasValidPinRequest: Boolean,
@@ -79,13 +137,14 @@ internal object PinWidgetCoordinator {
     }
 
     suspend fun executeWidgetPin(
+        canPlaceWidget: suspend () -> Boolean = { true },
         allocateWidgetId: suspend () -> Int,
         acceptPinRequest: suspend (allocatedId: Int) -> Boolean,
         placeWidget: suspend (allocatedId: Int) -> ItemId?,
         deleteWidgetId: suspend (allocatedId: Int) -> Unit,
-        removePlacedItem: suspend (placedId: ItemId) -> Unit,
         hasConfigurationActivity: Boolean,
     ): PinWidgetOutcome {
+        if (!canPlaceWidget()) return PinWidgetOutcome.NoSpace
         val allocatedId = allocateWidgetId()
         if (allocatedId <= 0) return PinWidgetOutcome.Invalid
         // Bind widget ID via system pinRequest.accept(extras) BEFORE inserting ACTIVE widget into workspace.
@@ -185,7 +244,7 @@ class PinRequestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Block tapjacking overlays on external pin confirmation prompts (section 11.3).
+        // Block tapjacking overlays on external pin confirmation prompts.
         window.decorView.filterTouchesWhenObscured = true
 
         val launcherApps = getSystemService(LauncherApps::class.java)
@@ -217,14 +276,38 @@ class PinRequestActivity : ComponentActivity() {
         } else {
             null
         }
+        if (shortcutInfo == null && widgetInfo == null) {
+            Toast.makeText(this, getString(R.string.pin_request_invalid), Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        if (shortcutInfo != null && !PinWidgetCoordinator.isValidShortcutId(shortcutInfo.id)) {
+            Toast.makeText(this, getString(R.string.pin_request_invalid), Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        val pinPackageName = PinWidgetCoordinator.sanitizePinText(
+            shortcutInfo?.`package`
+                ?: safeSystemCall { widgetInfo?.provider?.packageName }.getOrNull(),
+            maxLength = 256,
+        )
+        val pinItemId = if (shortcutInfo != null) {
+            shortcutInfo.id
+        } else {
+            PinWidgetCoordinator.sanitizePinText(
+                safeSystemCall { widgetInfo?.provider?.className }.getOrNull(),
+                maxLength = 256,
+            )
+        }
+        if (pinPackageName.isEmpty() || pinItemId.isEmpty()) {
+            Toast.makeText(this, getString(R.string.pin_request_invalid), Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
         val pinKey = ActivePinKey(
             requestType = pinRequest.requestType,
-            packageName = shortcutInfo?.`package`
-                ?: safeSystemCall { widgetInfo?.provider?.packageName }.getOrNull()
-                ?: "",
-            itemId = shortcutInfo?.id
-                ?: safeSystemCall { widgetInfo?.provider?.className }.getOrNull()
-                ?: "",
+            packageName = pinPackageName,
+            itemId = pinItemId,
         )
         if (!activePins.add(pinKey)) {
             finish()
@@ -232,10 +315,11 @@ class PinRequestActivity : ComponentActivity() {
         }
         acquiredPinKey = pinKey
 
-        val itemLabel = shortcutInfo?.shortLabel?.toString()
+        val rawLabel = shortcutInfo?.shortLabel?.toString()
             ?: shortcutInfo?.longLabel?.toString()
             ?: safeSystemCall { widgetInfo?.loadLabel(packageManager) }.getOrNull()
-            ?: getString(R.string.aurora_app_name)
+        val itemLabel = PinWidgetCoordinator.sanitizePinText(rawLabel)
+            .ifEmpty { getString(R.string.aurora_app_name) }
 
         setContent {
             val currentSettings by settingsRepository.settings.collectAsStateWithLifecycle(
@@ -244,10 +328,16 @@ class PinRequestActivity : ComponentActivity() {
             var isSubmitting by remember { mutableStateOf(false) }
 
             AuroraLauncherTheme(themeMode = currentSettings.themeMode) {
+                val buttonShape = RoundedCornerShape(AuroraRadii.input)
                 AlertDialog(
                     onDismissRequest = {
                         if (!isSubmitting) finish()
                     },
+                    properties = DialogProperties(usePlatformDefaultWidth = false),
+                    modifier = Modifier
+                        .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth(),
                     title = {
                         val dialogView = LocalView.current
                         DisposableEffect(dialogView) {
@@ -257,10 +347,22 @@ class PinRequestActivity : ComponentActivity() {
                         }
                         Text(stringResource(R.string.pin_request_title))
                     },
-                    text = { Text(stringResource(R.string.pin_request_body, itemLabel)) },
+                    text = {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            Text(stringResource(R.string.pin_request_body, itemLabel))
+                        }
+                    },
                     confirmButton = {
                         TextButton(
                             enabled = !isSubmitting,
+                            shape = buttonShape,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(buttonShape),
                             onClick = {
                                 if (!submitGuard.compareAndSet(false, true)) return@TextButton
                                 isSubmitting = true
@@ -356,9 +458,15 @@ class PinRequestActivity : ComponentActivity() {
                                                 }
                                             }
                                             widgetInfo != null -> {
-                                                val candidate = withContext(Dispatchers.IO) {
+                                                val rawCandidate = withContext(Dispatchers.IO) {
                                                     appWidgetHostManager.toWidgetCandidate(widgetInfo, gridSpec)
                                                 }
+                                                val candidate = rawCandidate?.copy(
+                                                    appLabel = PinWidgetCoordinator.sanitizePinText(rawCandidate.appLabel)
+                                                        .ifEmpty { getString(R.string.aurora_app_name) },
+                                                    widgetLabel = PinWidgetCoordinator.sanitizePinText(rawCandidate.widgetLabel)
+                                                        .ifEmpty { itemLabel },
+                                                )
                                                 if (candidate == null) {
                                                     Toast.makeText(
                                                         this@PinRequestActivity,
@@ -368,6 +476,19 @@ class PinRequestActivity : ComponentActivity() {
                                                     return@launch
                                                 }
                                                 val outcome = PinWidgetCoordinator.executeWidgetPin(
+                                                    canPlaceWidget = {
+                                                        withContext(Dispatchers.IO) {
+                                                            val snap = workspaceRepository.observeWorkspace(
+                                                                MutableStateFlow(gridSpec),
+                                                            ).first()
+                                                            PinWidgetCoordinator.hasSpaceForWidget(
+                                                                snapshot = snap,
+                                                                spanX = candidate.defaultSpanX,
+                                                                spanY = candidate.defaultSpanY,
+                                                                reservePage0TopRow = reserveTopRow,
+                                                            )
+                                                        }
+                                                    },
                                                     allocateWidgetId = {
                                                         withContext(Dispatchers.IO) {
                                                             appWidgetHostManager.allocateWidgetId()
@@ -396,11 +517,6 @@ class PinRequestActivity : ComponentActivity() {
                                                     deleteWidgetId = { allocatedId ->
                                                         withContext(Dispatchers.IO) {
                                                             appWidgetHostManager.deleteWidgetId(allocatedId)
-                                                        }
-                                                    },
-                                                    removePlacedItem = { placedId ->
-                                                        withContext(Dispatchers.IO) {
-                                                            workspaceRepository.removeItemFromHome(placedId, gridSpec)
                                                         }
                                                     },
                                                     hasConfigurationActivity = candidate.hasConfigurationActivity,
@@ -477,6 +593,10 @@ class PinRequestActivity : ComponentActivity() {
                     dismissButton = {
                         TextButton(
                             enabled = !isSubmitting,
+                            shape = buttonShape,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
+                                .auroraFocusRing(buttonShape),
                             onClick = { finish() },
                         ) {
                             Text(stringResource(R.string.action_cancel))

@@ -28,6 +28,7 @@ import app.aurora.launcher.core.model.PageId
 import app.aurora.launcher.core.model.PageSortOrder
 import app.aurora.launcher.core.model.ProfileBadge
 import app.aurora.launcher.core.model.RemovedPackage
+import app.aurora.launcher.core.model.WidgetPlacementResult
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WidgetStatus
 import app.aurora.launcher.core.model.WorkspaceItem
@@ -99,6 +100,8 @@ class WorkspaceRepositoryImpl internal constructor(
     private val reconciliationFlushMutex = Mutex()
     private val cloudSyncMutex = Mutex()
     private val cloudMirrorScheduleLock = Any()
+    private val cloudMirrorFileLock = Any()
+    private val cloudMirrorGeneration = AtomicLong(0L)
     private var pendingCloudMirrorJob: Job? = null
     @Volatile private var lastPersistedGridSpec: GridSpec = GridSpec(4, 6, 4)
     private val activeDragLease = AtomicReference<ActiveDragLease?>(null)
@@ -185,19 +188,25 @@ class WorkspaceRepositoryImpl internal constructor(
     ) {
         synchronized(cloudMirrorScheduleLock) {
             pendingCloudMirrorJob?.cancel()
+            val expectedGeneration = cloudMirrorGeneration.get()
             pendingCloudMirrorJob = repoScope.launch {
                 delay(CLOUD_MIRROR_DEBOUNCE_MS)
                 val target = snapshot ?: loadCurrentSnapshotWithFallback(gridSpec)
                 if (target.pages.any { it.items.isNotEmpty() } || target.dockItems.isNotEmpty()) {
                     cloudSyncMutex.withLock {
-                        syncCloudLayoutMirror(target)
+                        if (cloudMirrorGeneration.get() == expectedGeneration) {
+                            syncCloudLayoutMirror(target, expectedGeneration)
+                        }
                     }
                 }
             }
         }
     }
 
-    internal fun syncCloudLayoutMirror(snapshot: WorkspaceSnapshot) {
+    internal fun syncCloudLayoutMirror(
+        snapshot: WorkspaceSnapshot,
+        expectedGeneration: Long = cloudMirrorGeneration.get(),
+    ) {
         runCatching {
             val payload = AuroraBackupPayload(
                 exportedAtEpochMs = System.currentTimeMillis(),
@@ -208,17 +217,37 @@ class WorkspaceRepositoryImpl internal constructor(
                 dockItems = snapshot.dockItems,
                 settings = null,
             )
-            cloudBackupFile.parentFile?.mkdirs()
-            cloudBackupFile.writeText(BackupPayloadCodec.encode(payload), Charsets.UTF_8)
+            val parent = cloudBackupFile.parentFile
+            parent?.mkdirs()
+            val tmpFile = File(parent, "${cloudBackupFile.name}.${System.nanoTime()}.tmp")
+            try {
+                if (cloudMirrorGeneration.get() != expectedGeneration) return
+                tmpFile.writeText(BackupPayloadCodec.encode(payload), Charsets.UTF_8)
+                synchronized(cloudMirrorFileLock) {
+                    if (cloudMirrorGeneration.get() != expectedGeneration) return
+                    if (!tmpFile.renameTo(cloudBackupFile)) {
+                        tmpFile.copyTo(cloudBackupFile, overwrite = true)
+                    }
+                }
+            } finally {
+                if (tmpFile.exists()) {
+                    runCatching { tmpFile.delete() }
+                }
+            }
         }
     }
 
-    internal fun clearCloudLayoutMirror() {
+    internal suspend fun clearCloudLayoutMirror() {
+        cloudMirrorGeneration.incrementAndGet()
         synchronized(cloudMirrorScheduleLock) {
             pendingCloudMirrorJob?.cancel()
             pendingCloudMirrorJob = null
         }
-        runCatching { cloudBackupFile.delete() }
+        cloudSyncMutex.withLock {
+            synchronized(cloudMirrorFileLock) {
+                runCatching { cloudBackupFile.delete() }
+            }
+        }
     }
 
     override suspend fun seedInitialWorkspaceIfEmpty(
@@ -604,7 +633,23 @@ class WorkspaceRepositoryImpl internal constructor(
         gridSpec: GridSpec,
         needsConfig: Boolean,
         reservePage0TopRow: Boolean,
-    ): ItemId? {
+    ): ItemId? = placeWidgetWithResult(
+        candidate = candidate,
+        appWidgetId = appWidgetId,
+        preferredPageId = preferredPageId,
+        gridSpec = gridSpec,
+        needsConfig = needsConfig,
+        reservePage0TopRow = reservePage0TopRow,
+    )?.itemId
+
+    override suspend fun placeWidgetWithResult(
+        candidate: WidgetProviderCandidate,
+        appWidgetId: AppWidgetId,
+        preferredPageId: PageId?,
+        gridSpec: GridSpec,
+        needsConfig: Boolean,
+        reservePage0TopRow: Boolean,
+    ): WidgetPlacementResult? {
         return withTransaction {
             val current = loadCurrentSnapshot(gridSpec)
             saveSnapshotInternal(current, reason = "Before widget placement")
@@ -614,10 +659,11 @@ class WorkspaceRepositoryImpl internal constructor(
             val sx = candidate.defaultSpanX.coerceIn(1, gridSpec.columns)
             val sy = candidate.defaultSpanY.coerceIn(1, gridSpec.rows)
 
+            val sortedByPosition = current.pages.sortedBy { it.position }
             val orderedPages = if (preferredPageId != null) {
-                current.pages.sortedBy { if (it.id == preferredPageId) 0 else 1 + it.position }
+                sortedByPosition.sortedBy { if (it.id == preferredPageId) 0 else 1 + it.position }
             } else {
-                current.pages.sortedBy { it.position }
+                sortedByPosition
             }
 
             for (page in orderedPages) {
@@ -652,7 +698,12 @@ class WorkspaceRepositoryImpl internal constructor(
                         if (it.id == page.id) it.copy(items = it.items + widget) else it
                     }
                     persistSnapshotInternal(current.copy(pages = updatedPages))
-                    return@withTransaction widgetItemId
+                    val placedPageIndex = sortedByPosition.indexOfFirst { it.id == page.id }.coerceAtLeast(0)
+                    return@withTransaction WidgetPlacementResult(
+                        itemId = widgetItemId,
+                        pageId = page.id,
+                        pageIndex = placedPageIndex,
+                    )
                 }
             }
 
@@ -661,6 +712,7 @@ class WorkspaceRepositoryImpl internal constructor(
             }
 
             val newPageId = PageId(nextItemId().value)
+            val newPageIndex = current.pages.size
             val widgetItemId = nextItemId()
             val widget = WorkspaceItem.Widget(
                 id = widgetItemId,
@@ -680,11 +732,15 @@ class WorkspaceRepositoryImpl internal constructor(
             )
             val newPage = WorkspacePage(
                 id = newPageId,
-                position = current.pages.size,
+                position = newPageIndex,
                 items = listOf(widget),
             )
             persistSnapshotInternal(current.copy(pages = current.pages + newPage))
-            widgetItemId
+            WidgetPlacementResult(
+                itemId = widgetItemId,
+                pageId = newPageId,
+                pageIndex = newPageIndex,
+            )
         }
     }
 
@@ -1790,7 +1846,6 @@ class WorkspaceRepositoryImpl internal constructor(
                 return true
             }
 
-            // 1. Prioritize dynamically resolved device default apps (OEM dialer, SMS, browser, camera, gallery, email)
             val visibleByKey = visible.associateBy { it.key }
             for (preferredKey in preferredDockKeys) {
                 if (dockCandidates.size >= dockSlots) break
@@ -1803,7 +1858,6 @@ class WorkspaceRepositoryImpl internal constructor(
                 tryAdd(resolved)
             }
 
-            // 2. Role-balanced fallback keywords so dialer/messaging/browser/camera/gallery get one slot each first
             for (bucket in DOCK_FALLBACK_ROLE_BUCKETS) {
                 if (dockCandidates.size >= dockSlots) break
                 val roleAlreadyCovered = dockCandidates.any { existing ->
@@ -1821,7 +1875,6 @@ class WorkspaceRepositoryImpl internal constructor(
                 }
             }
 
-            // 3. Secondary keyword fill for wider docks (e.g. 5-6 slots on phones/tablets)
             for (keyword in DOCK_PRIORITY_KEYWORDS) {
                 if (dockCandidates.size >= dockSlots) break
                 val match = visible.firstOrNull { app ->
@@ -1832,7 +1885,6 @@ class WorkspaceRepositoryImpl internal constructor(
                 tryAdd(match)
             }
 
-            // 4. Final fallback from remaining visible apps so dock slots are never left empty
             for (app in visible) {
                 if (dockCandidates.size >= dockSlots) break
                 tryAdd(app)

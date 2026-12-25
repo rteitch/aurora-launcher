@@ -56,7 +56,7 @@ sealed interface LaunchAppResult {
 }
 
 @Singleton
-class LaunchAppUseCase(
+open class LaunchAppUseCase(
     private val appCatalogRepository: AppCatalogRepository,
     private val settingsRepository: LauncherSettingsRepository,
     private val launcherAppsGateway: LauncherAppsGateway,
@@ -122,7 +122,7 @@ class LaunchAppUseCase(
         return executeLaunch(target, entry)
     }
 
-    suspend fun executeLaunch(
+    open suspend fun executeLaunch(
         target: LaunchTarget,
         cachedEntry: AppEntry? = null,
     ): LaunchAppResult {

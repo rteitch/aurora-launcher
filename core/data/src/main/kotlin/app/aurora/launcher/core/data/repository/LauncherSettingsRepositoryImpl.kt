@@ -483,10 +483,7 @@ class LauncherSettingsRepositoryImpl internal constructor(
             return applyLocalOverrides(cloudSettings, localPrefs, migrated, photoMigrated)
         }
 
-        /**
-         * Decodes [LauncherSettings] resiliently so a single unknown enum constant or corrupt field
-         * falls back to that field's default instead of wiping all user preferences.
-         */
+        /** Decodes [LauncherSettings] field-by-field on error so corrupt values fall back to defaults. */
         internal fun decodeSettingsResilient(raw: String, json: Json): LauncherSettings {
             runCatching { return json.decodeFromString<LauncherSettings>(raw) }
             val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()

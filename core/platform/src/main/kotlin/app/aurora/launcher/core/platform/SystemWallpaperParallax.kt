@@ -4,10 +4,7 @@ import android.app.WallpaperManager
 import android.content.Context
 import android.os.IBinder
 
-/**
- * Pure parallax math and safe WallpaperManager bridge so System / Live Wallpapers
- * pan smoothly alongside multi-page Home swipes.
- */
+/** Parallax math and WallpaperManager bridge for panning system/live wallpapers with Home swipes. */
 object SystemWallpaperParallax {
 
     fun computeStepX(pageCount: Int): Float {

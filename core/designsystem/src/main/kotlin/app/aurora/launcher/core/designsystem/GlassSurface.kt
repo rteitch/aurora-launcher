@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawOutline
@@ -188,10 +189,7 @@ private inline fun mixFloat(a: Float, b: Float, t: Float): Float = a + (b - a) *
 private fun quantizeGlassDimension(px: Int): Int =
     (((px.coerceAtLeast(1) + GLASS_BUCKET_PX - 1) / GLASS_BUCKET_PX) * GLASS_BUCKET_PX).coerceAtLeast(GLASS_BUCKET_PX)
 
-/**
- * Pure-Kotlin 1/2-resolution rasterizer matching [AURORA_GLASS_AGSL] optical rim refraction,
- * Fresnel bevel, warm/cool luminance lip, and overhead sheen without per-frame SkSL GPU execution.
- */
+/** Off-GPU rasterizer matching [AURORA_GLASS_AGSL] at half resolution to avoid per-frame SkSL cost. */
 private fun bakeAnalyticalGlassBitmap(
     quantWidthPx: Int,
     quantHeightPx: Int,
@@ -349,14 +347,23 @@ private fun BakedOpticalGlassLayer(
         )
     }
     val quantizedSizeFlow = remember { MutableStateFlow(IntSize.Zero) }
-    val activeBitmapState = remember(baseFill, edgeTint, accentTint, cornerBucketPx) {
-        mutableStateOf<ImageBitmap?>(null)
+    val keyPrefix = remember(baseFill, edgeTint, accentTint, cornerBucketPx) {
+        "|r$cornerBucketPx|${baseFill.toArgb()}|${edgeTint.toArgb()}|${accentTint.toArgb()}"
+    }
+    val activeBitmapState = remember(keyPrefix) {
+        val initialQuant = quantizedSizeFlow.value
+        val seeded = if (initialQuant.width > 0 && initialQuant.height > 0) {
+            GlassSurfaceBitmapCache.get("glass|${initialQuant.width}x${initialQuant.height}$keyPrefix")
+        } else {
+            null
+        }
+        mutableStateOf(seeded)
     }
 
-    LaunchedEffect(baseFill, edgeTint, accentTint, cornerBucketPx, bakeDebounceMs) {
+    LaunchedEffect(keyPrefix, bakeDebounceMs) {
         quantizedSizeFlow.collectLatest { quantSize ->
             if (quantSize.width <= 0 || quantSize.height <= 0) return@collectLatest
-            val key = "glass|${quantSize.width}x${quantSize.height}|r$cornerBucketPx|${baseFill.toArgb()}|${edgeTint.toArgb()}|${accentTint.toArgb()}"
+            val key = "glass|${quantSize.width}x${quantSize.height}$keyPrefix"
             val cached = GlassSurfaceBitmapCache.get(key)
             if (cached != null) {
                 if (activeBitmapState.value !== cached) {
@@ -417,9 +424,7 @@ private fun BakedOpticalGlassLayer(
     )
 }
 
-/**
- * Tiered glass surface obeying DESIGN.md and antislop R-10 (reserved for Dock and active modal overlays).
- */
+/** Tiered glass surface reserved for the Dock and active modal overlays. */
 @Composable
 fun GlassSurface(
     tier: GlassTier,
@@ -463,7 +468,14 @@ fun GlassSurface(
             )
             .drawWithContent {
                 drawContent()
-                val inset = (cornerRadius.toPx() * 0.5f).coerceAtMost(size.width / 2f)
+                val inset = when (val outline = shape.createOutline(size, layoutDirection, this)) {
+                    is Outline.Rounded -> maxOf(
+                        outline.roundRect.topLeftCornerRadius.x,
+                        outline.roundRect.topRightCornerRadius.x,
+                    ) * 0.5f
+                    is Outline.Rectangle -> 0f
+                    is Outline.Generic -> cornerRadius.toPx() * 0.5f
+                }.coerceAtMost(size.width / 2f)
                 drawLine(
                     color = palette.glassHairline,
                     start = Offset(inset, 0.5.dp.toPx()),
@@ -545,7 +557,7 @@ private class AuroraFocusRingNode(
         private set
 
     override fun onFocusEvent(focusState: FocusState) {
-        val focused = focusState.isFocused
+        val focused = focusState.hasFocus || focusState.isFocused
         if (isFocused != focused) {
             isFocused = focused
             invalidateDraw()
@@ -599,19 +611,18 @@ fun Modifier.auroraFocusRing(
     shape: Shape = DefaultFocusRingShape,
 ): Modifier = this then AuroraFocusRingElement(shape)
 
-/**
- * Unified Edit Mode remove badge with a compact 32 dp corner hit-box wrapping a 22 dp high-contrast indicator.
- */
+/** Edit Mode remove badge with a 44 dp hit target centered around a 22 dp indicator. */
 @Composable
 fun AuroraRemoveBadge(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = AuroraTheme.palette
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(32.dp)
+            .size(44.dp)
             .clip(CircleShape)
             .auroraFocusRing(CircleShape)
             .clickable(
@@ -625,12 +636,12 @@ fun AuroraRemoveBadge(
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(Color(0xFFC62828))
+                .background(palette.badgeRed)
                 .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Remove,
-                contentDescription = contentDescription,
+                contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(14.dp),
             )

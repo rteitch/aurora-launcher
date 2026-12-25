@@ -9,6 +9,7 @@ import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -43,6 +44,7 @@ import app.aurora.launcher.core.model.WidgetProviderCandidate
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
@@ -226,8 +228,7 @@ class SafeAppWidgetHostView(
         return handled
     }
 
-    // Intercepting touch events during Workspace drag prevents RemoteViews from stealing pointer gestures (S-03).
-    // When not frozen, a touchSlop-guarded long-press detector lets users enter Edit Mode on clickable 3P widgets.
+    // Intercept drags so RemoteViews do not steal gestures; keep long-press detection for Edit Mode.
     override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean {
         if (touchTracker.dragFrozen) {
             touchTracker.cancelPendingLongPress()
@@ -255,22 +256,45 @@ class SafeAppWidgetHostView(
         }
     }
 
-    override fun getErrorView(): View {
+    private var isDarkModeOverride: Boolean? = null
+    private var lastErrorViewRef: WeakReference<TextView>? = null
+
+    private fun resolveEffectiveErrorIsDark(): Boolean =
+        isDarkModeOverride
+            ?: ((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+
+    private fun applyErrorViewTheme(view: TextView, isDark: Boolean) {
         val density = resources.displayMetrics.density
         val pad = (16 * density).toInt()
+        val fillColor = if (isDark) "#1D2432" else "#EAE8E0"
+        val borderColor = if (isDark) "#6E7D94" else "#6E7B8B"
+        val textColor = if (isDark) "#F1F5FA" else "#11161F"
         val backgroundDrawable = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 20f * density
-            setColor(Color.parseColor("#1D2432"))
-            setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#475264"))
+            setColor(Color.parseColor(fillColor))
+            setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor(borderColor))
         }
+        view.setTextColor(Color.parseColor(textColor))
+        view.setPadding(pad, pad, pad, pad)
+        view.background = backgroundDrawable
+    }
+
+    fun setErrorTheme(isDark: Boolean) {
+        isDarkModeOverride = isDark
+        lastErrorViewRef?.get()?.let { existing ->
+            applyErrorViewTheme(existing, isDark)
+        }
+    }
+
+    override fun getErrorView(): View {
+        val isDark = resolveEffectiveErrorIsDark()
         return TextView(context).apply {
             text = errorLabel
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#F1F5FA"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(pad, pad, pad, pad)
-            background = backgroundDrawable
+            applyErrorViewTheme(this, isDark)
+            lastErrorViewRef = WeakReference(this)
         }
     }
 }
@@ -363,6 +387,12 @@ open class AppWidgetHostManager(
             return componentFallback
         }
 
+        internal fun buildPreviewCacheKey(
+            compactKey: String,
+            isNightMode: Boolean,
+            densityDpi: Int,
+        ): String = "preview_${compactKey}_${if (isNightMode) "d" else "l"}_$densityDpi"
+
         internal fun deduplicateAndSortCandidates(
             candidates: List<WidgetProviderCandidate>,
         ): List<WidgetProviderCandidate> {
@@ -382,6 +412,8 @@ open class AppWidgetHostManager(
     private val userManager: UserManager? by lazy(LazyThreadSafetyMode.PUBLICATION) {
         context?.getSystemService(UserManager::class.java)
     }
+    private val pendingCreateErrorLabel = ThreadLocal<String?>()
+
     private val appWidgetHost: AppWidgetHost? by lazy(LazyThreadSafetyMode.PUBLICATION) {
         if (context != null) {
             object : AppWidgetHost(context, HOST_ID) {
@@ -390,7 +422,10 @@ open class AppWidgetHostManager(
                     appWidgetId: Int,
                     appWidget: AppWidgetProviderInfo?,
                 ): AppWidgetHostView {
-                    return SafeAppWidgetHostView(context, errorLabel = defaultErrorLabel)
+                    return SafeAppWidgetHostView(
+                        context,
+                        errorLabel = pendingCreateErrorLabel.get() ?: defaultErrorLabel,
+                    )
                 }
             }
         } else {
@@ -574,12 +609,16 @@ open class AppWidgetHostManager(
     ): SafeAppWidgetHostView? {
         if (appWidgetId <= 0) return null
         ensureListeningImmediatelyIfStarted()
-        defaultErrorLabel = errorText
         if (activityContext == null) return null
         val info = getProviderInfo(appWidgetId) ?: return null
         return safeSystemCall {
             systemCallAttempts.incrementAndGet()
-            val view = appWidgetHost?.createView(activityContext, appWidgetId, info)
+            pendingCreateErrorLabel.set(errorText)
+            val view = try {
+                appWidgetHost?.createView(activityContext, appWidgetId, info)
+            } finally {
+                pendingCreateErrorLabel.remove()
+            }
             (view as? SafeAppWidgetHostView) ?: SafeAppWidgetHostView(activityContext, errorText).apply {
                 setAppWidget(appWidgetId, info)
             }
@@ -741,10 +780,12 @@ open class AppWidgetHostManager(
             }.getOrNull().orEmpty()
             collected.addAll(forProfile)
         }
-        val defaultProviders = safeSystemCall { manager.installedProviders.orEmpty() }
-            .getOrNull()
-            .orEmpty()
-        collected.addAll(defaultProviders)
+        if (profiles.isEmpty() || collected.isEmpty()) {
+            val defaultProviders = safeSystemCall { manager.installedProviders.orEmpty() }
+                .getOrNull()
+                .orEmpty()
+            collected.addAll(defaultProviders)
+        }
         return collected
     }
 
@@ -835,7 +876,13 @@ open class AppWidgetHostManager(
     fun loadWidgetPreview(candidate: WidgetProviderCandidate): Bitmap? {
         if (AuroraBuiltInWidget.isBuiltIn(candidate.provider)) return null
         val ctx = context ?: return null
-        val cacheKey = "preview_" + candidate.provider.asCompactKey()
+        val config = ctx.resources.configuration
+        val isNight = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val cacheKey = buildPreviewCacheKey(
+            compactKey = candidate.provider.asCompactKey(),
+            isNightMode = isNight,
+            densityDpi = config.densityDpi,
+        )
         safeSystemCall { previewCache.get(cacheKey) }.getOrNull()?.let { return it }
         if (isNegativeMissCached(cacheKey)) return null
         val info = providerInfoCache[candidate.provider] ?: run {

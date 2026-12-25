@@ -6,7 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.drawable.ColorDrawable
+import androidx.core.graphics.drawable.toDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -94,6 +96,7 @@ import app.aurora.launcher.feature.home.HomeScreen
 import app.aurora.launcher.feature.onboarding.OnboardingScreen
 import app.aurora.launcher.feature.settings.SettingsOverlay
 import app.aurora.launcher.feature.spotlight.SpotlightOverlay
+import app.aurora.launcher.feature.widgets.LocalWidgetIsLightChrome
 import app.aurora.launcher.feature.widgets.WidgetHostSlot
 import app.aurora.launcher.feature.widgets.WidgetPickerOverlay
 import app.aurora.launcher.feature.widgets.WidgetStackSlot
@@ -122,6 +125,7 @@ class LauncherActivity : FragmentActivity() {
         if (widgetHostLifecycleAttached.compareAndSet(false, true)) {
             lifecycle.addObserver(manager)
         }
+        manager.setDefaultErrorLabel(getString(R.string.widget_unavailable_label))
         manager.setHasActiveWidgets(hasWidgets)
     }
 
@@ -142,7 +146,7 @@ class LauncherActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // Validate HOME intent action before mutating navigation state (E30).
+        // Validate HOME intent action before mutating navigation state.
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             val insetsController = WindowCompat.getInsetsController(window, window.decorView)
             insetsController.hide(WindowInsetsCompat.Type.ime())
@@ -256,14 +260,26 @@ private fun LauncherShell(
     }
     val config = LocalConfiguration.current
     val resources = LocalResources.current
+    val windowSize = LocalWindowInfo.current.containerSize
+    val windowDensity = LocalDensity.current
+    val windowWidthDp = if (windowSize.width > 0) {
+        with(windowDensity) { windowSize.width.toDp().value.roundToInt() }.coerceAtLeast(1)
+    } else {
+        config.smallestScreenWidthDp
+    }
+    val windowHeightDp = if (windowSize.height > 0) {
+        with(windowDensity) { windowSize.height.toDp().value.roundToInt() }.coerceAtLeast(1)
+    } else {
+        config.smallestScreenWidthDp
+    }
     val isTabletViewport = ViewportClassifier.isTabletViewport(
         smallestScreenWidthDp = config.smallestScreenWidthDp,
-        screenWidthDp = config.screenWidthDp,
-        screenHeightDp = config.screenHeightDp,
+        screenWidthDp = windowWidthDp,
+        screenHeightDp = windowHeightDp,
     )
     val isLandscapeCompactHeight = ViewportClassifier.isLandscapeCompactHeight(
-        screenWidthDp = config.screenWidthDp,
-        screenHeightDp = config.screenHeightDp,
+        screenWidthDp = windowWidthDp,
+        screenHeightDp = windowHeightDp,
     )
 
     LaunchedEffect(isTabletViewport) {
@@ -321,17 +337,25 @@ private fun LauncherShell(
         }
     }
 
+    var biometricRemovedNoticeShown by rememberSaveable { mutableStateOf(false) }
+    val biometricRemovedNotice = resources.getString(R.string.settings_biometric_removed_notice)
+
     val biometricRequest by viewModel.biometricPromptFlow.collectAsStateWithLifecycle()
     LaunchedEffect(biometricRequest) {
         val req = biometricRequest ?: return@LaunchedEffect
         val gateway = biometricAuthGatewayProvider.get()
         val authenticated = if (gateway.isAuthenticationAvailable()) {
+            biometricRemovedNoticeShown = false
             gateway.authenticate(
                 activity = activity,
                 title = req.title,
                 subtitle = req.subtitle,
             )
         } else {
+            if (!biometricRemovedNoticeShown) {
+                biometricRemovedNoticeShown = true
+                viewModel.showMessage(biometricRemovedNotice)
+            }
             true
         }
         val matchedEntry = when (val target = req.target) {
@@ -340,7 +364,13 @@ private fun LauncherShell(
         }
         val targetLabel = matchedEntry?.let { state.settings.effectiveAppLabel(it) } ?: req.target.packageName
         val failedNotice = resources.getString(R.string.home_launch_failed_notice, targetLabel)
-        viewModel.onBiometricAuthResult(req.target, authenticated, failedNotice)
+        val suspendedNotice = resources.getString(R.string.home_suspended_app_notice, targetLabel)
+        viewModel.onBiometricAuthResult(
+            target = req.target,
+            authenticated = authenticated,
+            failedNotice = failedNotice,
+            suspendedNotice = suspendedNotice,
+        )
     }
 
     val launchTargetHandler: (LaunchTarget) -> Unit = { target ->
@@ -372,16 +402,22 @@ private fun LauncherShell(
             DoubleTapAction.LOCK_SCREEN -> {
                 val dpm = activity.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
                 val adminComponent = ComponentName(activity, AuroraDeviceAdminReceiver::class.java)
-                if (dpm != null && dpm.isAdminActive(adminComponent)) {
-                    dpm.lockNow()
+                val promptIntent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                    putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+                    putExtra(
+                        DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                        resources.getString(R.string.device_admin_lock_explanation),
+                    )
+                }
+                val locked = if (dpm != null && dpm.isAdminActive(adminComponent)) {
+                    runCatching {
+                        dpm.lockNow()
+                        true
+                    }.getOrDefault(false)
                 } else {
-                    val promptIntent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-                        putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
-                        putExtra(
-                            DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                            resources.getString(R.string.device_admin_lock_explanation),
-                        )
-                    }
+                    false
+                }
+                if (!locked) {
                     runCatching { activity.startActivity(promptIntent) }
                 }
             }
@@ -399,12 +435,17 @@ private fun LauncherShell(
     val authenticateBiometric: suspend (String, String) -> Boolean = { title, subtitle ->
         val gateway = biometricAuthGatewayProvider.get()
         if (gateway.isAuthenticationAvailable()) {
+            biometricRemovedNoticeShown = false
             gateway.authenticate(
                 activity = activity,
                 title = title,
                 subtitle = subtitle,
             )
         } else {
+            if (!biometricRemovedNoticeShown) {
+                biometricRemovedNoticeShown = true
+                viewModel.showMessage(biometricRemovedNotice)
+            }
             true
         }
     }
@@ -420,6 +461,7 @@ private fun LauncherShell(
         val view = LocalView.current
         val density = LocalDensity.current
         var isOnAppLibraryPage by remember { mutableStateOf(false) }
+        var pendingScrollToPageIndex by remember { mutableStateOf<Int?>(null) }
         val wallpaperParallaxState = remember { mutableFloatStateOf(0f) }
 
         LaunchedEffect(state.settings.wallpaperParallaxEnabled) {
@@ -478,12 +520,10 @@ private fun LauncherShell(
         val showSystemWallpaper = state.isReady && state.settings.onboardingCompleted && isSystemWallpaper
 
         if (!view.isInEditMode) {
-            // Track last-applied window/insets configuration so resume never triggers redundant DecorView invalidation or IPCs.
-            val lastAppliedBars = remember { arrayOfNulls<Pair<Boolean, Boolean>>(1) }
-            LaunchedEffect(view, useDarkBarIcons, shouldHideStatusBar) {
-                val target = useDarkBarIcons to shouldHideStatusBar
-                if (lastAppliedBars[0] == target) return@LaunchedEffect
-                lastAppliedBars[0] = target
+            // Re-apply on config uiMode/resume changes because Android may reset DecorView bar flags dynamically.
+            val currentUiMode = LocalConfiguration.current.uiMode
+            LaunchedEffect(view, useDarkBarIcons, shouldHideStatusBar, currentUiMode, isActivityResumed) {
+                if (!isActivityResumed) return@LaunchedEffect
                 val controller = WindowCompat.getInsetsController(activity.window, view)
                 controller.isAppearanceLightStatusBars = useDarkBarIcons
                 controller.isAppearanceLightNavigationBars = useDarkBarIcons
@@ -523,7 +563,7 @@ private fun LauncherShell(
                     setFormat = win::setFormat,
                     addFlags = win::addFlags,
                     clearFlags = win::clearFlags,
-                    setBackgroundColor = { color -> win.setBackgroundDrawable(ColorDrawable(color)) },
+                    setBackgroundColor = { color -> win.setBackgroundDrawable(color.toDrawable()) },
                 )
             }
 
@@ -677,15 +717,17 @@ private fun LauncherShell(
             overlayBlurDp > 0
         val modalBackdropBlurAllowedState = rememberUpdatedState(modalBackdropBlurAllowed)
         val isBlurOverlayOpenState = rememberUpdatedState(isBlurOverlayOpen)
+        val isControlPanelOpenState = rememberUpdatedState(state.overlay is ShellOverlay.ControlPanel)
         val shouldRecessHomeState = rememberUpdatedState(shouldRecessHome)
         val modalBackdropAlphaProvider = remember(homeDepthScrimAlphaState) {
             {
+                val targetAlpha = if (isControlPanelOpenState.value) 1.0f else 0.90f
                 if (!modalBackdropBlurAllowedState.value) {
                     0f
                 } else if (shouldRecessHomeState.value || homeDepthScrimAlphaState.value > 0.001f) {
-                    (homeDepthScrimAlphaState.value / 0.14f).coerceIn(0f, 1f) * 0.90f
+                    (homeDepthScrimAlphaState.value / 0.14f).coerceIn(0f, 1f) * targetAlpha
                 } else if (isBlurOverlayOpenState.value) {
-                    0.90f
+                    targetAlpha
                 } else {
                     0f
                 }
@@ -725,6 +767,11 @@ private fun LauncherShell(
                 )
 
                 val currentGridSpec = state.workspace?.gridSpec ?: GridSpec(4, 6, 4)
+                val isLightHomeChrome = HomeLayoutMetricsCalculator.resolveHomeChromeIsLight(
+                    settings = state.settings,
+                    customWallpaperAvailable = state.isCustomWallpaperAvailable,
+                    systemWallpaperIsLight = state.systemWallpaperIsLight == true,
+                )
 
                 // Keep wallpaper full-bleed while recessing the Home workspace layer behind modal overlays.
                 Box(
@@ -796,90 +843,94 @@ private fun LauncherShell(
                             )
                         },
                         widgetSlot = { widget, isEditMode, isDragging, onEnterEdit, mod ->
-                            WidgetHostSlot(
-                                widget = widget,
-                                hostManager = viewModel.widgetHostManager,
-                                isEditMode = isEditMode,
-                                isDragging = isDragging,
-                                gridSpec = currentGridSpec,
-                                onResize = { id, w, h ->
-                                    viewModel.resizeWidget(
-                                        itemId = id,
-                                        newSpanX = w,
-                                        newSpanY = h,
-                                        noSpaceNotice = resources.getString(R.string.widgets_resize_no_space),
-                                    )
-                                },
-                                onRemove = viewModel::removeWidgetItem,
-                                onLongPressEnterEdit = onEnterEdit,
-                                modifier = mod,
-                                onShowMessage = viewModel::showMessage,
-                                onWidgetConfigured = viewModel::markWidgetConfigured,
-                                suggestedApps = state.suggestedApps,
-                                iconLoader = viewModel.iconLoader,
-                                iconPackPackage = state.settings.selectedIconPackPackage,
-                                iconOverrides = state.iconOverrides,
-                                quickNotes = state.settings.quickNotes,
-                                onLaunchApp = launchWithBoundsHandler,
-                                onToggleQuickNote = viewModel::toggleQuickNote,
-                                onAddQuickNote = viewModel::addQuickNote,
-                                onDeleteQuickNote = viewModel::deleteQuickNote,
-                                worldClockZones = state.settings.worldClockZones,
-                                countdownWidget = state.settings.countdownWidget,
-                                photoWidget = state.settings.photoWidget,
-                                onUpdateWorldClockZones = viewModel::updateWorldClockZones,
-                                onUpdateCountdownWidget = viewModel::updateCountdownWidget,
-                                onUpdatePhotoWidget = viewModel::updatePhotoWidget,
-                                customAppLabels = state.settings.customAppLabels,
-                            )
+                            CompositionLocalProvider(LocalWidgetIsLightChrome provides isLightHomeChrome) {
+                                WidgetHostSlot(
+                                    widget = widget,
+                                    hostManager = viewModel.widgetHostManager,
+                                    isEditMode = isEditMode,
+                                    isDragging = isDragging,
+                                    gridSpec = currentGridSpec,
+                                    onResize = { id, w, h ->
+                                        viewModel.resizeWidget(
+                                            itemId = id,
+                                            newSpanX = w,
+                                            newSpanY = h,
+                                            noSpaceNotice = resources.getString(R.string.widgets_resize_no_space),
+                                        )
+                                    },
+                                    onRemove = viewModel::removeWidgetItem,
+                                    onLongPressEnterEdit = onEnterEdit,
+                                    modifier = mod,
+                                    onShowMessage = viewModel::showMessage,
+                                    onWidgetConfigured = viewModel::markWidgetConfigured,
+                                    suggestedApps = state.suggestedApps,
+                                    iconLoader = viewModel.iconLoader,
+                                    iconPackPackage = state.settings.selectedIconPackPackage,
+                                    iconOverrides = state.iconOverrides,
+                                    quickNotes = state.settings.quickNotes,
+                                    onLaunchApp = launchWithBoundsHandler,
+                                    onToggleQuickNote = viewModel::toggleQuickNote,
+                                    onAddQuickNote = viewModel::addQuickNote,
+                                    onDeleteQuickNote = viewModel::deleteQuickNote,
+                                    worldClockZones = state.settings.worldClockZones,
+                                    countdownWidget = state.settings.countdownWidget,
+                                    photoWidget = state.settings.photoWidget,
+                                    onUpdateWorldClockZones = viewModel::updateWorldClockZones,
+                                    onUpdateCountdownWidget = viewModel::updateCountdownWidget,
+                                    onUpdatePhotoWidget = viewModel::updatePhotoWidget,
+                                    customAppLabels = state.settings.customAppLabels,
+                                )
+                            }
                         },
                         widgetStackSlot = { stack, isEditMode, isDragging, onEnterEdit, mod ->
-                            WidgetStackSlot(
-                                stack = stack,
-                                hostManager = viewModel.widgetHostManager,
-                                isEditMode = isEditMode,
-                                isDragging = isDragging,
-                                gridSpec = currentGridSpec,
-                                onActiveIndexChange = viewModel::updateWidgetStackActiveIndex,
-                                onResize = { id, w, h ->
-                                    viewModel.resizeWidget(
-                                        itemId = id,
-                                        newSpanX = w,
-                                        newSpanY = h,
-                                        noSpaceNotice = resources.getString(R.string.widgets_resize_no_space),
-                                    )
-                                },
-                                onRemove = viewModel::removeWidgetItem,
-                                onLongPressEnterEdit = onEnterEdit,
-                                modifier = mod,
-                                onShowMessage = viewModel::showMessage,
-                                onWidgetConfigured = viewModel::markWidgetConfigured,
-                                onReorderStack = viewModel::reorderWidgetStack,
-                                onUnstackWidget = { stackId, childWidgetId ->
-                                    viewModel.unstackWidget(
-                                        stackId = stackId,
-                                        childWidgetId = childWidgetId,
-                                        unstackedNotice = resources.getString(R.string.widget_stack_unstacked_notice),
-                                        noSpaceNotice = resources.getString(R.string.widget_stack_unstack_no_space),
-                                    )
-                                },
-                                suggestedApps = state.suggestedApps,
-                                iconLoader = viewModel.iconLoader,
-                                iconPackPackage = state.settings.selectedIconPackPackage,
-                                iconOverrides = state.iconOverrides,
-                                quickNotes = state.settings.quickNotes,
-                                onLaunchApp = launchWithBoundsHandler,
-                                onToggleQuickNote = viewModel::toggleQuickNote,
-                                onAddQuickNote = viewModel::addQuickNote,
-                                onDeleteQuickNote = viewModel::deleteQuickNote,
-                                worldClockZones = state.settings.worldClockZones,
-                                countdownWidget = state.settings.countdownWidget,
-                                photoWidget = state.settings.photoWidget,
-                                onUpdateWorldClockZones = viewModel::updateWorldClockZones,
-                                onUpdateCountdownWidget = viewModel::updateCountdownWidget,
-                                onUpdatePhotoWidget = viewModel::updatePhotoWidget,
-                                customAppLabels = state.settings.customAppLabels,
-                            )
+                            CompositionLocalProvider(LocalWidgetIsLightChrome provides isLightHomeChrome) {
+                                WidgetStackSlot(
+                                    stack = stack,
+                                    hostManager = viewModel.widgetHostManager,
+                                    isEditMode = isEditMode,
+                                    isDragging = isDragging,
+                                    gridSpec = currentGridSpec,
+                                    onActiveIndexChange = viewModel::updateWidgetStackActiveIndex,
+                                    onResize = { id, w, h ->
+                                        viewModel.resizeWidget(
+                                            itemId = id,
+                                            newSpanX = w,
+                                            newSpanY = h,
+                                            noSpaceNotice = resources.getString(R.string.widgets_resize_no_space),
+                                        )
+                                    },
+                                    onRemove = viewModel::removeWidgetItem,
+                                    onLongPressEnterEdit = onEnterEdit,
+                                    modifier = mod,
+                                    onShowMessage = viewModel::showMessage,
+                                    onWidgetConfigured = viewModel::markWidgetConfigured,
+                                    onReorderStack = viewModel::reorderWidgetStack,
+                                    onUnstackWidget = { stackId, childWidgetId ->
+                                        viewModel.unstackWidget(
+                                            stackId = stackId,
+                                            childWidgetId = childWidgetId,
+                                            unstackedNotice = resources.getString(R.string.widget_stack_unstacked_notice),
+                                            noSpaceNotice = resources.getString(R.string.widget_stack_unstack_no_space),
+                                        )
+                                    },
+                                    suggestedApps = state.suggestedApps,
+                                    iconLoader = viewModel.iconLoader,
+                                    iconPackPackage = state.settings.selectedIconPackPackage,
+                                    iconOverrides = state.iconOverrides,
+                                    quickNotes = state.settings.quickNotes,
+                                    onLaunchApp = launchWithBoundsHandler,
+                                    onToggleQuickNote = viewModel::toggleQuickNote,
+                                    onAddQuickNote = viewModel::addQuickNote,
+                                    onDeleteQuickNote = viewModel::deleteQuickNote,
+                                    worldClockZones = state.settings.worldClockZones,
+                                    countdownWidget = state.settings.countdownWidget,
+                                    photoWidget = state.settings.photoWidget,
+                                    onUpdateWorldClockZones = viewModel::updateWorldClockZones,
+                                    onUpdateCountdownWidget = viewModel::updateCountdownWidget,
+                                    onUpdatePhotoWidget = viewModel::updatePhotoWidget,
+                                    customAppLabels = state.settings.customAppLabels,
+                                )
+                            }
                         },
                         appLibrarySlot = {
                             AppLibraryPage(
@@ -899,6 +950,8 @@ private fun LauncherShell(
                         onOpenSystemWallpaperPicker = openSystemWallpaperPicker,
                         onOpenLiveWallpaperPicker = openLiveWallpaperPicker,
                         suppressDockBackdropBlur = isBlurOverlayOpen,
+                        requestedScrollPageIndex = pendingScrollToPageIndex,
+                        onRequestedScrollHandled = { pendingScrollToPageIndex = null },
                     )
                 }
             }
@@ -926,7 +979,7 @@ private fun LauncherShell(
                     },
             )
 
-            // Modal overlays — strictly gated so hidden overlays instantiate zero ViewModels/collectors at cold start.
+            // Modal overlays are gated so hidden overlays do not instantiate ViewModels at cold start.
             val activeFolder = (state.overlay as? ShellOverlay.Folder)?.let {
                 viewModel.resolveFolderById(it.folderId)
             }
@@ -1086,6 +1139,9 @@ private fun LauncherShell(
                 photoWidget = state.settings.photoWidget,
                 customAppLabels = state.settings.customAppLabels,
                 hasSystemAppWidgets = hasSystemAppWidgets,
+                onWidgetPlacedOnPage = { pageIndex ->
+                    pendingScrollToPageIndex = pageIndex
+                },
             )
 
             SettingsOverlay(

@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +31,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
@@ -56,6 +57,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -64,12 +67,16 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.SwipeVertical
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -112,6 +119,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -119,8 +127,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -155,10 +166,13 @@ import app.aurora.launcher.core.designsystem.LiveHomePreviewCard
 import app.aurora.launcher.core.designsystem.ProceduralWallpaperCanvas
 import app.aurora.launcher.core.designsystem.R
 import app.aurora.launcher.core.designsystem.auroraFocusRing
+import app.aurora.launcher.core.designsystem.auroraSliderColors
 import app.aurora.launcher.core.designsystem.evictWallpaperBitmapCache
 import app.aurora.launcher.core.designsystem.resolveIconShape
 import app.aurora.launcher.core.model.AppEntry
+import app.aurora.launcher.core.model.BackupErrorCode
 import app.aurora.launcher.core.model.ComponentKey
+import app.aurora.launcher.core.model.classifyBackupError
 import app.aurora.launcher.core.model.DoubleTapAction
 import app.aurora.launcher.core.model.FolderCoverStyle
 import app.aurora.launcher.core.model.GlassIntensity
@@ -540,7 +554,7 @@ class SettingsViewModel @Inject constructor(
     private fun resolveLockedNotice(lockedNotice: String?): String =
         lockedNotice
             ?: context?.getString(R.string.home_grid_locked_notice)
-            ?: "Home layout is locked"
+            ?: context?.getString(R.string.settings_default_home_locked_notice).orEmpty()
 
     private suspend fun readCurrentSettings(): LauncherSettings =
         settingsRepository.currentSettingsOrNull() ?: settingsRepository.settings.first()
@@ -842,15 +856,21 @@ class SettingsViewModel @Inject constructor(
         successMsg: String,
         passphrase: String? = null,
         isTabletViewport: Boolean = false,
+        onErrorFormat: (String) -> String = { it },
     ) {
         val effectivePassphrase = consumePendingExportPassphrase(passphrase)
         viewModelScope.launch {
             val currentSettings = readCurrentSettings()
-            val json = backupRepository.exportBackupJson(
-                currentSettings = currentSettings,
-                passphrase = effectivePassphrase,
-                isTabletViewport = isTabletViewport,
-            )
+            val json = runCatching {
+                backupRepository.exportBackupJson(
+                    currentSettings = currentSettings,
+                    passphrase = effectivePassphrase,
+                    isTabletViewport = isTabletViewport,
+                )
+            }.getOrElse { err ->
+                bannerFlow.value = onErrorFormat(err.message.orEmpty()) to false
+                return@launch
+            }
             val writeRes = withContext(dispatchers.io) {
                 val ctx = context ?: return@withContext SystemResult.Failure("No context available")
                 safeSystemCall("exportBackup") {
@@ -861,7 +881,7 @@ class SettingsViewModel @Inject constructor(
             }
             bannerFlow.value = when (writeRes) {
                 is SystemResult.Success -> successMsg to false
-                is SystemResult.Failure -> writeRes.reason to false
+                is SystemResult.Failure -> onErrorFormat(writeRes.reason) to false
             }
         }
     }
@@ -1185,6 +1205,7 @@ private fun SettingsMainContent(
     onOpenLicenses: () -> Unit,
 ) {
     val palette = AuroraTheme.palette
+    val reduceMotion = AuroraTheme.reduceMotion
     val context = LocalContext.current
     val hostActivity = remember(context) { context.findFragmentActivity() }
     val resources = LocalResources.current
@@ -1214,7 +1235,11 @@ private fun SettingsMainContent(
                 searchQuery = TextFieldValue("")
             }
             listState.scrollToItem(fullSettingsSectionFirstItemIndex(initialSection))
-            pillRowState.animateScrollToItem(initialSection.ordinal)
+            if (reduceMotion) {
+                pillRowState.scrollToItem(initialSection.ordinal)
+            } else {
+                pillRowState.animateScrollToItem(initialSection.ordinal)
+            }
             onInitialSectionConsumed()
         }
     }
@@ -1229,12 +1254,14 @@ private fun SettingsMainContent(
     var pendingRestoreSnapshot by remember { mutableStateOf<SnapshotSummary?>(null) }
     var showExportPasswordDialog by remember { mutableStateOf(false) }
     val exportPassphrase by viewModel.pendingExportPassphrase.collectAsStateWithLifecycle()
+    var exportConfirmPassphrase by remember { mutableStateOf("") }
+    var showExportPassphrase by remember { mutableStateOf(false) }
     var showDecryptDialog by remember { mutableStateOf(false) }
     var decryptPassphrase by remember { mutableStateOf("") }
+    var showDecryptPassphrase by remember { mutableStateOf(false) }
     var pendingImportRawJson by remember { mutableStateOf<String?>(null) }
 
-    // Isolated transient drag states keep slider drags silky at 60/120fps without recomposing unrelated cards
-    // and retain released values until DataStore emits so thumbs never snap back on release.
+    // Transient drag states avoid recomposing unrelated cards and prevent thumb snap-back before DataStore emits.
     val sliderPreview = remember { SettingsSliderPreviewState() }
     SettingsSliderCommitSync(
         wallpaperDimAlpha = state.settings.wallpaperDimAlpha,
@@ -1255,7 +1282,7 @@ private fun SettingsMainContent(
         runCatching { focusRequester.requestFocus() }
     }
 
-    // Protect destructive wipe confirmation against tapjacking overlays (section 11.3).
+    // Filter obscured touches on destructive confirmation.
     DisposableEffect(showWipeConfirm) {
         val previous = hostView.filterTouchesWhenObscured
         if (showWipeConfirm) hostView.filterTouchesWhenObscured = true
@@ -1264,6 +1291,7 @@ private fun SettingsMainContent(
 
     val exportedLabel = stringResource(R.string.settings_backup_exported)
     val diagCopiedLabel = stringResource(R.string.settings_diagnostics_copied)
+    val diagnosticsClipLabel = stringResource(R.string.settings_clipboard_diagnostics_label)
     val biometricUnavailableMsg = stringResource(R.string.biometric_unavailable_notice)
     val biometricSettingsTitle = stringResource(R.string.biometric_unlock_settings_title)
     val biometricSettingsSubtitle = stringResource(R.string.biometric_unlock_settings_subtitle)
@@ -1294,6 +1322,12 @@ private fun SettingsMainContent(
                 uri = uri,
                 successMsg = exportedLabel,
                 isTabletViewport = isTabletViewport,
+                onErrorFormat = { err ->
+                    resources.getString(
+                        R.string.settings_backup_failed,
+                        localizedBackupErrorMessage(err, resources),
+                    )
+                },
             )
         } else {
             viewModel.clearPendingExportPassphrase()
@@ -1308,10 +1342,16 @@ private fun SettingsMainContent(
                 uri = uri,
                 passphrase = null,
                 onSuccessFormat = { count -> resources.getString(R.string.settings_backup_imported, count) },
-                onErrorFormat = { err -> resources.getString(R.string.settings_backup_failed, err) },
+                onErrorFormat = { err ->
+                    resources.getString(
+                        R.string.settings_backup_failed,
+                        localizedBackupErrorMessage(err, resources),
+                    )
+                },
                 onNeedsPassphrase = { rawJson ->
                     pendingImportRawJson = rawJson
                     decryptPassphrase = ""
+                    showDecryptPassphrase = false
                     showDecryptDialog = true
                 },
                 lockedNotice = homeGridLockedMsg,
@@ -1334,9 +1374,9 @@ private fun SettingsMainContent(
     val wallpaperChooserTitle = stringResource(R.string.wallpaper_chooser_title)
 
     val activeTierDisplayName = when (state.activeGlassTier) {
-        GlassTier.TIER_A_AGSL -> stringResource(R.string.settings_glass_tier_a)
-        GlassTier.TIER_B_BLUR -> stringResource(R.string.settings_glass_tier_b)
-        GlassTier.TIER_C_SOLID -> stringResource(R.string.settings_glass_tier_c)
+        GlassTier.TIER_A_AGSL -> stringResource(R.string.settings_render_tier_blur)
+        GlassTier.TIER_B_BLUR -> stringResource(R.string.settings_render_tier_frosted)
+        GlassTier.TIER_C_SOLID -> stringResource(R.string.settings_render_tier_solid)
     }
 
     Box(
@@ -1349,16 +1389,19 @@ private fun SettingsMainContent(
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
-                    if (ev.type == KeyEventType.KeyDown) {
+                    if (ev.type == KeyEventType.KeyUp) {
                         when {
                             showExportPasswordDialog -> {
                                 showExportPasswordDialog = false
+                                exportConfirmPassphrase = ""
+                                showExportPassphrase = false
                                 viewModel.clearPendingExportPassphrase()
                             }
                             showDecryptDialog -> {
                                 showDecryptDialog = false
                                 pendingImportRawJson = null
                                 decryptPassphrase = ""
+                                showDecryptPassphrase = false
                             }
                             pendingRestoreSnapshot != null -> pendingRestoreSnapshot = null
                             showWipeConfirm -> showWipeConfirm = false
@@ -1374,6 +1417,7 @@ private fun SettingsMainContent(
     ) {
         Column(
             modifier = Modifier
+                .align(Alignment.TopCenter)
                 .widthIn(max = 760.dp)
                 .fillMaxSize(),
         ) {
@@ -1448,7 +1492,7 @@ private fun SettingsMainContent(
                             IconButton(
                                 onClick = viewModel::dismissBanner,
                                 modifier = Modifier
-                                    .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                                     .auroraFocusRing(CircleShape),
                             ) {
                                 Icon(
@@ -1493,7 +1537,12 @@ private fun SettingsMainContent(
                     itemIndexToSection = itemIndexToSection,
                     onJumpToSection = { section ->
                         scope.launch {
-                            listState.animateScrollToItem(sectionFirstItemIndex[section] ?: 0)
+                            val targetIdx = sectionFirstItemIndex[section] ?: 0
+                            if (reduceMotion) {
+                                listState.scrollToItem(targetIdx)
+                            } else {
+                                listState.animateScrollToItem(targetIdx)
+                            }
                         }
                     },
                 )
@@ -1542,7 +1591,7 @@ private fun SettingsMainContent(
                     }
                 }
 
-                // 1. Appearance & Wallpaper (split into 3 seamless chunks so LazyColumn measures/draws incrementally)
+                // Split into 3 chunks for incremental LazyColumn measurement.
                 if (SettingsSection.APPEARANCE in visibleSections) {
                 item(key = "grp_appearance") {
                     SettingsGroupCardChunk(
@@ -1592,6 +1641,7 @@ private fun SettingsMainContent(
                                 )
                             }
                         }
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.outline.copy(alpha = 0.25f))
                         Text(
                             text = stringResource(R.string.settings_theme_label),
                             style = AuroraTypography.bodyMedium,
@@ -1610,22 +1660,39 @@ private fun SettingsMainContent(
                                 SettingsPill(
                                     label = stringResource(resId),
                                     selected = state.settings.themeMode == mode,
-                                    onClick = { viewModel.updateSettings { it.copy(themeMode = mode) } },
+                                    onClick = {
+                                        viewModel.updateSettings { cur ->
+                                            val canAutoPair = cur.customWallpaperPath == null && (
+                                                (mode == ThemeMode.LIGHT && cur.wallpaperStyle == WallpaperStyle.BOREALIS_TWILIGHT) ||
+                                                    (mode != ThemeMode.LIGHT && cur.wallpaperStyle == WallpaperStyle.IVORY_MIST)
+                                                )
+                                            if (canAutoPair) {
+                                                val pairedWallpaper = if (mode == ThemeMode.LIGHT) {
+                                                    WallpaperStyle.IVORY_MIST
+                                                } else {
+                                                    WallpaperStyle.BOREALIS_TWILIGHT
+                                                }
+                                                cur.copy(themeMode = mode, wallpaperStyle = pairedWallpaper)
+                                            } else {
+                                                cur.copy(themeMode = mode)
+                                            }
+                                        }
+                                    },
                                 )
                             }
                         }
 
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.outline.copy(alpha = 0.25f))
                         Text(
                             text = stringResource(R.string.settings_glass_label),
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurfaceSecondary,
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
                                 .selectableGroup(),
                         ) {
                             listOf(
@@ -1646,7 +1713,7 @@ private fun SettingsMainContent(
                         Text(
                             text = stringResource(R.string.settings_active_tier, activeTierDisplayName),
                             style = AuroraTypography.labelMedium,
-                            color = palette.accent,
+                            color = palette.onSurfaceSecondary,
                         )
                     }
                 }
@@ -1962,7 +2029,7 @@ private fun SettingsMainContent(
                         Text(
                             text = stringResource(R.string.settings_wallpaper_dim_label, dimPercent),
                             style = AuroraTypography.bodyMedium,
-                            color = palette.onSurface,
+                            color = palette.onSurfaceSecondary,
                         )
                         Slider(
                             value = effectiveWallpaperDimAlpha,
@@ -1982,9 +2049,11 @@ private fun SettingsMainContent(
                                 }
                             },
                             valueRange = 0f..0.55f,
+                            colors = auroraSliderColors(palette),
                             modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         )
 
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.outline.copy(alpha = 0.25f))
                         SettingsSwitchRow(
                             label = stringResource(R.string.settings_adaptive_accent_title),
                             subtitle = stringResource(R.string.settings_adaptive_accent_subtitle),
@@ -2024,7 +2093,7 @@ private fun SettingsMainContent(
                 }
                 }
 
-                // 2. Grid & Dock (split into 2 seamless chunks for incremental LazyColumn measurement)
+                // Split into 2 chunks for incremental LazyColumn measurement.
                 if (SettingsSection.GRID in visibleSections) {
                 item(key = "grp_grid") {
                     SettingsGroupCardChunk(
@@ -2064,13 +2133,25 @@ private fun SettingsMainContent(
                             color = palette.onSurfaceSecondary,
                         )
 
-                        SettingsSwitchRow(
-                            label = stringResource(R.string.settings_bottom_search_pill_title),
-                            subtitle = stringResource(R.string.settings_bottom_search_pill_subtitle),
-                            checked = state.settings.showBottomSearchPill,
-                            onCheckedChange = { v -> viewModel.updateSettings { it.copy(showBottomSearchPill = v) } },
-                        )
+                        val bottomSearchForced = state.settings.homeLayoutStyle != HomeLayoutStyle.CLASSIC_GRID
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            SettingsSwitchRow(
+                                label = stringResource(R.string.settings_bottom_search_pill_title),
+                                subtitle = stringResource(R.string.settings_bottom_search_pill_subtitle),
+                                checked = if (bottomSearchForced) true else state.settings.showBottomSearchPill,
+                                enabled = !bottomSearchForced,
+                                onCheckedChange = { v -> viewModel.updateSettings { it.copy(showBottomSearchPill = v) } },
+                            )
+                            if (bottomSearchForced) {
+                                Text(
+                                    text = stringResource(R.string.settings_bottom_search_forced_note),
+                                    style = AuroraTypography.bodySmall,
+                                    color = palette.onSurfaceSecondary,
+                                )
+                            }
+                        }
 
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.outline.copy(alpha = 0.25f))
                         Text(
                             text = stringResource(R.string.settings_grid_preset_label),
                             style = AuroraTypography.bodyMedium,
@@ -2144,7 +2225,7 @@ private fun SettingsMainContent(
                         Text(
                             text = stringResource(R.string.settings_icon_size_label, effectiveIconSizeDp),
                             style = AuroraTypography.bodyMedium,
-                            color = palette.onSurface,
+                            color = palette.onSurfaceSecondary,
                         )
                         Slider(
                             value = sliderPreview.dragIconSizeDp ?: state.settings.iconSizeDp.toFloat(),
@@ -2163,9 +2244,11 @@ private fun SettingsMainContent(
                                 viewModel.updateSettings { it.copy(iconSizeDp = finalSize) }
                             },
                             valueRange = 52f..68f,
+                            colors = auroraSliderColors(palette),
                             modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         )
 
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.outline.copy(alpha = 0.25f))
                         SettingsSwitchRow(
                             label = stringResource(R.string.settings_show_labels),
                             checked = state.settings.showIconLabels,
@@ -2222,7 +2305,6 @@ private fun SettingsMainContent(
                 }
                 }
 
-                // 3. Icons & Icon Packs
                 if (SettingsSection.ICONS in visibleSections) {
                 item(key = "grp_icons") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_icons)) {
@@ -2249,6 +2331,7 @@ private fun SettingsMainContent(
                             }
                         }
 
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.outline.copy(alpha = 0.25f))
                         val activeIconStyle = state.settings.effectiveIconVisualStyle()
                         Text(
                             text = stringResource(R.string.settings_icon_style_title),
@@ -2280,6 +2363,7 @@ private fun SettingsMainContent(
                             }
                         }
 
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.outline.copy(alpha = 0.25f))
                         Text(
                             text = stringResource(R.string.settings_folder_style_title),
                             style = AuroraTypography.bodyMedium,
@@ -2303,6 +2387,7 @@ private fun SettingsMainContent(
                             }
                         }
 
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.outline.copy(alpha = 0.25f))
                         Text(
                             text = stringResource(R.string.settings_icon_pack_label),
                             style = AuroraTypography.bodyMedium,
@@ -2330,7 +2415,7 @@ private fun SettingsMainContent(
                 }
                 }
 
-                // 4. Gestures & Search (split into 2 seamless chunks for incremental LazyColumn measurement)
+                // Split into 2 chunks for incremental LazyColumn measurement.
                 if (SettingsSection.GESTURES in visibleSections) {
                 item(key = "grp_gestures") {
                     SettingsGroupCardChunk(
@@ -2429,6 +2514,7 @@ private fun SettingsMainContent(
                             }
                         }
 
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.outline.copy(alpha = 0.25f))
                         Text(
                             text = stringResource(R.string.settings_double_tap_title),
                             style = AuroraTypography.titleSmall,
@@ -2469,7 +2555,7 @@ private fun SettingsMainContent(
                             Text(
                                 text = stringResource(R.string.settings_gesture_guide_title),
                                 style = AuroraTypography.labelLarge,
-                                color = palette.accent,
+                                color = palette.onSurface,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             val guideItems = listOf(
@@ -2487,7 +2573,7 @@ private fun SettingsMainContent(
                                     Icon(
                                         imageVector = guideIcon,
                                         contentDescription = null,
-                                        tint = palette.accent,
+                                        tint = palette.onSurfaceSecondary,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Text(
@@ -2502,7 +2588,6 @@ private fun SettingsMainContent(
                 }
                 }
 
-                // 5. Privacy & App Security
                 if (SettingsSection.PRIVACY in visibleSections) {
                 item(key = "grp_privacy") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_privacy)) {
@@ -2532,32 +2617,39 @@ private fun SettingsMainContent(
                             }
                         }
 
-                        SettingsSwitchRow(
-                            label = stringResource(R.string.settings_biometric_toggle),
-                            subtitle = stringResource(R.string.settings_biometric_subtitle),
-                            checked = state.settings.biometricAppLockEnabled,
-                            onCheckedChange = { v ->
-                                if (v) {
-                                    if (!state.isBiometricAvailable) {
-                                        android.widget.Toast.makeText(
-                                            context,
-                                            biometricUnavailableMsg,
-                                            android.widget.Toast.LENGTH_SHORT,
-                                        ).show()
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            SettingsSwitchRow(
+                                label = stringResource(R.string.settings_biometric_toggle),
+                                subtitle = stringResource(R.string.settings_biometric_subtitle),
+                                checked = state.settings.biometricAppLockEnabled,
+                                onCheckedChange = { v ->
+                                    if (v) {
+                                        if (!state.isBiometricAvailable) {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                biometricUnavailableMsg,
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            viewModel.updateSettings { it.copy(biometricAppLockEnabled = true) }
+                                        }
                                     } else {
-                                        viewModel.updateSettings { it.copy(biometricAppLockEnabled = true) }
+                                        viewModel.authenticateForProtectedAction(
+                                            activity = hostActivity,
+                                            title = biometricSettingsTitle,
+                                            subtitle = biometricSettingsSubtitle,
+                                        ) {
+                                            viewModel.updateSettings { it.copy(biometricAppLockEnabled = false) }
+                                        }
                                     }
-                                } else {
-                                    viewModel.authenticateForProtectedAction(
-                                        activity = hostActivity,
-                                        title = biometricSettingsTitle,
-                                        subtitle = biometricSettingsSubtitle,
-                                    ) {
-                                        viewModel.updateSettings { it.copy(biometricAppLockEnabled = false) }
-                                    }
-                                }
-                            },
-                        )
+                                },
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_biometric_fail_open_note),
+                                style = AuroraTypography.bodySmall,
+                                color = palette.onSurfaceSecondary,
+                            )
+                        }
 
                         OutlinedButton(
                             onClick = {
@@ -2618,13 +2710,14 @@ private fun SettingsMainContent(
                 }
                 }
 
-                // 6. Backup, Restore & Default Home (UC-18, UC-20)
                 if (SettingsSection.BACKUP in visibleSections) {
                 item(key = "grp_backup") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_backup)) {
                         Button(
                             onClick = {
                                 viewModel.clearPendingExportPassphrase()
+                                exportConfirmPassphrase = ""
+                                showExportPassphrase = false
                                 showExportPasswordDialog = true
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -2660,6 +2753,7 @@ private fun SettingsMainContent(
                             )
                         }
 
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.outline.copy(alpha = 0.25f))
                         Text(
                             text = stringResource(R.string.settings_snapshots_label),
                             style = AuroraTypography.bodyMedium,
@@ -2673,26 +2767,39 @@ private fun SettingsMainContent(
                             )
                         } else {
                             val dateFmt = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
+                            val snapshotFallbackLabel = stringResource(R.string.backup_snapshot_fallback_label)
+                            val snapshotRowShape = remember { RoundedCornerShape(AuroraRadii.input) }
                             state.snapshots.forEach { snap ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(AuroraRadii.input))
+                                        .clip(snapshotRowShape)
                                         .background(palette.surfaceVariant)
                                         .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.xs),
                                 ) {
-                                    Text(
-                                        text = dateFmt.format(Date(snap.createdAtEpochMs)),
-                                        style = AuroraTypography.bodyMedium,
-                                        color = palette.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(1.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .padding(end = AuroraSpacing.sm),
-                                    )
+                                    ) {
+                                        Text(
+                                            text = dateFmt.format(Date(snap.createdAtEpochMs)),
+                                            style = AuroraTypography.bodyMedium,
+                                            color = palette.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = snap.reason.ifBlank { snapshotFallbackLabel },
+                                            style = AuroraTypography.labelSmall,
+                                            color = palette.onSurfaceSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     TextButton(
                                         onClick = {
                                             if (state.settings.desktopLocked) {
@@ -2701,7 +2808,7 @@ private fun SettingsMainContent(
                                                 pendingRestoreSnapshot = snap
                                             }
                                         },
-                                        modifier = Modifier.auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                        modifier = Modifier.auroraFocusRing(snapshotRowShape),
                                     ) {
                                         Text(
                                             text = stringResource(R.string.settings_restore_snapshot),
@@ -2712,7 +2819,7 @@ private fun SettingsMainContent(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(AuroraSpacing.xs))
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.outline.copy(alpha = 0.25f))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
@@ -2774,7 +2881,13 @@ private fun SettingsMainContent(
                                 .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                         ) {
                             Text(
-                                text = stringResource(R.string.settings_switch_launcher),
+                                text = stringResource(
+                                    if (state.isDefaultHome) {
+                                        R.string.settings_switch_launcher
+                                    } else {
+                                        R.string.settings_set_default_home_cta
+                                    },
+                                ),
                                 color = palette.accent,
                             )
                         }
@@ -2787,7 +2900,6 @@ private fun SettingsMainContent(
                 }
                 }
 
-                // 7. Performance & Accessibility
                 if (SettingsSection.ADVANCED in visibleSections) {
                 item(key = "grp_advanced") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_advanced)) {
@@ -2800,6 +2912,7 @@ private fun SettingsMainContent(
 
                         SettingsSwitchRow(
                             label = stringResource(R.string.settings_force_light_mode),
+                            subtitle = stringResource(R.string.settings_force_light_mode_subtitle),
                             checked = state.settings.lightModeForced,
                             onCheckedChange = { v -> viewModel.updateSettings { it.copy(lightModeForced = v) } },
                         )
@@ -2819,7 +2932,6 @@ private fun SettingsMainContent(
                 }
                 }
 
-                // 8. About & Legal
                 if (SettingsSection.ABOUT in visibleSections) {
                 item(key = "grp_about") {
                     SettingsGroupCard(title = stringResource(R.string.settings_group_about)) {
@@ -2871,7 +2983,7 @@ private fun SettingsMainContent(
                                     appendLine("Depth Effect: ${state.settings.depthEffectEnabled} (tilt=${state.settings.depthTiltParallaxEnabled})")
                                 }
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("Aurora Diagnostics", report))
+                                cm?.setPrimaryClip(ClipData.newPlainText(diagnosticsClipLabel, report))
                                 android.widget.Toast.makeText(context, diagCopiedLabel, android.widget.Toast.LENGTH_SHORT).show()
                             },
                             shape = RoundedCornerShape(AuroraRadii.input),
@@ -2941,7 +3053,7 @@ private fun SettingsMainContent(
                         viewModel.wipeAllLocalData(onDone = onClose)
                     },
                 ) {
-                    Text(stringResource(R.string.action_confirm), color = palette.error)
+                    Text(stringResource(R.string.action_delete_all), color = palette.error)
                 }
             },
             dismissButton = {
@@ -2953,14 +3065,30 @@ private fun SettingsMainContent(
     }
 
     if (showExportPasswordDialog) {
+        val exportMismatch = exportPassphrase.isNotEmpty() && exportConfirmPassphrase != exportPassphrase
+        val launchExport = {
+            if (!exportMismatch) {
+                showExportPasswordDialog = false
+                exportConfirmPassphrase = ""
+                showExportPassphrase = false
+                exportLauncher.launch("aurora-launcher-backup.json")
+            }
+        }
         AlertDialog(
             onDismissRequest = {
                 showExportPasswordDialog = false
+                exportConfirmPassphrase = ""
+                showExportPassphrase = false
                 viewModel.clearPendingExportPassphrase()
             },
             title = { Text(stringResource(R.string.settings_backup_passphrase_title)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .imePadding(),
+                ) {
                     Text(
                         stringResource(R.string.settings_backup_passphrase_hint),
                         style = AuroraTypography.bodyMedium,
@@ -2970,20 +3098,79 @@ private fun SettingsMainContent(
                         value = exportPassphrase,
                         onValueChange = viewModel::setPendingExportPassphrase,
                         singleLine = true,
+                        label = { Text(stringResource(R.string.settings_backup_passphrase_label)) },
                         shape = RoundedCornerShape(AuroraRadii.input),
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showExportPassphrase) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showExportPassphrase = !showExportPassphrase },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                    .auroraFocusRing(CircleShape),
+                            ) {
+                                Icon(
+                                    imageVector = if (showExportPassphrase) {
+                                        Icons.Outlined.VisibilityOff
+                                    } else {
+                                        Icons.Outlined.Visibility
+                                    },
+                                    contentDescription = stringResource(
+                                        if (showExportPassphrase) {
+                                            R.string.settings_hide_passphrase_cd
+                                        } else {
+                                            R.string.settings_show_passphrase_cd
+                                        },
+                                    ),
+                                    tint = palette.onSurfaceSecondary,
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = if (exportPassphrase.isNotEmpty()) ImeAction.Next else ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { launchExport() },
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
                     )
+                    if (exportPassphrase.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = exportConfirmPassphrase,
+                            onValueChange = { exportConfirmPassphrase = it },
+                            singleLine = true,
+                            isError = exportMismatch,
+                            label = { Text(stringResource(R.string.settings_backup_passphrase_confirm_label)) },
+                            shape = RoundedCornerShape(AuroraRadii.input),
+                            visualTransformation = if (showExportPassphrase) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { launchExport() },
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        showExportPasswordDialog = false
-                        exportLauncher.launch("aurora-launcher-backup.json")
-                    },
+                    enabled = !exportMismatch,
+                    onClick = launchExport,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.accent,
                         contentColor = palette.onAccent,
@@ -2996,6 +3183,8 @@ private fun SettingsMainContent(
                 TextButton(
                     onClick = {
                         showExportPasswordDialog = false
+                        exportConfirmPassphrase = ""
+                        showExportPassphrase = false
                         viewModel.clearPendingExportPassphrase()
                     },
                 ) {
@@ -3006,15 +3195,43 @@ private fun SettingsMainContent(
     }
 
     if (showDecryptDialog) {
+        val submitDecrypt = {
+            val raw = pendingImportRawJson
+            val pass = decryptPassphrase
+            showDecryptDialog = false
+            pendingImportRawJson = null
+            decryptPassphrase = ""
+            showDecryptPassphrase = false
+            if (raw != null) {
+                viewModel.importBackupRawJson(
+                    rawJson = raw,
+                    passphrase = pass,
+                    onSuccessFormat = { count -> resources.getString(R.string.settings_backup_imported, count) },
+                    onErrorFormat = { err ->
+                        resources.getString(
+                            R.string.settings_backup_failed,
+                            localizedBackupErrorMessage(err, resources),
+                        )
+                    },
+                    lockedNotice = homeGridLockedMsg,
+                )
+            }
+        }
         AlertDialog(
             onDismissRequest = {
                 showDecryptDialog = false
                 pendingImportRawJson = null
                 decryptPassphrase = ""
+                showDecryptPassphrase = false
             },
             title = { Text(stringResource(R.string.settings_backup_decrypt_title)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .imePadding(),
+                ) {
                     Text(
                         stringResource(R.string.settings_backup_decrypt_prompt),
                         style = AuroraTypography.bodyMedium,
@@ -3024,8 +3241,44 @@ private fun SettingsMainContent(
                         value = decryptPassphrase,
                         onValueChange = { decryptPassphrase = it },
                         singleLine = true,
+                        label = { Text(stringResource(R.string.settings_backup_passphrase_label)) },
                         shape = RoundedCornerShape(AuroraRadii.input),
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (showDecryptPassphrase) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showDecryptPassphrase = !showDecryptPassphrase },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                    .auroraFocusRing(CircleShape),
+                            ) {
+                                Icon(
+                                    imageVector = if (showDecryptPassphrase) {
+                                        Icons.Outlined.VisibilityOff
+                                    } else {
+                                        Icons.Outlined.Visibility
+                                    },
+                                    contentDescription = stringResource(
+                                        if (showDecryptPassphrase) {
+                                            R.string.settings_hide_passphrase_cd
+                                        } else {
+                                            R.string.settings_show_passphrase_cd
+                                        },
+                                    ),
+                                    tint = palette.onSurfaceSecondary,
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { submitDecrypt() },
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
@@ -3034,22 +3287,7 @@ private fun SettingsMainContent(
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        val raw = pendingImportRawJson
-                        val pass = decryptPassphrase
-                        showDecryptDialog = false
-                        pendingImportRawJson = null
-                        decryptPassphrase = ""
-                        if (raw != null) {
-                            viewModel.importBackupRawJson(
-                                rawJson = raw,
-                                passphrase = pass,
-                                onSuccessFormat = { count -> resources.getString(R.string.settings_backup_imported, count) },
-                                onErrorFormat = { err -> resources.getString(R.string.settings_backup_failed, err) },
-                                lockedNotice = homeGridLockedMsg,
-                            )
-                        }
-                    },
+                    onClick = submitDecrypt,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.accent,
                         contentColor = palette.onAccent,
@@ -3064,6 +3302,7 @@ private fun SettingsMainContent(
                         showDecryptDialog = false
                         pendingImportRawJson = null
                         decryptPassphrase = ""
+                        showDecryptPassphrase = false
                     },
                 ) {
                     Text(stringResource(R.string.action_cancel), color = palette.accent)
@@ -3071,6 +3310,20 @@ private fun SettingsMainContent(
             },
         )
     }
+}
+
+private fun localizedBackupErrorMessage(
+    rawReason: String,
+    resources: android.content.res.Resources,
+): String {
+    val resId = when (classifyBackupError(rawReason)) {
+        BackupErrorCode.INVALID_FORMAT -> R.string.backup_error_invalid_format
+        BackupErrorCode.TOO_LARGE -> R.string.backup_error_too_large
+        BackupErrorCode.LIMIT_EXCEEDED -> R.string.settings_backup_error_limit
+        BackupErrorCode.WRONG_PASSWORD -> R.string.backup_error_wrong_password
+        BackupErrorCode.GENERIC -> R.string.backup_error_generic
+    }
+    return resources.getString(resId)
 }
 
 internal fun shouldShowPreviewDock(settings: LauncherSettings): Boolean =
@@ -3099,10 +3352,12 @@ private fun WallpaperPreviewCard(
     val palette = AuroraTheme.palette
     val cardShape = remember { RoundedCornerShape(AuroraRadii.input) }
     val tagShape = remember { RoundedCornerShape(6.dp) }
+    val cardWidth = if (LocalDensity.current.fontScale > 1.3f) 140.dp else 102.dp
     Column(
         verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
         modifier = Modifier
-            .width(102.dp)
+            .widthIn(min = 102.dp, max = 140.dp)
+            .width(cardWidth)
             .clip(cardShape)
             .auroraFocusRing(cardShape)
             .selectable(
@@ -3222,7 +3477,7 @@ private fun SettingsStylePresetChip(
     val borderColor = if (selected) {
         palette.accent
     } else {
-        palette.outline.copy(alpha = 0.28f)
+        palette.outline
     }
     val swatchBorderColor = if (isLightSwatch) {
         palette.outline.copy(alpha = 0.48f)
@@ -3303,7 +3558,7 @@ private fun HiddenAppsSubScreen(
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
-                    if (ev.type == KeyEventType.KeyDown) onBack()
+                    if (ev.type == KeyEventType.KeyUp) onBack()
                     true
                 } else {
                     false
@@ -3348,12 +3603,29 @@ private fun HiddenAppsSubScreen(
             }
 
             if (hiddenApps.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.settings_hidden_apps_empty),
-                    style = AuroraTypography.bodyLarge,
-                    color = palette.onSurfaceSecondary,
-                    modifier = Modifier.padding(AuroraSpacing.md),
-                )
+                val emptyShape = remember { RoundedCornerShape(AuroraRadii.card) }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(emptyShape)
+                        .background(palette.surface)
+                        .border(1.dp, palette.outline.copy(alpha = 0.25f), emptyShape)
+                        .padding(AuroraSpacing.lg),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.VisibilityOff,
+                        contentDescription = null,
+                        tint = palette.onSurfaceSecondary,
+                        modifier = Modifier.size(32.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_hidden_apps_empty),
+                        style = AuroraTypography.bodyLarge,
+                        color = palette.onSurfaceSecondary,
+                    )
+                }
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
                     items(hiddenApps, key = { it.key.asCompactKey() }) { app ->
@@ -3457,7 +3729,7 @@ private fun LockedAppsSubScreen(
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
-                    if (ev.type == KeyEventType.KeyDown) onBack()
+                    if (ev.type == KeyEventType.KeyUp) onBack()
                     true
                 } else {
                     false
@@ -3502,12 +3774,29 @@ private fun LockedAppsSubScreen(
             }
 
             if (lockedApps.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.settings_locked_apps_empty),
-                    style = AuroraTypography.bodyLarge,
-                    color = palette.onSurfaceSecondary,
-                    modifier = Modifier.padding(AuroraSpacing.md),
-                )
+                val emptyShape = remember { RoundedCornerShape(AuroraRadii.card) }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(emptyShape)
+                        .background(palette.surface)
+                        .border(1.dp, palette.outline.copy(alpha = 0.25f), emptyShape)
+                        .padding(AuroraSpacing.lg),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = palette.onSurfaceSecondary,
+                        modifier = Modifier.size(32.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_locked_apps_empty),
+                        style = AuroraTypography.bodyLarge,
+                        color = palette.onSurfaceSecondary,
+                    )
+                }
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
                     items(lockedApps, key = { it.key.asCompactKey() }) { app ->
@@ -3608,7 +3897,7 @@ private fun StaticInfoSubScreen(
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
-                    if (ev.type == KeyEventType.KeyDown) onBack()
+                    if (ev.type == KeyEventType.KeyUp) onBack()
                     true
                 } else {
                     false
@@ -3712,17 +4001,44 @@ private fun SettingsJumpPillBar(
     onJumpToSection: (SettingsSection) -> Unit,
 ) {
     val palette = AuroraTheme.palette
+    val reduceMotion = AuroraTheme.reduceMotion
+    val density = LocalDensity.current
     val pillShape = remember { RoundedCornerShape(AuroraRadii.input) }
-    val activeJumpSection by remember(listState, itemIndexToSection) {
+    val minLeadingVisiblePx = with(density) { 72.dp.roundToPx() }
+    var jumpedSection by remember { mutableStateOf<SettingsSection?>(null) }
+
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                jumpedSection = null
+            }
+        }
+    }
+
+    val activeJumpSection by remember(listState, itemIndexToSection, minLeadingVisiblePx) {
         derivedStateOf {
-            itemIndexToSection.getOrElse(listState.firstVisibleItemIndex) {
+            val override = jumpedSection
+            if (override != null && !listState.canScrollForward && listState.canScrollBackward) {
+                return@derivedStateOf override
+            }
+            val layoutInfo = listState.layoutInfo
+            val viewportStart = layoutInfo.viewportStartOffset
+            val meaningfulItem = layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                (item.offset + item.size - viewportStart) >= minLeadingVisiblePx
+            } ?: layoutInfo.visibleItemsInfo.firstOrNull()
+            val targetIdx = meaningfulItem?.index ?: listState.firstVisibleItemIndex
+            itemIndexToSection.getOrElse(targetIdx) {
                 SettingsSection.APPEARANCE
             }
         }
     }
 
     LaunchedEffect(activeJumpSection) {
-        pillRowState.animateScrollToItem(activeJumpSection.ordinal)
+        if (reduceMotion) {
+            pillRowState.scrollToItem(activeJumpSection.ordinal)
+        } else {
+            pillRowState.animateScrollToItem(activeJumpSection.ordinal)
+        }
     }
 
     LazyRow(
@@ -3744,31 +4060,30 @@ private fun SettingsJumpPillBar(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 44.dp)
                     .clip(pillShape)
-                    .background(if (isCurrent) palette.accent else palette.surfaceVariant)
-                    .then(
-                        if (isCurrent) {
-                            Modifier
-                        } else {
-                            Modifier.border(
-                                width = 1.dp,
-                                color = palette.outline.copy(alpha = 0.28f),
-                                shape = pillShape,
-                            )
-                        },
+                    .background(
+                        if (isCurrent) palette.accent.copy(alpha = 0.14f) else palette.surface,
+                    )
+                    .border(
+                        width = if (isCurrent) 1.5.dp else 1.dp,
+                        color = if (isCurrent) palette.accent else palette.outline,
+                        shape = pillShape,
                     )
                     .auroraFocusRing(pillShape)
                     .selectable(
                         selected = isCurrent,
                         role = Role.Tab,
-                        onClick = { onJumpToSection(section) },
+                        onClick = {
+                            jumpedSection = section
+                            onJumpToSection(section)
+                        },
                     )
                     .padding(horizontal = 14.dp, vertical = AuroraSpacing.xs),
             ) {
                 Text(
                     text = stringResource(section.jumpLabelRes),
                     style = AuroraTypography.bodyMedium,
-                    color = if (isCurrent) palette.onAccent else palette.onSurface,
-                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isCurrent) palette.accent else palette.onSurface,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -3888,7 +4203,7 @@ private fun SettingsGroupCardChunk(
             Text(
                 text = title,
                 style = AuroraTypography.titleMedium,
-                color = palette.accent,
+                color = palette.onBackground,
                 fontWeight = FontWeight.SemiBold,
             )
         }
@@ -3942,13 +4257,13 @@ private fun SettingsSwitchRow(
             Text(
                 text = label,
                 style = AuroraTypography.bodyLarge,
-                color = if (enabled) palette.onSurface else palette.onSurface.copy(alpha = 0.5f),
+                color = if (enabled) palette.onSurface else palette.onSurfaceSecondary,
             )
             if (subtitle != null) {
                 Text(
                     text = subtitle,
                     style = AuroraTypography.bodyMedium,
-                    color = if (enabled) palette.onSurfaceSecondary else palette.onSurfaceSecondary.copy(alpha = 0.5f),
+                    color = if (enabled) palette.onSurfaceSecondary else palette.onSurfaceSecondary.copy(alpha = 0.85f),
                 )
             }
         }
@@ -3975,6 +4290,11 @@ private fun SettingsPill(
             .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
             .clip(shape)
             .background(if (selected) palette.accent else palette.surfaceVariant)
+            .border(
+                width = 1.dp,
+                color = if (selected) palette.accent else palette.outline,
+                shape = shape,
+            )
             .auroraFocusRing(shape)
             .selectable(
                 selected = selected,

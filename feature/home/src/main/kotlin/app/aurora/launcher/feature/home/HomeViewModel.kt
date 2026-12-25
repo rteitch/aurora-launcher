@@ -95,13 +95,21 @@ class HomeViewModel @Inject constructor(
     private val modeFlow = MutableStateFlow<HomeUiMode>(HomeUiMode.Normal)
     private val quickActionsFlow = MutableStateFlow<QuickActionsTarget?>(null)
 
-    private val undoStack = ArrayDeque<WorkspaceSnapshot>()
-    private val redoStack = ArrayDeque<WorkspaceSnapshot>()
+    private data class DeletedPageSettingsDelta(
+        val pageId: Long,
+        val wasHidden: Boolean,
+        val wasDefault: Boolean,
+    )
 
-    /**
-     * Serializes every workspace mutation (and the undo/redo bookkeeping tied to it) so two rapid
-     * gestures can never interleave their read-snapshot / write-repository / push-undo steps.
-     */
+    private data class HistoryEntry(
+        val snapshot: WorkspaceSnapshot,
+        val deletedPageDelta: DeletedPageSettingsDelta? = null,
+    )
+
+    private val undoStack = ArrayDeque<HistoryEntry>()
+    private val redoStack = ArrayDeque<HistoryEntry>()
+
+    // Serializes workspace mutations with undo/redo updates so rapid gestures cannot interleave.
     private val mutationMutex = Mutex()
 
     /** Mirrors the UI rule: Smart Glance lives on the first visible page and only while the setting is on. */
@@ -122,8 +130,8 @@ class HomeViewModel @Inject constructor(
 
     private fun purgeHistoryReferencingWidgetIds(ids: Set<Int>) {
         if (ids.isEmpty()) return
-        undoStack.removeAll { snapshotReferencesAppWidgetId(it, ids) }
-        redoStack.removeAll { snapshotReferencesAppWidgetId(it, ids) }
+        undoStack.removeAll { snapshotReferencesAppWidgetId(it.snapshot, ids) }
+        redoStack.removeAll { snapshotReferencesAppWidgetId(it.snapshot, ids) }
         updateHistoryFlags()
     }
 
@@ -145,11 +153,19 @@ class HomeViewModel @Inject constructor(
         _canRedo.value = redoStack.isNotEmpty()
     }
 
-    private fun pushUndo(snapshot: WorkspaceSnapshot) {
+    private fun pushUndo(
+        snapshot: WorkspaceSnapshot,
+        deletedPageDelta: DeletedPageSettingsDelta? = null,
+    ) {
         if (undoStack.size >= 20) {
             undoStack.removeFirst()
         }
-        undoStack.addLast(snapshot)
+        undoStack.addLast(
+            HistoryEntry(
+                snapshot = snapshot,
+                deletedPageDelta = deletedPageDelta,
+            ),
+        )
         redoStack.clear()
         updateHistoryFlags()
     }
@@ -161,9 +177,37 @@ class HomeViewModel @Inject constructor(
                 if (undoStack.isEmpty()) return@withLock
                 val current = uiState.value.workspace
                 val target = undoStack.removeLast()
-                redoStack.addLast(current)
+                redoStack.addLast(
+                    HistoryEntry(
+                        snapshot = current,
+                        deletedPageDelta = target.deletedPageDelta,
+                    ),
+                )
                 updateHistoryFlags()
-                workspaceRepository.restoreSnapshot(target)
+                workspaceRepository.restoreSnapshot(target.snapshot)
+                val delta = target.deletedPageDelta
+                if (delta != null) {
+                    settingsRepository.updateSettings { cur ->
+                        val nextHidden = if (delta.wasHidden) {
+                            cur.hiddenPageIds + delta.pageId
+                        } else {
+                            cur.hiddenPageIds - delta.pageId
+                        }
+                        val nextDefault = if (delta.wasDefault && cur.defaultHomePageId == null) {
+                            delta.pageId
+                        } else {
+                            cur.defaultHomePageId
+                        }
+                        if (nextHidden != cur.hiddenPageIds || nextDefault != cur.defaultHomePageId) {
+                            cur.copy(
+                                hiddenPageIds = nextHidden,
+                                defaultHomePageId = nextDefault,
+                            )
+                        } else {
+                            cur
+                        }
+                    }
+                }
             }
         }
     }
@@ -175,9 +219,33 @@ class HomeViewModel @Inject constructor(
                 if (redoStack.isEmpty()) return@withLock
                 val current = uiState.value.workspace
                 val target = redoStack.removeLast()
-                undoStack.addLast(current)
+                undoStack.addLast(
+                    HistoryEntry(
+                        snapshot = current,
+                        deletedPageDelta = target.deletedPageDelta,
+                    ),
+                )
                 updateHistoryFlags()
-                workspaceRepository.restoreSnapshot(target)
+                workspaceRepository.restoreSnapshot(target.snapshot)
+                val delta = target.deletedPageDelta
+                if (delta != null) {
+                    settingsRepository.updateSettings { cur ->
+                        val nextHidden = cur.hiddenPageIds - delta.pageId
+                        val nextDefault = if (cur.defaultHomePageId == delta.pageId) {
+                            null
+                        } else {
+                            cur.defaultHomePageId
+                        }
+                        if (nextHidden != cur.hiddenPageIds || nextDefault != cur.defaultHomePageId) {
+                            cur.copy(
+                                hiddenPageIds = nextHidden,
+                                defaultHomePageId = nextDefault,
+                            )
+                        } else {
+                            cur
+                        }
+                    }
+                }
             }
         }
     }
@@ -393,10 +461,7 @@ class HomeViewModel @Inject constructor(
         is WorkspaceItem.WidgetStack -> DesktopPosition(item.pageId, item.cellX, item.cellY)
     }
 
-    /**
-     * Moves by a relative delta from the item's LIVE position, so repeated TalkBack steps compose
-     * correctly even when the caller still holds a stale [WorkspaceItem] snapshot.
-     */
+    /** Moves relative to the live item position so repeated accessibility steps compose cleanly. */
     fun moveItemByAccessibility(
         itemId: ItemId,
         dx: Int,
@@ -480,7 +545,11 @@ class HomeViewModel @Inject constructor(
                         spanX = spanX,
                         spanY = spanY,
                         minRow = minRow,
-                    ) ?: (0 to minRow)
+                    )
+                    if (free == null) {
+                        onLimitReached?.invoke()
+                        return@withLock
+                    }
                     targetPageId = nextPage.id
                     targetCell = free
                     effectiveSnapshot = snapshot
@@ -819,10 +888,7 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Compacts every page. Undo is recorded only when the repository reports that something
-     * actually moved, so a no-op pack never leaves a dead undo entry behind.
-     */
+    /** Compacts every page; records undo only if the repository reports movement. */
     fun packWorkspace(
         smartHeaderPageId: PageId? = null,
         onResult: ((Boolean) -> Unit)? = null,
@@ -930,6 +996,9 @@ class HomeViewModel @Inject constructor(
                 if (pageId.value in hidden) {
                     hidden.remove(pageId.value)
                 } else {
+                    if (pageId.value == cur.defaultHomePageId) {
+                        return@updateSettings cur
+                    }
                     val allPageIds = uiState.value.workspace.pages.map { it.id.value }.toSet()
                     val remainingVisible = allPageIds - hidden - setOf(pageId.value)
                     if (remainingVisible.isNotEmpty()) {
@@ -977,35 +1046,49 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             val ok = mutationMutex.withLock {
                 val prevSnap = uiState.value.workspace
-                val reserveTopRow = uiState.value.settings.showSmartHeaderOnPage1
+                val prevSettings = settingsRepository.currentSettingsOrNull() ?: uiState.value.settings
+                val reserveTopRow = prevSettings.showSmartHeaderOnPage1
                 val deleted = workspaceRepository.deletePage(
                     pageId = pageId,
                     gridSpec = prevSnap.gridSpec,
                     reservePage0TopRow = reserveTopRow,
                 )
                 if (deleted) {
-                    pushUndo(prevSnap)
+                    var delta = DeletedPageSettingsDelta(
+                        pageId = pageId.value,
+                        wasHidden = pageId.value in prevSettings.hiddenPageIds,
+                        wasDefault = prevSettings.defaultHomePageId == pageId.value,
+                    )
+                    settingsRepository.updateSettings { cur ->
+                        val wasHidden = pageId.value in cur.hiddenPageIds
+                        val wasDefault = cur.defaultHomePageId == pageId.value
+                        delta = DeletedPageSettingsDelta(
+                            pageId = pageId.value,
+                            wasHidden = wasHidden,
+                            wasDefault = wasDefault,
+                        )
+                        val updatedHidden = if (wasHidden) {
+                            cur.hiddenPageIds - pageId.value
+                        } else {
+                            cur.hiddenPageIds
+                        }
+                        val updatedDefault = if (wasDefault) {
+                            null
+                        } else {
+                            cur.defaultHomePageId
+                        }
+                        if (updatedHidden != cur.hiddenPageIds || updatedDefault != cur.defaultHomePageId) {
+                            cur.copy(hiddenPageIds = updatedHidden, defaultHomePageId = updatedDefault)
+                        } else {
+                            cur
+                        }
+                    }
+                    pushUndo(
+                        snapshot = prevSnap,
+                        deletedPageDelta = delta,
+                    )
                 }
                 deleted
-            }
-            if (ok) {
-                settingsRepository.updateSettings { cur ->
-                    val updatedHidden = if (pageId.value in cur.hiddenPageIds) {
-                        cur.hiddenPageIds - setOf(pageId.value)
-                    } else {
-                        cur.hiddenPageIds
-                    }
-                    val updatedDefault = if (cur.defaultHomePageId == pageId.value) {
-                        null
-                    } else {
-                        cur.defaultHomePageId
-                    }
-                    if (updatedHidden != cur.hiddenPageIds || updatedDefault != cur.defaultHomePageId) {
-                        cur.copy(hiddenPageIds = updatedHidden, defaultHomePageId = updatedDefault)
-                    } else {
-                        cur
-                    }
-                }
             }
             onResult(ok)
         }

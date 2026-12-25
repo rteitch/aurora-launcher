@@ -144,6 +144,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -697,7 +698,7 @@ fun AppLibraryPage(
         viewModel.setTabletViewport(isTabletViewport)
     }
 
-    // Synchronous UI-owned filter state prevents async ViewModel combine emissions from overwriting IME composition or jumping the cursor backwards.
+    // Synchronous TextFieldValue prevents IME composition glitches during async filtering.
     var localFilterQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(""))
     }
@@ -948,7 +949,7 @@ fun AppLibraryPage(
         lastExpandedCluster = expandedTitle to expandedApps
     }
 
-    // Solid high-contrast surfaces per DESIGN.md and antislop R-10 (glass reserved for Dock and active modal overlays).
+    // Solid surfaces keep glass reserved for dock and modal overlays.
     Box(
         contentAlignment = Alignment.TopCenter,
         modifier = modifier
@@ -1151,6 +1152,7 @@ fun AppLibraryPage(
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                                         modifier = Modifier
+                                            .horizontalScroll(rememberScrollState())
                                             .clip(RoundedCornerShape(AuroraRadii.input))
                                             .background(palette.surfaceVariant)
                                             .padding(2.dp),
@@ -1211,24 +1213,14 @@ fun AppLibraryPage(
                         }
                     }
                 } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.library_title),
-                            style = AuroraTypography.headlineMedium,
-                            color = palette.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-
+                    val wrapHeaderTabs = density.fontScale >= 1.5f && configuration.screenWidthDp < 400
+                    val modeTabsRow: @Composable () -> Unit = {
+                        val tabsShape = remember { RoundedCornerShape(AuroraRadii.input) }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(AuroraRadii.input))
+                                .horizontalScroll(rememberScrollState())
+                                .clip(tabsShape)
                                 .background(palette.surfaceVariant)
                                 .padding(2.dp),
                         ) {
@@ -1249,7 +1241,8 @@ fun AppLibraryPage(
                                 },
                             )
                         }
-
+                    }
+                    val closeButton: @Composable () -> Unit = {
                         if (dismissModalCleanly != null) {
                             IconButton(
                                 onClick = dismissModalCleanly,
@@ -1266,6 +1259,46 @@ fun AppLibraryPage(
                                     tint = palette.onBackground,
                                 )
                             }
+                        }
+                    }
+                    if (wrapHeaderTabs) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.library_title),
+                                    style = AuroraTypography.headlineMedium,
+                                    color = palette.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                closeButton()
+                            }
+                            modeTabsRow()
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.library_title),
+                                style = AuroraTypography.headlineMedium,
+                                color = palette.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            modeTabsRow()
+                            closeButton()
                         }
                     }
 
@@ -1405,8 +1438,13 @@ fun AppLibraryPage(
                             .border(1.dp, palette.outline.copy(alpha = 0.25f), RoundedCornerShape(AuroraRadii.card))
                             .padding(AuroraSpacing.lg),
                     ) {
+                        val activeSearchText = localFilterQuery.text.trim()
                         Text(
-                            text = stringResource(R.string.library_empty_title),
+                            text = if (activeSearchText.isNotEmpty()) {
+                                stringResource(R.string.library_empty_search_title, activeSearchText)
+                            } else {
+                                stringResource(R.string.library_empty_title)
+                            },
                             style = AuroraTypography.titleMedium,
                             color = palette.onSurface,
                         )
@@ -1415,6 +1453,24 @@ fun AppLibraryPage(
                             style = AuroraTypography.bodyMedium,
                             color = palette.onSurfaceSecondary,
                         )
+                        if (activeSearchText.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    clearFilter()
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus(force = true)
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.action_clear_search),
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                     }
                     if (showLockedPrivateSpace) {
                         LockedPrivateSpaceCard(
@@ -1534,7 +1590,7 @@ fun AppLibraryPage(
                         .background(palette.surfaceVariant)
                         .border(
                             width = 0.75.dp,
-                            color = if (palette.isDark) palette.glassHairline.copy(alpha = 0.22f) else palette.outline.copy(alpha = 0.22f),
+                            color = if (palette.isDark) palette.glassHairline.copy(alpha = 0.26f) else palette.outline.copy(alpha = 0.36f),
                             shape = iconShape,
                         )
                 }
@@ -2205,7 +2261,7 @@ fun AppLibraryPage(
         )
     }
 
-    // Uninstall confirmation protected by filterTouchesWhenObscured (section 11.3)
+    // Filter obscured touches on destructive confirmation.
     val hostView = LocalView.current
     val confirmingUninstall = uninstallConfirmTarget
     DisposableEffect(confirmingUninstall != null) {
@@ -2666,10 +2722,12 @@ private fun AlphabetFastScrubberRail(
             .padding(vertical = AuroraSpacing.xs),
     ) {
         val maxHeightDp = maxHeight.value.toInt().coerceAtLeast(120)
-        val displayedLetters = remember(maxHeightDp, sectionIndexMap.keys) {
+        val fontScale = LocalDensity.current.fontScale
+        val displayedLetters = remember(maxHeightDp, sectionIndexMap.keys, fontScale) {
             selectDisplayedScrubberLetters(
                 maxHeightDp = maxHeightDp,
                 populatedLetters = sectionIndexMap.keys,
+                fontScale = fontScale,
             )
         }
         val latestOnSelect by rememberUpdatedState(onSelectLetter)
@@ -2801,13 +2859,13 @@ private fun AlphabetFastScrubberRail(
                         Text(
                             text = letter,
                             style = AuroraTypography.labelSmall.copy(
-                                fontSize = if (displayedLetters.size > 20) 9.5.sp else 10.5.sp,
-                                lineHeight = if (displayedLetters.size > 20) 10.5.sp else 12.sp,
+                                fontSize = (if (displayedLetters.size > 20) 9.5f else (10.5f / fontScale.coerceAtLeast(1f)).coerceAtLeast(8.5f)).sp,
+                                lineHeight = (if (displayedLetters.size > 20) 10.5f else (12f / fontScale.coerceAtLeast(1f)).coerceAtLeast(9.5f)).sp,
                             ),
                             color = when {
                                 isActive -> palette.accent
                                 isPopulated -> palette.onSurface
-                                else -> palette.onSurfaceSecondary.copy(alpha = 0.55f)
+                                else -> palette.onSurfaceSecondary
                             },
                             fontWeight = if (isActive || isPopulated) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
@@ -2967,7 +3025,7 @@ private fun CategoryClusterAppTile(
                     .align(Alignment.TopEnd)
                     .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFC62828))
+                    .background(palette.badgeRed)
                     .border(1.dp, Color.White, CircleShape)
                     .padding(horizontal = 3.dp),
             ) {
@@ -3074,13 +3132,16 @@ private fun CategoryClusterCard(
             .border(1.dp, palette.outline.copy(alpha = 0.25f), cardShape)
             .auroraFocusRing(cardShape)
             .clickable(onClick = onExpandCluster)
-            .padding(cardPaddingDp.dp),
+            .padding(
+                horizontal = if (compactTitle) 4.dp else cardPaddingDp.dp,
+                vertical = cardPaddingDp.dp,
+            ),
     ) {
         if (centerCompactCluster) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .sizeIn(maxWidth = previewMaxSide, maxHeight = previewMaxSide)
+                    .sizeIn(maxWidth = previewMaxSide)
                     .fillMaxWidth()
                     .aspectRatio(1f),
             ) {
@@ -3138,10 +3199,74 @@ private fun CategoryClusterCard(
                     }
                 }
             }
+        } else if (apps.size == 3) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(innerSpacing, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .sizeIn(maxWidth = previewMaxSide)
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .padding(horizontal = if (compactTitle) (cardPaddingDp - 4).coerceAtLeast(0).dp else 0.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(innerSpacing),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    apps.take(2).forEach { app ->
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            CategoryClusterAppTile(
+                                app = app,
+                                settings = settings,
+                                badgeCounts = badgeCounts,
+                                iconLoader = iconLoader,
+                                iconOverrides = iconOverrides,
+                                iconShape = iconShape,
+                                maxIconSlotDp = maxIconSlotDp,
+                                isLiquidGlass = isLiquidGlass,
+                                monochromeFilter = monochromeFilter,
+                                suspendedFilter = suspendedFilter,
+                                slotSurfaceModifier = slotSurfaceModifier,
+                                glassSheenBrush = glassSheenBrush,
+                                onLaunchApp = onLaunchApp,
+                                onAppLongPress = onAppLongPress,
+                            )
+                        }
+                    }
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxWidth(0.5f),
+                ) {
+                    CategoryClusterAppTile(
+                        app = apps[2],
+                        settings = settings,
+                        badgeCounts = badgeCounts,
+                        iconLoader = iconLoader,
+                        iconOverrides = iconOverrides,
+                        iconShape = iconShape,
+                        maxIconSlotDp = maxIconSlotDp,
+                        isLiquidGlass = isLiquidGlass,
+                        monochromeFilter = monochromeFilter,
+                        suspendedFilter = suspendedFilter,
+                        slotSurfaceModifier = slotSurfaceModifier,
+                        glassSheenBrush = glassSheenBrush,
+                        onLaunchApp = onLaunchApp,
+                        onAppLongPress = onAppLongPress,
+                    )
+                }
+            }
         } else {
             Column(
                 verticalArrangement = Arrangement.spacedBy(innerSpacing),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .sizeIn(maxWidth = previewMaxSide)
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .padding(horizontal = if (compactTitle) (cardPaddingDp - 4).coerceAtLeast(0).dp else 0.dp),
             ) {
                 for (row in 0 until 2) {
                     Row(
@@ -3270,18 +3395,20 @@ private fun CategoryClusterCard(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(if (compactTitle) 4.dp else 6.dp, Alignment.CenterHorizontally),
             modifier = Modifier
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = if (compactTitle) 22.dp else 38.dp)
                 .semantics(mergeDescendants = true) {
                     contentDescription = categoryCountCd
                 },
         ) {
             Text(
                 text = title,
-                style = AuroraTypography.bodyMedium,
+                style = if (compactTitle) AuroraTypography.labelMedium else AuroraTypography.bodyMedium,
                 color = palette.onSurface,
                 fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
                 maxLines = if (compactTitle) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),

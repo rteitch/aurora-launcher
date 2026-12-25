@@ -1,6 +1,5 @@
 package app.aurora.launcher.feature.home
 
-import android.app.SearchManager
 import android.app.WallpaperManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -124,7 +123,7 @@ import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Apps
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -229,6 +228,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -573,6 +573,17 @@ private fun HomeDefaultPageBackHandler(
     }
 }
 
+private suspend fun PagerState.scrollToPageRespectingMotion(
+    page: Int,
+    reduceMotion: Boolean,
+) {
+    if (reduceMotion) {
+        scrollToPage(page)
+    } else {
+        animateScrollToPage(page, animationSpec = AuroraMotion.pagerFlingSnapSpec())
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
@@ -634,6 +645,8 @@ fun HomeScreen(
     onOpenSystemWallpaperPicker: (() -> Unit)? = null,
     onOpenLiveWallpaperPicker: (() -> Unit)? = null,
     suppressDockBackdropBlur: Boolean = false,
+    requestedScrollPageIndex: Int? = null,
+    onRequestedScrollHandled: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(isTabletViewport) {
@@ -763,7 +776,20 @@ fun HomeScreen(
         val idx = workspacePages.indexOfFirst { it.id == targetId }
         if (idx >= 0) {
             pendingScrollPageId = null
-            pagerState.animateScrollToPage(idx, animationSpec = AuroraMotion.pagerFlingSnapSpec())
+            pagerState.scrollToPageRespectingMotion(idx, reduceMotion)
+        }
+    }
+
+    LaunchedEffect(requestedScrollPageIndex, workspacePages.size) {
+        val targetIdx = requestedScrollPageIndex ?: return@LaunchedEffect
+        if (targetIdx in workspacePages.indices) {
+            onRequestedScrollHandled()
+            pagerState.scrollToPageRespectingMotion(targetIdx, reduceMotion)
+        } else if (workspacePages.isNotEmpty()) {
+            delay(500L)
+            val clampedIdx = targetIdx.coerceIn(0, workspacePages.lastIndex)
+            onRequestedScrollHandled()
+            pagerState.scrollToPageRespectingMotion(clampedIdx, reduceMotion)
         }
     }
 
@@ -785,10 +811,7 @@ fun HomeScreen(
                 focusManager.clearFocus(force = true)
                 keyboardController?.hide()
                 scope.launch {
-                    pagerState.animateScrollToPage(
-                        defaultHomePageIndex,
-                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
-                    )
+                    pagerState.scrollToPageRespectingMotion(defaultHomePageIndex, reduceMotion)
                 }
             },
         )
@@ -822,10 +845,7 @@ fun HomeScreen(
             if (isEditMode) {
                 viewModel.exitEditMode()
             } else if (pagerState.currentPage != defaultHomePageIndex) {
-                pagerState.animateScrollToPage(
-                    defaultHomePageIndex,
-                    animationSpec = AuroraMotion.pagerFlingSnapSpec(),
-                )
+                pagerState.scrollToPageRespectingMotion(defaultHomePageIndex, reduceMotion)
             }
         }
     }
@@ -880,6 +900,9 @@ fun HomeScreen(
     val desktopItemCoordsRef = remember { HashMap<ItemId, Triple<PageId, WorkspaceItem, LayoutCoordinates>>() }
     val dockItemCoordsRef = remember { HashMap<ItemId, Pair<WorkspaceItem, LayoutCoordinates>>() }
     val edgeScrollJobRef = remember { PlainRef<Job?>(null) }
+    val edgeAddPageInFlightRef = remember { PlainRef(false) }
+    val edgeAddPageBaseCountRef = remember { PlainRef(0) }
+    val latestReduceMotion = rememberUpdatedState(reduceMotion)
     val rootWindowWidthPxRef = remember { PlainRef(0f) }
     val rootWindowHeightPxRef = remember { PlainRef(0f) }
     val lastDroppedItemIdRef = remember { PlainRef<ItemId?>(null) }
@@ -938,12 +961,20 @@ fun HomeScreen(
             smartHeaderCoordsRef.value = null
             edgeScrollJobRef.value?.cancel()
             edgeScrollJobRef.value = null
+            edgeAddPageInFlightRef.value = false
             dragOverlayState.clear()
+        }
+    }
+
+    LaunchedEffect(workspacePages.size) {
+        if (edgeAddPageInFlightRef.value && workspacePages.size != edgeAddPageBaseCountRef.value) {
+            edgeAddPageInFlightRef.value = false
         }
     }
 
     LaunchedEffect(isDragging) {
         if (!isDragging) {
+            edgeAddPageInFlightRef.value = false
             dragOverlayState.clear()
         }
     }
@@ -1073,6 +1104,9 @@ fun HomeScreen(
 
     LaunchedEffect(state.settings.desktopLocked) {
         if (state.settings.desktopLocked) {
+            edgeScrollJobRef.value?.cancel()
+            edgeScrollJobRef.value = null
+            edgeAddPageInFlightRef.value = false
             quickSheetState.showQuickCustomizeSheet = false
             showSortSheet = false
             if (isEditMode) {
@@ -1107,42 +1141,36 @@ fun HomeScreen(
             .focusRequester(homeFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    if (event.key == Key.Escape) {
-                        if (quickSheetState.showQuickWallpaperSheet) {
-                            quickSheetState.showQuickWallpaperSheet = false
-                            return@onPreviewKeyEvent true
-                        }
-                        if (quickSheetState.showQuickCustomizeSheet) {
-                            quickSheetState.showQuickCustomizeSheet = false
-                            return@onPreviewKeyEvent true
-                        }
-                        if (showSortSheet) {
-                            showSortSheet = false
-                            return@onPreviewKeyEvent true
-                        }
-                        if (showPageManagement) {
-                            showPageManagement = false
-                            return@onPreviewKeyEvent true
-                        }
-                        if (state.quickActionsTarget != null || state.mode is HomeUiMode.QuickActions) {
-                            viewModel.dismissQuickActions()
-                            return@onPreviewKeyEvent true
-                        }
-                        if (isEditMode) {
-                            viewModel.exitEditMode()
-                            return@onPreviewKeyEvent true
-                        }
-                        if (pagerState.currentPage != defaultHomePageIndex) {
-                            scope.launch {
-                                pagerState.animateScrollToPage(
-                                    defaultHomePageIndex,
-                                    animationSpec = AuroraMotion.pagerFlingSnapSpec(),
-                                )
+                if (event.key == Key.Escape && (event.type == KeyEventType.KeyDown || event.type == KeyEventType.KeyUp)) {
+                    val canHandleEscape = quickSheetState.showQuickWallpaperSheet ||
+                        quickSheetState.showQuickCustomizeSheet ||
+                        showSortSheet ||
+                        showPageManagement ||
+                        state.quickActionsTarget != null ||
+                        state.mode is HomeUiMode.QuickActions ||
+                        isEditMode ||
+                        pagerState.currentPage != defaultHomePageIndex
+                    if (canHandleEscape) {
+                        if (event.type == KeyEventType.KeyUp) {
+                            when {
+                                quickSheetState.showQuickWallpaperSheet -> quickSheetState.showQuickWallpaperSheet = false
+                                quickSheetState.showQuickCustomizeSheet -> quickSheetState.showQuickCustomizeSheet = false
+                                showSortSheet -> showSortSheet = false
+                                showPageManagement -> showPageManagement = false
+                                state.quickActionsTarget != null || state.mode is HomeUiMode.QuickActions ->
+                                    viewModel.dismissQuickActions()
+                                isEditMode -> viewModel.exitEditMode()
+                                pagerState.currentPage != defaultHomePageIndex -> {
+                                    scope.launch {
+                                        pagerState.scrollToPageRespectingMotion(defaultHomePageIndex, reduceMotion)
+                                    }
+                                }
                             }
-                            return@onPreviewKeyEvent true
                         }
+                        return@onPreviewKeyEvent true
                     }
+                }
+                if (event.type == KeyEventType.KeyDown) {
                     val currentlyOnAppLibrary = showAppLibrary && pagerState.currentPage == workspacePages.size
                     if (
                         !currentlyOnAppLibrary &&
@@ -1233,9 +1261,9 @@ fun HomeScreen(
                                     SwipeUpAction.APP_LIBRARY -> {
                                         if (showAppLibrary) {
                                             scope.launch {
-                                                pagerState.animateScrollToPage(
+                                                pagerState.scrollToPageRespectingMotion(
                                                     workspacePages.size,
-                                                    animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                                    latestReduceMotion.value,
                                                 )
                                             }
                                         } else {
@@ -1311,6 +1339,12 @@ fun HomeScreen(
             isEditMode = isEditMode,
             isLandscapeCompactHeight = isLandscapeCompactHeight,
         )
+        val normalModeShowsBottomSearchPill = HomeLayoutMetricsCalculator.shouldShowBottomSearchPill(
+            layoutStyle = state.settings.homeLayoutStyle,
+            showBottomSearchPillSetting = state.settings.showBottomSearchPill,
+            isEditMode = false,
+            isLandscapeCompactHeight = isLandscapeCompactHeight,
+        )
         val showDockOnCurrentPage = showDock && !isCurrentPageFocusList
         val showHomePageIndicator = HomeLayoutMetricsCalculator.shouldShowHomePageIndicator(
             pageCount = totalPagerPages,
@@ -1367,10 +1401,7 @@ fun HomeScreen(
         val openAppLibraryAction: () -> Unit = {
             if (showAppLibrary) {
                 scope.launch {
-                    pagerState.animateScrollToPage(
-                        workspacePages.size,
-                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
-                    )
+                    pagerState.scrollToPageRespectingMotion(workspacePages.size, reduceMotion)
                 }
             } else {
                 onOpenAppLibraryModal()
@@ -1467,11 +1498,20 @@ fun HomeScreen(
                     val downWindowPos = rootOrigin + down.position
 
                     val currentPageIdx = pagerState.currentPage
+                    val currentPage = latestWorkspacePages.value.getOrNull(currentPageIdx)
                     val topBarBounds = editTopBarCoordsByPageRef[currentPageIdx].safeBoundsInWindow()
                     val bottomBarBounds = editBottomBarCoordsRef.value.safeBoundsInWindow()
                     val pageIndicatorBounds = pageIndicatorCoordsRef.value.safeBoundsInWindow()
-                    val smartHeaderBounds = if (currentPageIdx == 0) {
-                        smartHeaderCoordsRef.value.safeBoundsInWindow()
+                    val badgeOverhangPx = 10.dp.toPx()
+                    val smartHeaderBounds = if (currentPage != null && currentPage.id == latestSmartHeaderPageId.value) {
+                        smartHeaderCoordsRef.value.safeBoundsInWindow()?.let { rect ->
+                            Rect(
+                                left = rect.left - badgeOverhangPx,
+                                top = rect.top - badgeOverhangPx,
+                                right = rect.right + badgeOverhangPx,
+                                bottom = rect.bottom + badgeOverhangPx,
+                            )
+                        }
                     } else {
                         null
                     }
@@ -1483,8 +1523,6 @@ fun HomeScreen(
                     ) {
                         return@awaitEachGesture
                     }
-
-                    val currentPage = latestWorkspacePages.value.getOrNull(currentPageIdx)
 
                     var hitItem: WorkspaceItem? = null
                     var hitBounds: Rect? = null
@@ -1730,47 +1768,62 @@ fun HomeScreen(
                                 }
                                 // Screen-edge dwell turns pages or appends a new page when dragging past the last page.
                                 if (!pointerOverDock && currentWindowPos.x <= edgeThresholdPx && pagerState.currentPage > 0) {
+                                    edgeAddPageInFlightRef.value = false
                                     if (edgeScrollJobRef.value?.isActive != true) {
                                         edgeScrollJobRef.value = scope.launch {
                                             delay(400L)
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            pagerState.animateScrollToPage(
+                                            pagerState.scrollToPageRespectingMotion(
                                                 (pagerState.currentPage - 1).coerceAtLeast(0),
-                                                animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                                latestReduceMotion.value,
                                             )
                                         }
                                     }
                                 } else if (isRightEdgeDwell) {
                                     if (pagerState.currentPage < wsPages.lastIndex) {
+                                        edgeAddPageInFlightRef.value = false
                                         if (edgeScrollJobRef.value?.isActive != true) {
                                             edgeScrollJobRef.value = scope.launch {
                                                 delay(400L)
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 val maxTarget = latestWorkspacePages.value.lastIndex.coerceAtLeast(0)
-                                                pagerState.animateScrollToPage(
+                                                pagerState.scrollToPageRespectingMotion(
                                                     (pagerState.currentPage + 1).coerceAtMost(maxTarget),
-                                                    animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                                    latestReduceMotion.value,
                                                 )
                                             }
                                         }
                                     } else if (pagerState.currentPage == wsPages.lastIndex) {
-                                        if (edgeScrollJobRef.value?.isActive != true) {
+                                        if (!edgeAddPageInFlightRef.value && edgeScrollJobRef.value?.isActive != true) {
                                             edgeScrollJobRef.value = scope.launch {
                                                 delay(550L)
+                                                if (edgeAddPageInFlightRef.value || latestSettings.value.desktopLocked) {
+                                                    edgeAddPageInFlightRef.value = false
+                                                    return@launch
+                                                }
+                                                edgeAddPageInFlightRef.value = true
+                                                edgeAddPageBaseCountRef.value = latestWorkspacePages.value.size
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                viewModel.addNewPage(
-                                                    onCreatedPageId = { createdId ->
-                                                        pendingScrollPageId = createdId
-                                                    },
-                                                    onLimitReached = {
-                                                        latestOnShowMessage.value(pageMaxLimitNotice)
-                                                    },
-                                                )
+                                                try {
+                                                    viewModel.addNewPage(
+                                                        onCreatedPageId = { createdId ->
+                                                            pendingScrollPageId = createdId
+                                                        },
+                                                        onLimitReached = {
+                                                            edgeAddPageInFlightRef.value = false
+                                                            latestOnShowMessage.value(pageMaxLimitNotice)
+                                                        },
+                                                    )
+                                                } catch (t: Throwable) {
+                                                    edgeAddPageInFlightRef.value = false
+                                                    throw t
+                                                }
                                             }
                                         }
                                     }
                                 } else {
                                     edgeScrollJobRef.value?.cancel()
+                                    edgeAddPageInFlightRef.value = false
                                 }
 
                                 updateHoverAndDropPreview(currentWindowPos, dragged)
@@ -1782,21 +1835,22 @@ fun HomeScreen(
                             val maxWorkspacePageIdx = latestWorkspacePages.value.lastIndex.coerceAtLeast(0)
                             if (totalDx < -threshold && pagerState.currentPage < maxWorkspacePageIdx) {
                                 scope.launch {
-                                    pagerState.animateScrollToPage(
+                                    pagerState.scrollToPageRespectingMotion(
                                         (pagerState.currentPage + 1).coerceAtMost(maxWorkspacePageIdx),
-                                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                        latestReduceMotion.value,
                                     )
                                 }
                             } else if (totalDx > threshold && pagerState.currentPage > 0) {
                                 scope.launch {
-                                    pagerState.animateScrollToPage(
+                                    pagerState.scrollToPageRespectingMotion(
                                         pagerState.currentPage - 1,
-                                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                        latestReduceMotion.value,
                                     )
                                 }
                             }
                         } else if (dragStarted && dragged != null) {
                             edgeScrollJobRef.value?.cancel()
+                            edgeAddPageInFlightRef.value = false
                             val dRect = if (latestSettings.value.showDock) dockCoordsRef.value.safeBoundsInWindow() else null
                             val gRect = gridCoordsByPageRef[pagerState.currentPage].safeBoundsInWindow()
                             val hoverId = dragOverlayState.hoveredItemId
@@ -2013,9 +2067,9 @@ fun HomeScreen(
                                     DoubleTapAction.APP_LIBRARY -> {
                                         if (showAppLibrary) {
                                             scope.launch {
-                                                pagerState.animateScrollToPage(
+                                                pagerState.scrollToPageRespectingMotion(
                                                     workspacePages.size,
-                                                    animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                                    reduceMotion,
                                                 )
                                             }
                                         } else {
@@ -2061,29 +2115,31 @@ fun HomeScreen(
                     }
 
                     if (showEditChrome) {
-                        EditModeTopBar(
-                            canUndo = canUndo,
-                            canRedo = canRedo,
-                            onUndo = {
-                                lastDroppedItemIdRef.value = null
-                                viewModel.undo()
-                            },
-                            onRedo = {
-                                lastDroppedItemIdRef.value = null
-                                viewModel.redo()
-                            },
-                            onOpenSettings = {
-                                viewModel.exitEditMode()
-                                onOpenSettings()
-                            },
-                            onFinishEdit = viewModel::exitEditMode,
-                            modifier = Modifier
-                                .widthIn(max = HomeLayoutMetricsCalculator.TABLET_GRID_MAX_WIDTH_DP.dp)
-                                .padding(bottom = if (isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm)
-                                .onGloballyPositioned { coords ->
-                                    editTopBarCoordsByPageRef[pageIndex] = coords
+                        CompositionLocalProvider(LocalAuroraPalette provides homeChromePalette) {
+                            EditModeTopBar(
+                                canUndo = canUndo,
+                                canRedo = canRedo,
+                                onUndo = {
+                                    lastDroppedItemIdRef.value = null
+                                    viewModel.undo()
                                 },
-                        )
+                                onRedo = {
+                                    lastDroppedItemIdRef.value = null
+                                    viewModel.redo()
+                                },
+                                onOpenSettings = {
+                                    viewModel.exitEditMode()
+                                    onOpenSettings()
+                                },
+                                onFinishEdit = viewModel::exitEditMode,
+                                modifier = Modifier
+                                    .widthIn(max = HomeLayoutMetricsCalculator.TABLET_GRID_MAX_WIDTH_DP.dp)
+                                    .padding(bottom = if (isLandscapeCompactHeight) AuroraSpacing.xs else AuroraSpacing.sm)
+                                    .onGloballyPositioned { coords ->
+                                        editTopBarCoordsByPageRef[pageIndex] = coords
+                                    },
+                            )
+                        }
                     }
 
                     if (page != null) {
@@ -2504,7 +2560,13 @@ fun HomeScreen(
                                                                 viewModel.openQuickActions(item)
                                                             }
                                                         },
-                                                        onRemoveClick = { viewModel.removeItemFromHome(item.id) },
+                                                        onRemoveClick = {
+                                                            if (state.settings.desktopLocked) {
+                                                                onShowMessage(lockedNotice)
+                                                            } else {
+                                                                viewModel.removeItemFromHome(item.id)
+                                                            }
+                                                        },
                                                     )
                                                 }
 
@@ -2547,7 +2609,13 @@ fun HomeScreen(
                                                                 viewModel.openQuickActions(item)
                                                             }
                                                         },
-                                                        onRemoveClick = { viewModel.removeItemFromHome(item.id) },
+                                                        onRemoveClick = {
+                                                            if (state.settings.desktopLocked) {
+                                                                onShowMessage(lockedNotice)
+                                                            } else {
+                                                                viewModel.removeItemFromHome(item.id)
+                                                            }
+                                                        },
                                                     )
                                                 }
 
@@ -2808,7 +2876,7 @@ fun HomeScreen(
                                                 depthTiltXProvider = effectiveTiltXProvider,
                                                 depthTiltYProvider = effectiveTiltYProvider,
                                                 clockAndBatteryState = sharedClockBatteryState,
-                                                showInlineSearchBar = !showBottomSearchPill,
+                                                showInlineSearchBar = !normalModeShowsBottomSearchPill,
                                                 onOpenSearch = { launchSpotlight() },
                                                 isEditMode = isEditMode,
                                                 onDelete = {
@@ -2827,11 +2895,17 @@ fun HomeScreen(
                                     }
 
                                     if (isEditMode) {
-                                        val cellGuideColor = if (isLightWallpaperBackdrop) {
-                                            Color(0xFF11161F).copy(alpha = 0.28f)
+                                        val guideAlpha = if (isDragging) {
+                                            if (isLightWallpaperBackdrop) 0.52f else 0.56f
                                         } else {
-                                            Color.White.copy(alpha = 0.30f)
+                                            if (isLightWallpaperBackdrop) 0.42f else 0.44f
                                         }
+                                        val cellGuideColor = if (isLightWallpaperBackdrop) {
+                                            Color(0xFF11161F).copy(alpha = guideAlpha)
+                                        } else {
+                                            Color.White.copy(alpha = guideAlpha)
+                                        }
+                                        val guideWidth = if (isDragging) 1.dp else 0.75.dp
                                         for (ry in 0 until rows) {
                                             if (ry == 0 && showSmartHeader) continue
                                             for (cx in 0 until cols) {
@@ -2841,7 +2915,7 @@ fun HomeScreen(
                                                         .size(width = cellW, height = cellH)
                                                         .padding(4.dp)
                                                         .border(
-                                                            width = 0.75.dp,
+                                                            width = guideWidth,
                                                             color = cellGuideColor,
                                                             shape = RoundedCornerShape(14.dp),
                                                         ),
@@ -2880,9 +2954,7 @@ fun HomeScreen(
             }
         }
 
-        // Bottom or Side-End Dock + Page Indicators.
-        // Kept mounted across Home <-> App Library swipes and driven purely in graphicsLayer/draw phase
-        // so swiping into App Library never tears down/recreates the Dock subtree mid-gesture.
+        // Kept mounted across Home/App Library swipes so graphicsLayer drives transitions without recreating the Dock.
         if (showDock || showBottomSearchPill || showHomePageIndicator || showEditChrome) {
             val appLibPageIdx = workspacePages.size
             val appLibSwipeProgress: () -> Float = remember(pagerState, showAppLibrary, appLibPageIdx) {
@@ -2928,9 +3000,9 @@ fun HomeScreen(
                                 SwipeUpAction.APP_LIBRARY -> {
                                     if (showAppLibrary) {
                                         scope.launch {
-                                            pagerState.animateScrollToPage(
+                                            pagerState.scrollToPageRespectingMotion(
                                                 workspacePages.size,
-                                                animationSpec = AuroraMotion.pagerFlingSnapSpec(),
+                                                latestReduceMotion.value,
                                             )
                                         }
                                     } else {
@@ -3182,7 +3254,13 @@ fun HomeScreen(
                                                 viewModel.openQuickActions(dockItem)
                                             }
                                         },
-                                        onRemoveClick = { viewModel.removeItemFromHome(dockItem.id) },
+                                        onRemoveClick = {
+                                            if (state.settings.desktopLocked) {
+                                                onShowMessage(lockedNotice)
+                                            } else {
+                                                viewModel.removeItemFromHome(dockItem.id)
+                                            }
+                                        },
                                     )
                                 }
                             }
@@ -3226,7 +3304,13 @@ fun HomeScreen(
                                             viewModel.openQuickActions(dockItem)
                                         }
                                     },
-                                    onRemoveClick = { viewModel.removeItemFromHome(dockItem.id) },
+                                    onRemoveClick = {
+                                        if (state.settings.desktopLocked) {
+                                            onShowMessage(lockedNotice)
+                                        } else {
+                                            viewModel.removeItemFromHome(dockItem.id)
+                                        }
+                                    },
                                 )
                             }
 
@@ -3282,15 +3366,17 @@ fun HomeScreen(
                                 bottom = AuroraSpacing.xs,
                             ),
                     ) {
-                        EditModeBottomBar(
-                            onAddWidget = { onOpenWidgetPicker(workspacePages.getOrNull(pagerState.currentPage)?.id) },
-                            onOpenWallpaperGallery = { quickSheetState.showQuickWallpaperSheet = true },
-                            onOpenPageManager = { showPageManagement = true },
-                            onOpenSortSheet = { showSortSheet = true },
-                            modifier = Modifier.onGloballyPositioned { coords ->
-                                editBottomBarCoordsRef.value = coords
-                            },
-                        )
+                        CompositionLocalProvider(LocalAuroraPalette provides homeChromePalette) {
+                            EditModeBottomBar(
+                                onAddWidget = { onOpenWidgetPicker(workspacePages.getOrNull(pagerState.currentPage)?.id) },
+                                onOpenWallpaperGallery = { quickSheetState.showQuickWallpaperSheet = true },
+                                onOpenPageManager = { showPageManagement = true },
+                                onOpenSortSheet = { showSortSheet = true },
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    editBottomBarCoordsRef.value = coords
+                                },
+                            )
+                        }
                     }
                 } else if (showHomePageIndicator && !showPageManagement) {
                     DisposableEffect(Unit) {
@@ -3315,10 +3401,7 @@ fun HomeScreen(
                             isEditMode = isEditMode,
                             onSelectPage = { idx ->
                                 scope.launch {
-                                    pagerState.animateScrollToPage(
-                                        idx,
-                                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
-                                    )
+                                    pagerState.scrollToPageRespectingMotion(idx, reduceMotion)
                                 }
                             },
                             onOpenPageManager = { showPageManagement = true },
@@ -3331,7 +3414,7 @@ fun HomeScreen(
                 }
 
                 if (showDock) {
-                    // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10, harmonized with wallpaper polarity.
+                    // Sole GlassSurface on Home, harmonized with wallpaper polarity.
                     CompositionLocalProvider(LocalAuroraPalette provides homeChromePalette) {
                         GlassSurface(
                             tier = glassTier,
@@ -3356,8 +3439,8 @@ fun HomeScreen(
                                 .windowInsetsPadding(safeAreaInsets)
                                 .padding(
                                     end = AuroraSpacing.sm,
-                                    top = AuroraSpacing.xs,
-                                    bottom = AuroraSpacing.xs,
+                                    top = 12.dp,
+                                    bottom = 12.dp,
                                 )
                                 .fillMaxHeight()
                                 .onGloballyPositioned { coords ->
@@ -3417,10 +3500,7 @@ fun HomeScreen(
                             isEditMode = isEditMode,
                             onSelectPage = { idx ->
                                 scope.launch {
-                                    pagerState.animateScrollToPage(
-                                        idx,
-                                        animationSpec = AuroraMotion.pagerFlingSnapSpec(),
-                                    )
+                                    pagerState.scrollToPageRespectingMotion(idx, reduceMotion)
                                 }
                             },
                             onOpenPageManager = { showPageManagement = true },
@@ -3446,19 +3526,21 @@ fun HomeScreen(
                     }
 
                     if (showEditChrome) {
-                        EditModeBottomBar(
-                            onAddWidget = { onOpenWidgetPicker(workspacePages.getOrNull(pagerState.currentPage)?.id) },
-                            onOpenWallpaperGallery = { quickSheetState.showQuickWallpaperSheet = true },
-                            onOpenPageManager = { showPageManagement = true },
-                            onOpenSortSheet = { showSortSheet = true },
-                            modifier = Modifier.onGloballyPositioned { coords ->
-                                editBottomBarCoordsRef.value = coords
-                            },
-                        )
+                        CompositionLocalProvider(LocalAuroraPalette provides homeChromePalette) {
+                            EditModeBottomBar(
+                                onAddWidget = { onOpenWidgetPicker(workspacePages.getOrNull(pagerState.currentPage)?.id) },
+                                onOpenWallpaperGallery = { quickSheetState.showQuickWallpaperSheet = true },
+                                onOpenPageManager = { showPageManagement = true },
+                                onOpenSortSheet = { showSortSheet = true },
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    editBottomBarCoordsRef.value = coords
+                                },
+                            )
+                        }
                     }
 
                     if (showDockOnCurrentPage) {
-                        // Sole GlassSurface on Home screen per DESIGN.md & antislop R-10, harmonized with wallpaper polarity.
+                        // Sole GlassSurface on Home, harmonized with wallpaper polarity.
                         CompositionLocalProvider(LocalAuroraPalette provides homeChromePalette) {
                             GlassSurface(
                                 tier = glassTier,
@@ -3563,7 +3645,7 @@ fun HomeScreen(
         }
     }
 
-    // Long-press Quick Actions Menu (UC-06, UC-16) - Spatially Anchored Floating Menu
+    // Spatially anchored floating quick actions menu.
     val qaTarget = state.quickActionsTarget
     if (qaTarget != null) {
         val originalLabel = qaTarget.appEntry?.label
@@ -3609,11 +3691,12 @@ fun HomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.40f))
                     .focusRequester(qaFocusRequester)
                     .focusable()
                     .onPreviewKeyEvent { ev ->
                         if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
-                            if (ev.type == KeyEventType.KeyDown) {
+                            if (ev.type == KeyEventType.KeyUp) {
                                 viewModel.dismissQuickActions()
                             }
                             true
@@ -3740,7 +3823,7 @@ fun HomeScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.Folder,
                                             contentDescription = null,
-                                            tint = palette.accent,
+                                            tint = palette.onSurfaceSecondary,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -3748,7 +3831,7 @@ fun HomeScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.BookmarkBorder,
                                             contentDescription = null,
-                                            tint = palette.accent,
+                                            tint = palette.onSurfaceSecondary,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -3757,7 +3840,7 @@ fun HomeScreen(
                                             text = fallbackInitial,
                                             style = AuroraTypography.labelLarge,
                                             fontWeight = FontWeight.Bold,
-                                            color = palette.accent,
+                                            color = palette.onSurface,
                                         )
                                     }
                                 }
@@ -3776,60 +3859,91 @@ fun HomeScreen(
                         if (qaTarget.item is WorkspaceItem.App) {
                             val comp = qaTarget.item.component
                             val shareMsg = stringResource(R.string.share_app_message, label, comp.packageName)
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 1.dp)
-                                    .height(IntrinsicSize.Min),
-                            ) {
-                                QuickActionCompactTile(
-                                    label = stringResource(R.string.quick_action_app_info),
-                                    icon = Icons.Outlined.Info,
-                                    onClick = {
+                            val infoLabel = stringResource(R.string.quick_action_app_info)
+                            val shareLabel = stringResource(R.string.quick_action_share_app)
+                            val editLabel = stringResource(R.string.quick_action_edit_home)
+                            val uninstallLabel = stringResource(R.string.quick_action_uninstall)
+                            val useTwoColumnQuickTiles = density.fontScale >= 1.4f
+                            val tileEntries = buildList {
+                                add(
+                                    CompactTileEntry(infoLabel, Icons.Outlined.Info) {
                                         viewModel.dismissQuickActions()
                                         viewModel.openAppInfo(comp)
                                     },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight(),
                                 )
-                                QuickActionCompactTile(
-                                    label = stringResource(R.string.quick_action_share_app),
-                                    icon = Icons.Outlined.Share,
-                                    onClick = {
+                                add(
+                                    CompactTileEntry(shareLabel, Icons.Outlined.Share) {
                                         viewModel.dismissQuickActions()
                                         viewModel.shareApp(comp, label, shareMsg)
                                     },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight(),
                                 )
-                                QuickActionCompactTile(
-                                    label = stringResource(R.string.quick_action_edit_home),
-                                    icon = Icons.Outlined.Edit,
-                                    onClick = {
+                                add(
+                                    CompactTileEntry(editLabel, Icons.Outlined.Edit) {
                                         viewModel.dismissQuickActions()
                                         tryEnterEditMode()
                                     },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight(),
                                 )
                                 if (qaTarget.appEntry?.isSystemApp == false) {
-                                    QuickActionCompactTile(
-                                        label = stringResource(R.string.quick_action_uninstall),
-                                        icon = Icons.Outlined.DeleteOutline,
-                                        isDestructive = true,
-                                        onClick = {
+                                    add(
+                                        CompactTileEntry(uninstallLabel, Icons.Outlined.DeleteOutline, isDestructive = true) {
                                             viewModel.dismissQuickActions()
                                             uninstallConfirmTarget = comp to label
                                         },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight(),
                                     )
+                                }
+                            }
+                            if (useTwoColumnQuickTiles) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 1.dp),
+                                ) {
+                                    tileEntries.chunked(2).forEach { rowTiles ->
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(IntrinsicSize.Min),
+                                        ) {
+                                            rowTiles.forEach { entry ->
+                                                QuickActionCompactTile(
+                                                    label = entry.label,
+                                                    icon = entry.icon,
+                                                    isDestructive = entry.isDestructive,
+                                                    onClick = entry.onClick,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .fillMaxHeight(),
+                                                )
+                                            }
+                                            if (rowTiles.size == 1) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 1.dp)
+                                        .height(IntrinsicSize.Min),
+                                ) {
+                                    tileEntries.forEach { entry ->
+                                        QuickActionCompactTile(
+                                            label = entry.label,
+                                            icon = entry.icon,
+                                            isDestructive = entry.isDestructive,
+                                            onClick = entry.onClick,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight(),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3873,7 +3987,7 @@ fun HomeScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.BookmarkBorder,
                                             contentDescription = null,
-                                            tint = palette.accent,
+                                            tint = palette.onSurfaceSecondary,
                                         )
                                         Text(
                                             text = sc.shortLabel,
@@ -3900,7 +4014,7 @@ fun HomeScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.PushPin,
                                             contentDescription = stringResource(R.string.quick_action_pin_shortcut),
-                                            tint = palette.accent,
+                                            tint = palette.onSurfaceSecondary,
                                         )
                                     }
                                 }
@@ -4030,11 +4144,14 @@ fun HomeScreen(
         }
     }
 
-    // Uninstall confirmation protected by filterTouchesWhenObscured on the Dialog window itself (section 11.3)
+    // Guard uninstall dialog against tapjacking overlays.
     val uninstallPair = uninstallConfirmTarget
     if (uninstallPair != null) {
+        val dialogButtonShape = remember { RoundedCornerShape(AuroraRadii.input) }
+        val dialogCardShape = remember { RoundedCornerShape(AuroraRadii.card) }
         AlertDialog(
             onDismissRequest = { uninstallConfirmTarget = null },
+            shape = dialogCardShape,
             title = { Text(stringResource(R.string.quick_action_uninstall_confirm_title, uninstallPair.second)) },
             text = {
                 val dialogView = LocalView.current
@@ -4052,19 +4169,26 @@ fun HomeScreen(
                         uninstallConfirmTarget = null
                         viewModel.requestUninstall(comp)
                     },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .auroraFocusRing(dialogButtonShape),
                 ) {
                     Text(stringResource(R.string.quick_action_uninstall), color = palette.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { uninstallConfirmTarget = null }) {
+                TextButton(
+                    onClick = { uninstallConfirmTarget = null },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .auroraFocusRing(dialogButtonShape),
+                ) {
                     Text(stringResource(R.string.action_cancel))
                 }
             },
         )
     }
 
-    // Accessible non-gesture "Move to..." destination dialog (E23)
     val movingItem = moveDialogTarget
     if (movingItem != null) {
         val titleName = when (movingItem) {
@@ -4081,8 +4205,11 @@ fun HomeScreen(
         var selectedMovePageIdx by remember(movingItem.id, initialMovePageIdx) { mutableIntStateOf(initialMovePageIdx) }
         val selectedMovePage = workspacePages.getOrNull(selectedMovePageIdx) ?: workspacePages.firstOrNull()
 
+        val moveDialogCardShape = remember { RoundedCornerShape(AuroraRadii.card) }
+        val moveDialogInputShape = remember { RoundedCornerShape(AuroraRadii.input) }
         AlertDialog(
             onDismissRequest = { moveDialogTarget = null },
+            shape = moveDialogCardShape,
             title = { Text(stringResource(R.string.a11y_move_dialog_title, titleName)) },
             text = {
                 Column(
@@ -4098,14 +4225,13 @@ fun HomeScreen(
                         ) {
                             workspacePages.forEachIndexed { idx, _ ->
                                 val isSel = idx == selectedMovePageIdx
-                                val chipShape = RoundedCornerShape(AuroraRadii.input)
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .defaultMinSize(minWidth = 64.dp, minHeight = 44.dp)
-                                        .clip(chipShape)
+                                        .clip(moveDialogInputShape)
                                         .background(if (isSel) palette.accent else palette.surfaceVariant)
-                                        .auroraFocusRing(chipShape)
+                                        .auroraFocusRing(moveDialogInputShape)
                                         .selectable(
                                             selected = isSel,
                                             role = Role.Tab,
@@ -4151,11 +4277,11 @@ fun HomeScreen(
                                             )
                                             moveDialogTarget = null
                                         },
-                                        shape = RoundedCornerShape(AuroraRadii.input),
+                                        shape = moveDialogInputShape,
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         modifier = Modifier
                                             .defaultMinSize(minWidth = 56.dp, minHeight = 44.dp)
-                                            .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
+                                            .auroraFocusRing(moveDialogInputShape)
                                             .semantics { contentDescription = cellCd },
                                     ) {
                                         Text("${c + 1},${r + 1}", style = AuroraTypography.labelSmall)
@@ -4192,15 +4318,15 @@ fun HomeScreen(
                                 containerColor = palette.accent,
                                 contentColor = palette.onAccent,
                             ),
-                            shape = RoundedCornerShape(AuroraRadii.input),
+                            shape = moveDialogInputShape,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                                .auroraFocusRing(moveDialogInputShape),
                         ) {
                             Text(
                                 if (isDockAtCapacity) {
-                                    "Move / Swap to Dock"
+                                    stringResource(R.string.a11y_move_or_swap_dock)
                                 } else {
                                     stringResource(R.string.a11y_move_to_dock)
                                 },
@@ -4210,14 +4336,18 @@ fun HomeScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { moveDialogTarget = null }) {
+                TextButton(
+                    onClick = { moveDialogTarget = null },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .auroraFocusRing(moveDialogInputShape),
+                ) {
                     Text(stringResource(R.string.action_cancel))
                 }
             },
         )
     }
 
-    // Per-app Icon Override dialog
     val iconTarget = iconOverrideTarget
     if (iconTarget != null) {
         val (targetKey, targetLabel) = iconTarget
@@ -4257,7 +4387,6 @@ fun HomeScreen(
         )
     }
 
-    // Per-app Swipe-Up Gesture dialog
     val gestureTarget = swipeGestureTarget
     if (gestureTarget != null) {
         val (targetKey, targetLabel) = gestureTarget
@@ -4281,7 +4410,6 @@ fun HomeScreen(
         )
     }
 
-    // Rename App dialog
     val renameTarget = renameAppTarget
     if (renameTarget != null) {
         val (targetKey, originalAppLabel) = renameTarget
@@ -4336,10 +4464,7 @@ fun HomeScreen(
                 val targetIndex = workspacePages.indexOfFirst { it.id == pageId }
                 if (targetIndex >= 0) {
                     scope.launch {
-                        pagerState.animateScrollToPage(
-                            targetIndex,
-                            animationSpec = AuroraMotion.pagerFlingSnapSpec(),
-                        )
+                        pagerState.scrollToPageRespectingMotion(targetIndex, reduceMotion)
                     }
                 } else {
                     pendingScrollPageId = pageId
@@ -4746,14 +4871,14 @@ private fun AnimatedVisibilityScope.EditModeSortSheet(
     val scrimAlphaState = transition.animateFloat(
         transitionSpec = {
             when {
-                reduceMotion -> tween(80)
+                reduceMotion -> snap()
                 targetState == EnterExitState.Visible -> AuroraMotion.sheetSpring()
                 else -> AuroraMotion.exitTween(140)
             }
         },
         label = "editSortScrimAlpha",
     ) { state ->
-        if (state == EnterExitState.Visible) 0.28f else 0f
+        if (state == EnterExitState.Visible) 0.54f else 0f
     }
 
     LaunchedEffect(isVisible) {
@@ -4776,7 +4901,7 @@ private fun AnimatedVisibilityScope.EditModeSortSheet(
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if (isVisible && (ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
-                    if (ev.type == KeyEventType.KeyDown) onDismiss()
+                    if (ev.type == KeyEventType.KeyUp) onDismiss()
                     true
                 } else {
                     false
@@ -4900,7 +5025,7 @@ private fun AnimatedVisibilityScope.EditModeSortSheet(
                 onClick = { onSelectSortOrder(PageSortOrder.CATEGORY) },
             )
             EditModeSortOptionRow(
-                icon = Icons.Outlined.AutoAwesome,
+                icon = Icons.Outlined.GridView,
                 title = stringResource(R.string.edit_sort_compact_title),
                 description = stringResource(R.string.edit_sort_compact_desc),
                 enabled = isVisible,
@@ -5071,7 +5196,8 @@ private fun EditModeTopBar(
 ) {
     val palette = AuroraTheme.palette
     val disabledIconTint = palette.onSurfaceSecondary.copy(alpha = if (palette.isDark) 0.38f else 0.42f)
-    val barShape = RoundedCornerShape(AuroraRadii.card)
+    val barShape = remember { RoundedCornerShape(AuroraRadii.card) }
+    val buttonShape = remember { RoundedCornerShape(AuroraRadii.input) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -5142,11 +5268,11 @@ private fun EditModeTopBar(
                 containerColor = palette.accent,
                 contentColor = palette.onAccent,
             ),
-            shape = RoundedCornerShape(AuroraRadii.input),
+            shape = buttonShape,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
             modifier = Modifier
                 .defaultMinSize(minHeight = 44.dp)
-                .auroraFocusRing(RoundedCornerShape(AuroraRadii.input)),
+                .auroraFocusRing(buttonShape),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Check,
@@ -5174,46 +5300,61 @@ private fun EditModeBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val palette = AuroraTheme.palette
-    val barShape = RoundedCornerShape(AuroraRadii.card)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = modifier
-            .widthIn(max = HomeLayoutMetricsCalculator.BOTTOM_SEARCH_PILL_MAX_WIDTH_DP.dp)
-            .fillMaxWidth()
-            .clip(barShape)
-            .background(palette.surface.copy(alpha = 0.96f))
-            .border(
-                width = 1.dp,
-                color = palette.outline.copy(alpha = if (palette.isDark) 0.38f else 0.28f),
-                shape = barShape,
-            )
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-    ) {
-        EditModeBottomTile(
-            icon = Icons.Outlined.Widgets,
-            label = stringResource(R.string.edit_bar_widgets),
-            onClick = onAddWidget,
-            modifier = Modifier.weight(1f),
+    val useTwoByTwo = LocalDensity.current.fontScale >= 1.4f
+    val barShape = remember { RoundedCornerShape(AuroraRadii.card) }
+    val containerModifier = modifier
+        .widthIn(max = HomeLayoutMetricsCalculator.BOTTOM_SEARCH_PILL_MAX_WIDTH_DP.dp)
+        .fillMaxWidth()
+        .clip(barShape)
+        .background(palette.surface.copy(alpha = 0.96f))
+        .border(
+            width = 1.dp,
+            color = palette.outline.copy(alpha = if (palette.isDark) 0.38f else 0.28f),
+            shape = barShape,
         )
-        EditModeBottomTile(
-            icon = Icons.Outlined.Wallpaper,
-            label = stringResource(R.string.edit_bar_wallpaper),
-            onClick = onOpenWallpaperGallery,
-            modifier = Modifier.weight(1f),
-        )
-        EditModeBottomTile(
-            icon = Icons.Outlined.Layers,
-            label = stringResource(R.string.edit_bar_pages),
-            onClick = onOpenPageManager,
-            modifier = Modifier.weight(1f),
-        )
-        EditModeBottomTile(
-            icon = Icons.Outlined.SortByAlpha,
-            label = stringResource(R.string.edit_bar_sort),
-            onClick = onOpenSortSheet,
-            modifier = Modifier.weight(1f),
-        )
+        .padding(horizontal = 6.dp, vertical = 4.dp)
+    val actions = listOf(
+        Triple(Icons.Outlined.Widgets, R.string.edit_bar_widgets, onAddWidget),
+        Triple(Icons.Outlined.Wallpaper, R.string.edit_bar_wallpaper, onOpenWallpaperGallery),
+        Triple(Icons.Outlined.Layers, R.string.edit_bar_pages, onOpenPageManager),
+        Triple(Icons.Outlined.SortByAlpha, R.string.edit_bar_sort, onOpenSortSheet),
+    )
+    if (useTwoByTwo) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = containerModifier,
+        ) {
+            actions.chunked(2).forEach { rowActions ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    rowActions.forEach { (icon, labelRes, onClick) ->
+                        EditModeBottomTile(
+                            icon = icon,
+                            label = stringResource(labelRes),
+                            onClick = onClick,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = containerModifier,
+        ) {
+            actions.forEach { (icon, labelRes, onClick) ->
+                EditModeBottomTile(
+                    icon = icon,
+                    label = stringResource(labelRes),
+                    onClick = onClick,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 }
 
@@ -5225,7 +5366,7 @@ private fun EditModeBottomTile(
     modifier: Modifier = Modifier,
 ) {
     val palette = AuroraTheme.palette
-    val tileShape = RoundedCornerShape(AuroraRadii.input)
+    val tileShape = remember { RoundedCornerShape(AuroraRadii.input) }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
@@ -5240,7 +5381,7 @@ private fun EditModeBottomTile(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = palette.accent,
+            tint = palette.onSurface,
             modifier = Modifier.size(20.dp),
         )
         Text(
@@ -5248,8 +5389,7 @@ private fun EditModeBottomTile(
             style = AuroraTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = palette.onSurface,
             textAlign = TextAlign.Center,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -5333,7 +5473,7 @@ private fun PageIndicatorRow(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .defaultMinSize(
-                            minWidth = 20.dp,
+                            minWidth = if (total <= 3) 44.dp else 28.dp,
                             minHeight = HomeLayoutMetricsCalculator.PAGE_INDICATOR_TOUCH_HEIGHT_DP.dp,
                         )
                         .clip(CircleShape)
@@ -5412,10 +5552,10 @@ private fun Modifier.quickActionsBottomFade(scrollState: ScrollState): Modifier 
 private fun QuickMenuSectionHeader(title: String) {
     val palette = AuroraTheme.palette
     Text(
-        text = title.uppercase(),
-        style = AuroraTypography.labelSmall.copy(
+        text = title,
+        style = AuroraTypography.labelMedium.copy(
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.6.sp,
+            letterSpacing = 0.sp,
         ),
         color = palette.onSurfaceSecondary,
         maxLines = 1,
@@ -5436,7 +5576,7 @@ private fun QuickActionCompactTile(
     val tileShape = RoundedCornerShape(AuroraRadii.input)
     val bgColor = if (isDestructive) palette.error.copy(alpha = 0.12f) else palette.surfaceVariant
     val borderColor = if (isDestructive) palette.error.copy(alpha = 0.30f) else palette.outline.copy(alpha = 0.22f)
-    val iconColor = if (isDestructive) palette.error else palette.accent
+    val iconColor = if (isDestructive) palette.error else palette.onSurface
     val textColor = if (isDestructive) palette.error else palette.onSurface
 
     Column(
@@ -5638,6 +5778,7 @@ private fun PerAppSwipeGestureDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(AuroraRadii.card),
         containerColor = palette.surface,
         titleContentColor = palette.onSurface,
         textContentColor = palette.onSurface,
@@ -5821,6 +5962,13 @@ private fun PerAppSwipeGestureDialog(
         },
     )
 }
+
+private data class CompactTileEntry(
+    val label: String,
+    val icon: ImageVector,
+    val isDestructive: Boolean = false,
+    val onClick: () -> Unit,
+)
 
 private data class DesktopItemRenderSlot(
     val offsetX: Dp,
@@ -6015,18 +6163,19 @@ private fun SmartGlanceBatteryBadge(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
 ) {
-    val fill = if (isLightHomeChrome) Color(0xCCEAE8E0) else Color(0x8C141C2B)
+    val fill = if (isLightHomeChrome) Color(0xCCEAE8E0) else Color(0xB8141A24)
     val border = if (isLightHomeChrome) Color(0x2E11161F) else Color(0x33FFFFFF)
     val contentColor = if (isLightHomeChrome) Color(0xFF11161F) else Color(0xFFF8FAFC)
     val clampedFraction = percent.coerceIn(0, 100) / 100f
+    val badgeShape = RoundedCornerShape(8.dp)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp),
         modifier = modifier
-            .clip(CircleShape)
+            .clip(badgeShape)
             .background(fill)
-            .border(0.75.dp, border, CircleShape)
+            .border(0.75.dp, border, badgeShape)
             .semantics(mergeDescendants = true) {}
             .padding(
                 horizontal = if (compact) 7.dp else 10.dp,
@@ -6172,7 +6321,6 @@ private fun SmartGlanceHeader(
             WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW -> false
             WallpaperLabelBackdropMode.SCRIM_PILL -> isLightHomeChrome
         }
-        val useCompactScrim = wallpaperLabelBackdropMode == WallpaperLabelBackdropMode.SCRIM_PILL
         val primaryColor = if (isLightTextMode) Color(0xFF11161F) else Color(0xFFF8FAFC)
         val secondaryColor = if (isLightTextMode) Color(0xFF222D3C) else Color(0xFFE6EDF7)
         val primaryShadow = when (wallpaperLabelBackdropMode) {
@@ -6189,18 +6337,14 @@ private fun SmartGlanceHeader(
                 Shadow(color = Color(0xCC060A12), offset = Offset(0f, 1f), blurRadius = 7f)
             WallpaperLabelBackdropMode.SCRIM_PILL -> null
         }
-        val textClusterModifier = if (useCompactScrim) {
-            val scrimShape = RoundedCornerShape(14.dp)
-            val scrimFill = if (isLightTextMode) Color(0xCCF6F5F0) else Color(0x8A121824)
-            val scrimBorder = if (isLightTextMode) Color(0x2B11161F) else Color(0x2EFFFFFF)
-            Modifier
-                .clip(scrimShape)
-                .background(scrimFill)
-                .border(0.75.dp, scrimBorder, scrimShape)
-                .padding(horizontal = 10.dp, vertical = 2.dp)
-        } else {
-            Modifier
-        }
+        val scrimShape = remember { RoundedCornerShape(AuroraRadii.input) }
+        val scrimFill = if (isLightTextMode) Color(0xCCF6F5F0) else Color(0xB8141A24)
+        val scrimBorder = if (isLightTextMode) Color(0x2B11161F) else Color(0x2EFFFFFF)
+        val textClusterModifier = Modifier
+            .clip(scrimShape)
+            .background(scrimFill)
+            .border(0.75.dp, scrimBorder, scrimShape)
+            .padding(horizontal = 10.dp, vertical = 2.dp)
 
         Box(modifier = modifier) {
             Row(
@@ -6335,7 +6479,7 @@ private fun SmartGlanceHeader(
                     onClick = onDelete,
                     modifier = Modifier
                         .align(if (isCompact) Alignment.CenterStart else Alignment.TopStart)
-                        .offset(x = if (isCompact) (-2).dp else (-4).dp, y = if (isCompact) 0.dp else (-4).dp),
+                        .offset(x = if (isCompact) (-8).dp else (-10).dp, y = if (isCompact) 0.dp else (-10).dp),
                 )
             }
         }
@@ -6348,8 +6492,8 @@ private fun SmartGlanceHeader(
     val cardShape = RoundedCornerShape(AuroraRadii.card)
     val cardPrimaryText = if (isLightHomeChrome) Color(0xFF11161F) else Color(0xFFF8FAFC)
     val cardSecondaryText = if (isLightHomeChrome) Color(0xFF434E5E) else Color(0xFFD1DAE6)
-    val searchPillBg = if (isLightHomeChrome) Color(0xB8E5E3DA) else Color(0x731E293B)
-    val searchPillBorder = if (isLightHomeChrome) Color(0x2611161F) else Color(0x2EFFFFFF)
+    val searchPillBg = if (isLightHomeChrome) Color(0xCCE5E3DA) else Color(0xB8141A24)
+    val searchPillBorder = if (isLightHomeChrome) Color(0x8F11161F) else Color(0xB3FFFFFF)
     val searchPillText = if (isLightHomeChrome) Color(0xFF11161F) else Color(0xFFF2F4F8)
 
     val cardBackgroundModifier = if (showDepthLayering) {
@@ -6417,6 +6561,7 @@ private fun SmartGlanceHeader(
                     parallaxFractionProvider = parallaxFractionProvider,
                     tiltXProvider = depthTiltXProvider,
                     tiltYProvider = depthTiltYProvider,
+                    isLightChrome = isLightHomeChrome,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxSize(),
@@ -6560,34 +6705,10 @@ private fun SmartGlanceHeader(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                val launchGoogleWebSearch: () -> Unit = {
-                    val searchIntent = Intent(Intent.ACTION_WEB_SEARCH).apply {
-                        putExtra(SearchManager.QUERY, "")
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    val launched = runCatching {
-                        context.startActivity(searchIntent)
-                        true
-                    }.getOrDefault(false)
-
-                    if (!launched) {
-                        val googleAppIntent = context.packageManager.getLaunchIntentForPackage("com.google.android.googlequicksearchbox")
-                        if (googleAppIntent != null) {
-                            googleAppIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            runCatching { context.startActivity(googleAppIntent) }
-                        } else {
-                            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            runCatching { context.startActivity(browserIntent) }.onFailure { onOpenSearch() }
-                        }
-                    }
-                }
-
-                val launchGoogleVoiceSearch: () -> Unit = {
+                val launchVoiceSearch: () -> Unit = {
                     launchVoiceSearchOrFallback(
                         context = context,
-                        onFallback = launchGoogleWebSearch,
+                        onFallback = onOpenSearch,
                     )
                 }
 
@@ -6605,12 +6726,12 @@ private fun SmartGlanceHeader(
                         .defaultMinSize(minHeight = 44.dp)
                         .clip(searchShape)
                         .background(searchPillBg)
-                        .border(0.75.dp, searchPillBorder, searchShape)
+                        .border(1.dp, searchPillBorder, searchShape)
                         .auroraFocusRing(searchShape)
                         .semantics { contentDescription = searchHintA11y }
                         .clickable(role = Role.Button) {
                             if (isEditMode) return@clickable
-                            launchGoogleWebSearch()
+                            onOpenSearch()
                         }
                         .padding(
                             start = if (isCompact) 10.dp else 12.dp,
@@ -6620,7 +6741,7 @@ private fun SmartGlanceHeader(
                     Icon(
                         imageVector = Icons.Outlined.Search,
                         contentDescription = null,
-                        tint = chromeAccent,
+                        tint = searchPillText,
                         modifier = Modifier.size(if (isCompact) 16.dp else 18.dp),
                     )
                     Text(
@@ -6635,7 +6756,7 @@ private fun SmartGlanceHeader(
                     )
                     IconButton(
                         onClick = {
-                            if (!isEditMode) launchGoogleVoiceSearch()
+                            if (!isEditMode) launchVoiceSearch()
                         },
                         modifier = Modifier
                             .size(44.dp)
@@ -6644,7 +6765,7 @@ private fun SmartGlanceHeader(
                         Icon(
                             imageVector = Icons.Outlined.Mic,
                             contentDescription = stringResource(R.string.spotlight_voice_cd),
-                            tint = chromeAccent,
+                            tint = searchPillText,
                             modifier = Modifier.size(if (isCompact) 16.dp else 18.dp),
                         )
                     }
@@ -6658,7 +6779,7 @@ private fun SmartGlanceHeader(
                 onClick = onDelete,
                 modifier = Modifier
                     .align(if (isCompact) Alignment.CenterStart else Alignment.TopStart)
-                    .offset(x = if (isCompact) (-2).dp else (-4).dp, y = if (isCompact) 0.dp else (-4).dp),
+                    .offset(x = if (isCompact) (-8).dp else (-10).dp, y = if (isCompact) 0.dp else (-10).dp),
             )
         }
     }
@@ -6699,7 +6820,7 @@ private fun PageManagementOverlay(
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if ((ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
-                    if (ev.type == KeyEventType.KeyDown) {
+                    if (ev.type == KeyEventType.KeyUp) {
                         if (pagePendingDelete != null) {
                             pagePendingDelete = null
                         } else {
@@ -6770,6 +6891,7 @@ private fun PageManagementOverlay(
                 }
             }
 
+            val previewCardHeight = if (LocalDensity.current.fontScale >= 1.4f) 224.dp else 194.dp
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -6836,7 +6958,7 @@ private fun PageManagementOverlay(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(194.dp),
+                                .height(previewCardHeight),
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -6905,36 +7027,8 @@ private fun PageManagementOverlay(
                                         style = AuroraTypography.labelSmall,
                                         color = palette.onSurfaceSecondary,
                                         fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-
-                            if (isMainPage) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(8.dp)
-                                        .zIndex(15f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(palette.accent)
-                                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Home,
-                                        contentDescription = null,
-                                        tint = palette.onAccent,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.pages_main_badge),
-                                        style = AuroraTypography.labelSmall,
-                                        color = palette.onAccent,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
                                     )
                                 }
                             }
@@ -6977,6 +7071,7 @@ private fun PageManagementOverlay(
                             }
                         }
 
+                        val canToggleVisibility = !isMainPage
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -6986,6 +7081,7 @@ private fun PageManagementOverlay(
                                 .auroraFocusRing(RoundedCornerShape(AuroraRadii.input))
                                 .toggleable(
                                     value = !isHidden,
+                                    enabled = canToggleVisibility,
                                     role = Role.Checkbox,
                                     onValueChange = { onToggleVisibility(page.id) },
                                 )
@@ -6994,7 +7090,11 @@ private fun PageManagementOverlay(
                             Icon(
                                 imageVector = if (!isHidden) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                                 contentDescription = null,
-                                tint = if (!isHidden) palette.accent else palette.onSurfaceSecondary,
+                                tint = when {
+                                    isMainPage -> palette.onSurfaceSecondary
+                                    !isHidden -> palette.accent
+                                    else -> palette.onSurfaceSecondary
+                                },
                                 modifier = Modifier.size(20.dp),
                             )
                             Text(
@@ -7002,6 +7102,8 @@ private fun PageManagementOverlay(
                                 style = AuroraTypography.labelMedium,
                                 color = palette.onSurface,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
@@ -7124,7 +7226,7 @@ private fun PageManagementOverlay(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(194.dp)
+                                .height(previewCardHeight)
                                 .clip(addShape)
                                 .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.80f else 0.90f))
                                 .border(
@@ -7162,8 +7264,11 @@ private fun PageManagementOverlay(
 
     val deleteTarget = pagePendingDelete
     if (deleteTarget != null) {
+        val dialogButtonShape = remember { RoundedCornerShape(AuroraRadii.input) }
+        val dialogCardShape = remember { RoundedCornerShape(AuroraRadii.card) }
         AlertDialog(
             onDismissRequest = { pagePendingDelete = null },
+            shape = dialogCardShape,
             containerColor = palette.surface,
             titleContentColor = palette.onSurface,
             textContentColor = palette.onSurfaceSecondary,
@@ -7176,12 +7281,20 @@ private fun PageManagementOverlay(
                         pagePendingDelete = null
                         onDeletePage(target.id)
                     },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .auroraFocusRing(dialogButtonShape),
                 ) {
                     Text(stringResource(R.string.pages_manager_delete), color = palette.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pagePendingDelete = null }) {
+                TextButton(
+                    onClick = { pagePendingDelete = null },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .auroraFocusRing(dialogButtonShape),
+                ) {
                     Text(stringResource(R.string.action_cancel), color = palette.onSurface)
                 }
             },
@@ -7309,7 +7422,7 @@ private fun EditorialDepthClockHeader(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = if (compact) 104.dp else 128.dp),
+            .defaultMinSize(minHeight = if (compact) 96.dp else 128.dp),
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -7319,7 +7432,7 @@ private fun EditorialDepthClockHeader(
                 .clip(headerShape)
                 .then(
                     if (isScrimMode) {
-                        Modifier.background(Color(0x660B1018))
+                        Modifier.background(Color(0xB8141A24))
                     } else {
                         Modifier
                     },
@@ -7429,6 +7542,7 @@ private fun EditorialDepthClockHeader(
                 parallaxFractionProvider = parallaxFractionProvider,
                 tiltXProvider = depthTiltXProvider,
                 tiltYProvider = depthTiltYProvider,
+                isLightChrome = isLightHomeChrome,
                 modifier = Modifier.matchParentSize(),
             )
         }
@@ -7591,7 +7705,7 @@ private fun FocusListPageContent(
     val defaultFolderName = stringResource(R.string.folder_default_name)
     val backToFavoritesLabel = stringResource(R.string.focus_list_back_to_favorites)
     val indexAllAppsLabel = stringResource(R.string.focus_list_index_all_apps)
-    val listEndPadding = if (showAlphabetRail) 38.dp else 0.dp
+    val listEndPadding = if (showAlphabetRail) 48.dp else 0.dp
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -7622,15 +7736,17 @@ private fun FocusListPageContent(
                     .fillMaxWidth()
                     .padding(end = listEndPadding),
             ) {
+                val backChipShape = remember { RoundedCornerShape(AuroraRadii.input) }
+                val badgeChipShape = remember { RoundedCornerShape(8.dp) }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = AuroraSpacing.minTouchTarget)
-                        .clip(CircleShape)
+                        .clip(backChipShape)
                         .background(footerFill)
-                        .border(0.75.dp, footerBorder, CircleShape)
-                        .auroraFocusRing(CircleShape)
+                        .border(0.75.dp, footerBorder, backChipShape)
+                        .auroraFocusRing(backChipShape)
                         .semantics { contentDescription = backToFavoritesLabel }
                         .clickable(role = Role.Button) {
                             isBrowsingAllApps = false
@@ -7641,7 +7757,7 @@ private fun FocusListPageContent(
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                         contentDescription = null,
-                        tint = chromeAccent,
+                        tint = footerText,
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
@@ -7657,9 +7773,9 @@ private fun FocusListPageContent(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .clip(badgeChipShape)
                         .background(footerFill.copy(alpha = 0.85f))
-                        .border(0.75.dp, footerBorder, CircleShape)
+                        .border(0.75.dp, footerBorder, badgeChipShape)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(
@@ -8197,49 +8313,28 @@ private fun FocusListSectionLetterHeader(
     accentColor: Color,
     isLightHomeChrome: Boolean = false,
 ) {
-    when (backdropMode) {
-        WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW -> {
-            Text(
-                text = letter,
-                style = AuroraTypography.titleMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    shadow = Shadow(color = Color(0xD8060A12), offset = Offset(0f, 1.5f), blurRadius = 8f),
-                ),
-                color = accentColor,
-                modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
-            )
-        }
-        WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW -> {
-            Text(
-                text = letter,
-                style = AuroraTypography.titleMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    shadow = Shadow(color = Color(0xE6FFFFFF), offset = Offset(0f, 1f), blurRadius = 7f),
-                ),
-                color = accentColor,
-                modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
-            )
-        }
-        WallpaperLabelBackdropMode.SCRIM_PILL -> {
-            val pillShape = CircleShape
-            val pillBackground = if (isLightHomeChrome) Color(0xCCF6F5F0) else Color(0xB3141A24)
-            val pillBorder = if (isLightHomeChrome) Color(0x2E11161F) else Color.White.copy(alpha = 0.22f)
-            Box(
-                modifier = Modifier
-                    .padding(start = 10.dp, top = 10.dp, bottom = 2.dp)
-                    .clip(pillShape)
-                    .background(pillBackground)
-                    .border(0.75.dp, pillBorder, pillShape)
-                    .padding(horizontal = 10.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = letter,
-                    style = AuroraTypography.labelLarge,
-                    color = accentColor,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
+    val useLightChip = when (backdropMode) {
+        WallpaperLabelBackdropMode.LIGHT_WALLPAPER_SHADOW -> true
+        WallpaperLabelBackdropMode.DARK_WALLPAPER_SHADOW -> false
+        WallpaperLabelBackdropMode.SCRIM_PILL -> isLightHomeChrome
+    }
+    val chipShape = RoundedCornerShape(8.dp)
+    val chipBackground = if (useLightChip) Color(0xEBF6F5F0) else Color(0xD9141A24)
+    val chipBorder = if (useLightChip) Color(0x2E11161F) else Color.White.copy(alpha = 0.22f)
+    Box(
+        modifier = Modifier
+            .padding(start = 10.dp, top = 10.dp, bottom = 2.dp)
+            .clip(chipShape)
+            .background(chipBackground)
+            .border(0.75.dp, chipBorder, chipShape)
+            .padding(horizontal = 10.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = letter,
+            style = AuroraTypography.labelLarge,
+            color = accentColor,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 
@@ -8255,20 +8350,23 @@ private fun FocusListAlphabetRail(
 ) {
     val scrubberCd = stringResource(R.string.library_scrubber_cd)
     val railShape = RoundedCornerShape(14.dp)
-    val railFill = if (isLightHomeChrome) Color(0xB8F6F5F0) else Color(0x99141C2B)
-    val railBorder = if (isLightHomeChrome) Color(0x2B11161F) else Color(0x2EFFFFFF)
+    val railFill = if (isLightHomeChrome) Color(0xEBF6F5F0) else Color(0xDB141C2B)
+    val railBorder = if (isLightHomeChrome) Color(0x3811161F) else Color(0x3DFFFFFF)
     val populatedColor = if (isLightHomeChrome) Color(0xFF11161F) else Color(0xFFF8FAFC)
     val unpopulatedColor = if (isLightHomeChrome) {
-        Color(0xFF4B5565).copy(alpha = 0.55f)
+        AuroraLightPalette.onSurfaceSecondary
     } else {
-        Color(0xFFCBD5E1).copy(alpha = 0.52f)
+        AuroraDarkPalette.onSurfaceSecondary
+    }
+    val orderedPopulated = remember(populatedLetters) {
+        HomeLayoutMetricsCalculator.FOCUS_LIST_ALPHABET_LETTERS.filter { it in populatedLetters }
     }
 
     BoxWithConstraints(
         contentAlignment = Alignment.CenterEnd,
         modifier = modifier
             .fillMaxHeight()
-            .width(36.dp)
+            .width(44.dp)
             .systemGestureExclusion()
             .padding(vertical = 4.dp),
     ) {
@@ -8286,11 +8384,62 @@ private fun FocusListAlphabetRail(
             onDispose { latestOnEnd() }
         }
 
+        val railA11yActions = remember(orderedPopulated) {
+            orderedPopulated.map { letter ->
+                CustomAccessibilityAction(label = letter) {
+                    latestOnSelect(letter)
+                    latestOnEnd()
+                    true
+                }
+            }
+        }
+
         Box(
             contentAlignment = Alignment.CenterEnd,
             modifier = Modifier
                 .fillMaxSize()
-                .semantics { contentDescription = scrubberCd }
+                .auroraFocusRing(railShape)
+                .focusable()
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown || orderedPopulated.isEmpty()) {
+                        return@onPreviewKeyEvent false
+                    }
+                    when (ev.key) {
+                        Key.DirectionDown -> {
+                            val idx = orderedPopulated.indexOf(activeLetter)
+                            val next = orderedPopulated[(idx + 1).coerceIn(0, orderedPopulated.lastIndex)]
+                            latestOnSelect(next)
+                            true
+                        }
+                        Key.DirectionUp -> {
+                            val idx = orderedPopulated.indexOf(activeLetter)
+                            val nextIdx = if (idx <= 0) 0 else idx - 1
+                            latestOnSelect(orderedPopulated[nextIdx])
+                            true
+                        }
+                        else -> {
+                            val code = ev.utf16CodePoint
+                            if (code > 0) {
+                                val ch = code.toChar().uppercaseChar().toString()
+                                val match = if (ch in populatedLetters) ch else if (ch == "#") "#" else null
+                                if (match != null) {
+                                    latestOnSelect(match)
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                }
+                .semantics {
+                    contentDescription = scrubberCd
+                    if (railA11yActions.isNotEmpty()) {
+                        customActions = railA11yActions
+                    }
+                }
                 .pointerInput(displayedLetters, populatedLetters) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -8439,7 +8588,7 @@ private fun FocusListFloatingLabel(
                 Column(
                     modifier = Modifier
                         .clip(pillShape)
-                        .background(Color(0xA6141A24))
+                        .background(Color(0xC2141A24))
                         .border(0.75.dp, Color.White.copy(alpha = 0.18f), pillShape)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
@@ -8474,7 +8623,7 @@ private fun FocusListUnreadBadge(count: Int) {
         modifier = Modifier
             .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
             .clip(CircleShape)
-            .background(Color(0xFFC62828))
+            .background(AuroraTheme.palette.badgeRed)
             .border(1.dp, Color.White.copy(alpha = 0.9f), CircleShape)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
@@ -8488,10 +8637,7 @@ private fun FocusListUnreadBadge(count: Int) {
     }
 }
 
-/**
- * Frosted bottom search capsule obeying R-10 glass dose cap (solid translucent surface + 1dp hairline,
- * zero extra RenderEffect backdrop blur pass on Home).
- */
+/** Frosted bottom search bar using translucent surface + 1dp hairline without extra blur pass. */
 @Composable
 private fun HomeBottomSearchPill(
     isLightHomeChrome: Boolean,
@@ -8500,7 +8646,7 @@ private fun HomeBottomSearchPill(
     onVoiceSearch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val pillShape = CircleShape
+    val pillShape = RoundedCornerShape(AuroraRadii.input)
     val placeholder = stringResource(R.string.home_bottom_search_placeholder)
     val voiceCd = stringResource(R.string.spotlight_voice_cd)
     val capsuleFill = if (isLightHomeChrome) Color(0xE6F6F5F0) else Color(0xD4141C2B)
@@ -8539,7 +8685,7 @@ private fun HomeBottomSearchPill(
         Icon(
             imageVector = Icons.Outlined.Search,
             contentDescription = null,
-            tint = accentColor,
+            tint = textColor,
             modifier = Modifier.size(20.dp),
         )
         Text(
@@ -8559,7 +8705,7 @@ private fun HomeBottomSearchPill(
             Icon(
                 imageVector = Icons.Outlined.Mic,
                 contentDescription = voiceCd,
-                tint = accentColor,
+                tint = textColor,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -8675,14 +8821,14 @@ private fun AnimatedVisibilityScope.HomeQuickCustomizeSheet(
     val scrimAlphaState = transition.animateFloat(
         transitionSpec = {
             when {
-                reduceMotion -> tween(80)
+                reduceMotion -> snap()
                 targetState == EnterExitState.Visible -> AuroraMotion.sheetSpring()
                 else -> AuroraMotion.exitTween(140)
             }
         },
         label = "quickCustomizeScrimAlpha",
     ) { state ->
-        if (state == EnterExitState.Visible) 0.28f else 0f
+        if (state == EnterExitState.Visible) 0.54f else 0f
     }
 
     LaunchedEffect(isVisible) {
@@ -8705,7 +8851,7 @@ private fun AnimatedVisibilityScope.HomeQuickCustomizeSheet(
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if (isVisible && (ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
-                    if (ev.type == KeyEventType.KeyDown) onDismiss()
+                    if (ev.type == KeyEventType.KeyUp) onDismiss()
                     true
                 } else {
                     false
@@ -8853,12 +8999,12 @@ private fun HomeQuickCustomizeActionRow(
             modifier = Modifier
                 .size(36.dp)
                 .clip(SquircleShape.Default)
-                .background(palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.12f)),
+                .background(palette.surface),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = palette.accent,
+                tint = palette.onSurface,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -8910,14 +9056,14 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
     val scrimAlphaState = transition.animateFloat(
         transitionSpec = {
             when {
-                reduceMotion -> tween(80)
+                reduceMotion -> snap()
                 targetState == EnterExitState.Visible -> AuroraMotion.sheetSpring()
                 else -> AuroraMotion.exitTween(140)
             }
         },
         label = "quickWallpaperScrimAlpha",
     ) { state ->
-        if (state == EnterExitState.Visible) 0.08f else 0f
+        if (state == EnterExitState.Visible) 0.40f else 0f
     }
 
     LaunchedEffect(isVisible) {
@@ -8943,7 +9089,7 @@ private fun AnimatedVisibilityScope.HomeQuickWallpaperSheet(
             .focusable()
             .onPreviewKeyEvent { ev ->
                 if (isVisible && (ev.type == KeyEventType.KeyDown || ev.type == KeyEventType.KeyUp) && ev.key == Key.Escape) {
-                    if (ev.type == KeyEventType.KeyDown) onDismiss()
+                    if (ev.type == KeyEventType.KeyUp) onDismiss()
                     true
                 } else {
                     false

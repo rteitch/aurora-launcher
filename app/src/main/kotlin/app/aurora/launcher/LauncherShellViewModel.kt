@@ -1,8 +1,11 @@
 package app.aurora.launcher
 
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
 import android.os.Build
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Singleton
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.aurora.launcher.core.common.AuroraDispatchers
@@ -15,10 +18,12 @@ import app.aurora.launcher.core.data.usecase.LaunchAppUseCase
 import app.aurora.launcher.core.data.usecase.LaunchTarget
 import app.aurora.launcher.core.designsystem.clearProceduralWallpaperCaches
 import app.aurora.launcher.core.designsystem.evictWallpaperBitmapCache
+import app.aurora.launcher.feature.widgets.evictWidgetPhotoBitmapCache
 import app.aurora.launcher.core.model.AppEntry
 import app.aurora.launcher.core.model.AppShortcutItem
 import app.aurora.launcher.core.model.AppWidgetId
 import app.aurora.launcher.core.model.AuroraBuiltInWidget
+import app.aurora.launcher.core.model.BuiltInWidgetKind
 import app.aurora.launcher.core.model.CatalogInvalidationEvent
 import app.aurora.launcher.core.model.ComponentKey
 import app.aurora.launcher.core.model.CountdownWidgetConfig
@@ -124,6 +129,36 @@ data class ShellUiState(
     }
 }
 
+@Singleton
+open class FocusTimerPrefsCleaner private constructor(
+    private val context: Context?,
+    @Suppress("UNUSED_PARAMETER") testMarker: Boolean,
+) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(context, false)
+
+    constructor() : this(null, true)
+
+    open fun clearWidgetTimer(widgetId: Int) {
+        if (!AuroraBuiltInWidget.isBuiltInId(AppWidgetId(widgetId))) return
+        val ctx = context ?: return
+        runCatching {
+            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prefix = "timer_${widgetId}_"
+            val keysToRemove = prefs.all.keys.filter { it.startsWith(prefix) }
+            if (keysToRemove.isNotEmpty()) {
+                val editor = prefs.edit()
+                keysToRemove.forEach(editor::remove)
+                editor.apply()
+            }
+        }
+    }
+
+    companion object {
+        const val PREFS_NAME = "aurora_focus_timers"
+    }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class LauncherShellViewModel @Inject constructor(
@@ -147,6 +182,7 @@ class LauncherShellViewModel @Inject constructor(
             override fun isAuthenticationAvailable(): Boolean = true
         }
     },
+    private val focusTimerPrefsCleaner: FocusTimerPrefsCleaner = FocusTimerPrefsCleaner(),
 ) : ViewModel() {
 
     @Volatile
@@ -666,6 +702,12 @@ class LauncherShellViewModel @Inject constructor(
         removedWidgetIds
             .filterNot(AuroraBuiltInWidget::isBuiltInId)
             .forEach { widgetHostManager.deleteWidgetId(it.value) }
+        if (removedPackages.isNotEmpty()) {
+            val orphanedCustomIconPaths = appCatalogRepository.pruneIconOverridesForRemovedPackages(removedPackages)
+            orphanedCustomIconPaths.forEach { path ->
+                iconLoader.deleteCustomIconOverrideFile(path)
+            }
+        }
         if (!freshlySeeded && newlyInstalled.isNotEmpty() && settings.autoAddNewAppsToHome && !settings.desktopLocked) {
             newlyInstalled.forEach { key ->
                 workspaceRepository.addAppToHome(
@@ -828,6 +870,9 @@ class LauncherShellViewModel @Inject constructor(
         iconLoader.trimMemory(level)
         if (widgetHostInitialized) {
             widgetHostManagerProvider.get().onTrimMemory(level)
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            evictWidgetPhotoBitmapCache()
         }
         if (
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
@@ -999,9 +1044,37 @@ class LauncherShellViewModel @Inject constructor(
         }
     }
 
+    internal fun collectRemovedFocusTimerWidgetIds(
+        snapshot: WorkspaceSnapshot?,
+        itemId: ItemId,
+    ): List<Int> {
+        if (snapshot == null) return emptyList()
+        val ids = mutableListOf<Int>()
+        fun collectIfFocusTimer(widget: WorkspaceItem.Widget) {
+            if (AuroraBuiltInWidget.fromProvider(widget.provider) == BuiltInWidgetKind.IOS_FOCUS_TIMER &&
+                AuroraBuiltInWidget.isBuiltInId(widget.appWidgetId)
+            ) {
+                ids.add(widget.appWidgetId.value)
+            }
+        }
+        for (page in snapshot.pages) {
+            for (item in page.items) {
+                when {
+                    item.id == itemId && item is WorkspaceItem.Widget -> collectIfFocusTimer(item)
+                    item.id == itemId && item is WorkspaceItem.WidgetStack -> item.widgets.forEach(::collectIfFocusTimer)
+                    item is WorkspaceItem.WidgetStack -> {
+                        item.widgets.firstOrNull { it.id == itemId }?.let(::collectIfFocusTimer)
+                    }
+                }
+            }
+        }
+        return ids
+    }
+
     fun removeWidgetItem(itemId: ItemId) {
         if (uiState.value.settings.desktopLocked) return
         val spec = currentGridSpec()
+        val removedFocusTimerIds = collectRemovedFocusTimerWidgetIds(uiState.value.workspace, itemId)
         viewModelScope.launch {
             val ids = workspaceRepository.removeItemFromHome(
                 itemId = itemId,
@@ -1010,6 +1083,11 @@ class LauncherShellViewModel @Inject constructor(
             ids
                 .filterNot(AuroraBuiltInWidget::isBuiltInId)
                 .forEach { widgetHostManager.deleteWidgetId(it.value) }
+            if (removedFocusTimerIds.isNotEmpty()) {
+                withContext(dispatchers.io) {
+                    removedFocusTimerIds.forEach(focusTimerPrefsCleaner::clearWidgetTimer)
+                }
+            }
         }
     }
 
@@ -1078,7 +1156,7 @@ class LauncherShellViewModel @Inject constructor(
 
     fun updateCountdownWidget(config: CountdownWidgetConfig) {
         val cleaned = CountdownWidgetConfig(
-            title = config.title.trim().take(48).ifEmpty { "Target Day" },
+            title = config.title.trim().take(48),
             targetEpochDay = config.targetEpochDay,
             accentIndex = ((config.accentIndex % 4) + 4) % 4,
         )
@@ -1089,10 +1167,16 @@ class LauncherShellViewModel @Inject constructor(
         }
     }
 
-    internal fun deleteManagedWidgetPhotoFile(path: String): Boolean = runCatching {
-        val file = File(path)
-        if (file.parentFile?.name == "widget_photos" && file.isFile) {
-            file.delete()
+    internal fun deleteManagedWidgetPhotoFile(
+        path: String,
+        photosDirOverride: File? = null,
+    ): Boolean = runCatching {
+        val rawDir = photosDirOverride ?: wallpaperGateway.filesDirOrNull()?.let { File(it, "widget_photos") }
+            ?: return@runCatching false
+        val photosDir = rawDir.canonicalFile
+        val candidate = File(path).canonicalFile
+        if (candidate.parentFile == photosDir && candidate.isFile) {
+            candidate.delete()
         } else {
             false
         }
@@ -1271,7 +1355,12 @@ class LauncherShellViewModel @Inject constructor(
         }
     }
 
-    fun onBiometricAuthResult(target: LaunchTarget, authenticated: Boolean, failedNotice: String) {
+    fun onBiometricAuthResult(
+        target: LaunchTarget,
+        authenticated: Boolean,
+        failedNotice: String,
+        suspendedNotice: String? = null,
+    ) {
         _biometricPromptFlow.value = null
         if (authenticated) {
             viewModelScope.launch {
@@ -1281,11 +1370,16 @@ class LauncherShellViewModel @Inject constructor(
                             overlayFlow.value = ShellOverlay.None
                         }
                     }
+                    is LaunchAppResult.Suspended -> {
+                        snackbarFlow.value = suspendedNotice ?: failedNotice
+                    }
+                    is LaunchAppResult.BiometricRequired -> {
+                        snackbarFlow.value = failedNotice
+                    }
                     is LaunchAppResult.Failed -> {
                         snackbarFlow.value = failedNotice
                     }
                     is LaunchAppResult.QuietModeUnpausing -> Unit
-                    else -> Unit
                 }
             }
         }

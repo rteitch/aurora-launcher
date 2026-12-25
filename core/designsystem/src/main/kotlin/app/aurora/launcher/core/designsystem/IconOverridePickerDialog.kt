@@ -63,10 +63,7 @@ internal fun shouldShowOpenIconSettingsAction(
     hasOpenIconSettingsCallback: Boolean,
 ): Boolean = activeIconPackPackage.isNullOrBlank() && hasOpenIconSettingsCallback
 
-/**
- * Shared per-app icon override dialog supporting gallery photo import, active icon pack browsing,
- * and resetting back to the default icon.
- */
+/** Per-app icon override dialog supporting photo import, active icon pack browsing, and reset. */
 @Composable
 fun IconOverridePickerDialog(
     appLabel: String,
@@ -89,6 +86,7 @@ fun IconOverridePickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(AuroraRadii.card),
         containerColor = palette.surface,
         titleContentColor = palette.onSurface,
         textContentColor = palette.onSurface,

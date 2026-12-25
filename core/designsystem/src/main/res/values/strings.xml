@@ -5,9 +5,9 @@
     <!-- Onboarding -->
     <string name="onboarding_headline">Calm home screen, built for speed</string>
     <string name="onboarding_subtitle">Organize apps, folders, and widgets with zero ads and zero cloud tracking. Every layout and preference stays private on your device.</string>
-    <string name="onboarding_privacy_badge">100% local storage. No analytics, no network tracking.</string>
+    <string name="onboarding_privacy_badge">Local app data with optional OS backup. No ads or tracking.</string>
     <string name="onboarding_theme_label">Appearance</string>
-    <string name="onboarding_grid_label">Home grid</string>
+    <string name="onboarding_grid_label">Home Grid</string>
     <string name="onboarding_cta_set_default">Set as Default Home</string>
     <string name="onboarding_cta_preview">Continue in Preview Mode</string>
     <string name="onboarding_default_active">Aurora is active as your default home app.</string>
@@ -60,7 +60,7 @@
     <string name="edit_bar_settings">Launcher Settings</string>
     <string name="edit_bar_done">Finish Editing</string>
     <string name="home_suspended_app_notice">%1$s is paused or disabled in system settings.</string>
-    <string name="home_launch_failed_notice">Unable to open %1$s right now.</string>
+    <string name="home_launch_failed_notice">Could not open %1$s. Check App Info or try reinstalling.</string>
     <string name="home_orphan_placeholder_notice">App is updating or unavailable. Kept as placeholder for 7 days.</string>
     <string name="home_badge_revoked_notice">Notification access was turned off. Count badges are hidden.</string>
     <string name="home_grid_added_notice">Added to home screen.</string>
@@ -168,7 +168,7 @@
     <string name="widgets_empty_body">Installed apps that publish home screen widgets will appear here.</string>
     <string name="widgets_span_badge">%1$d x %2$d cells</string>
     <string name="widgets_add_button">Place Widget</string>
-    <string name="widgets_error_card">Widget cannot be loaded</string>
+    <string name="widgets_error_card">Widget could not load. Remove and place it again.</string>
     <string name="widgets_missing_provider">Widget app was removed</string>
     <string name="widgets_resize_smaller_w">Shrink width</string>
     <string name="widgets_resize_larger_w">Expand width</string>
@@ -202,7 +202,7 @@
     <!-- Biometric App Lock (UC-12) -->
     <string name="biometric_prompt_title">Unlock %1$s</string>
     <string name="biometric_prompt_subtitle">Verify your identity to open this locked app</string>
-    <string name="biometric_unavailable_notice">Set up a screen lock PIN or fingerprint in Android Settings first.</string>
+    <string name="biometric_unavailable_notice">Set a screen lock (PIN, pattern, or biometric) in Android Settings first.</string>
     <string name="biometric_unlock_settings_title">Verify Identity</string>
     <string name="biometric_unlock_settings_subtitle">Confirm your identity to change app lock or view hidden apps</string>
     <string name="private_space_locked_title">Private Space</string>
@@ -230,7 +230,7 @@
     <string name="settings_glass_low">Low</string>
     <string name="settings_glass_medium">Medium</string>
     <string name="settings_glass_high">High</string>
-    <string name="settings_active_tier">Active rendering tier: %1$s</string>
+    <string name="settings_active_tier">Rendering mode: %1$s</string>
     <string name="settings_glass_tier_a">Tier A (AGSL + Blur)</string>
     <string name="settings_glass_tier_b">Tier B (Blur)</string>
     <string name="settings_glass_tier_c">Tier C (Solid)</string>
@@ -338,7 +338,7 @@
     <string name="settings_group_about">About &amp; Legal</string>
     <string name="settings_version_label">Aurora Launcher v%1$s</string>
     <string name="settings_privacy_policy_cta">View In-App Privacy Policy</string>
-    <string name="settings_privacy_policy_body">Aurora Launcher processes your installed app catalog, layout, local launch counts, and optional notification badge counts strictly on your device. Zero network analytics, ad SDKs, or external servers are used.</string>
+    <string name="settings_privacy_policy_body">Aurora Launcher keeps your app catalog, layouts, preferences, local launch counts, and optional notification badge counts on your device by default. Depending on your device settings, Android Auto Backup may back up preferences and a layout mirror. Spotlight web search and Share only hand off to external apps or links when you tap them. There are no analytics, ad SDKs, or INTERNET permission.</string>
     <string name="settings_licenses_cta">Open-Source Licenses</string>
     <string name="settings_licenses_body">Built with Jetpack Compose, AndroidX Room, DataStore, Lifecycle, Window, Biometric, Hilt, Kotlinx Coroutines, Kotlinx Serialization, and Coil 3 under the Apache License 2.0.</string>
     <string name="settings_copy_diagnostics">Copy Non-Sensitive Diagnostics</string>
@@ -363,9 +363,9 @@
     <string name="pages_manager_delete">Delete page</string>
     <string name="pages_manager_page_number">Page %1$d</string>
     <string name="pages_manager_delete_confirm">Delete empty page?</string>
-    <string name="settings_smart_header_title">Smart Header on Page 1</string>
-    <string name="settings_smart_header_subtitle">Show clock, date, and Google search bar at the top of page 1</string>
-    <string name="smart_glance_search_hint">Search Google or web...</string>
+    <string name="settings_smart_header_title">Top Glance Header (Page 1)</string>
+    <string name="settings_smart_header_subtitle">Show clock, date, and battery on Page 1 (includes Spotlight search when Bottom Search Pill is off).</string>
+    <string name="smart_glance_search_hint">Search apps or web...</string>
     <string name="spotlight_voice_cd">Voice search</string>
     <string name="page_manager_add_page">Add Page</string>
     <string name="page_manager_delete_confirm_title">Delete Page?</string>
@@ -373,19 +373,18 @@
     <string name="library_select_page_title">Add to Which Page?</string>
     <string name="library_select_page_item">Page %1$d</string>
     <string name="library_select_page_new">+ New Blank Page</string>
-    <string name="smart_glance_widget_title">Aurora Smart Glance</string>
-    <string name="smart_glance_widget_desc">Clock, date, and Google search bar</string>
-    <string name="smart_glance_removed_notice">Smart Glance removed from page 1.</string>
-    <string name="smart_glance_delete_cd">Remove Smart Glance</string>
+    <string name="smart_glance_widget_title">Aurora Glance</string>
+    <string name="smart_glance_widget_desc">Clock, date, battery, and optional Spotlight search on Page 1</string>
+    <string name="smart_glance_removed_notice">Aurora Glance removed from page 1.</string>
+    <string name="smart_glance_delete_cd">Remove Aurora Glance</string>
 
     <!-- Cycle 2 Enterprise & Performance Strings -->
     <string name="settings_lock_desktop_title">Lock Desktop Layout</string>
     <string name="settings_lock_desktop_subtitle">Prevent moving apps, widgets, or editing home screen layout</string>
-    <string name="settings_potato_mode_title">Potato Mode (Extreme Performance)</string>
-    <string name="settings_potato_mode_subtitle">Force solid surfaces, drop wallpaper memory, and maximize responsiveness</string>
-    <string name="control_ram_boost">RAM Boost</string>
-    <string name="control_ram_boost_done">Freed %1$d MB of memory.</string>
-    <string name="control_ram_boost_clean">Icon cache trimmed.</string>
+    <string name="settings_potato_mode_title">Minimal Mode</string>
+    <string name="settings_potato_mode_subtitle">Use solid surfaces and unload wallpaper textures to reduce memory use.</string>
+    <string name="control_ram_boost">Free Icon Memory</string>
+    <string name="control_ram_boost_clean">Unused icons trimmed from memory.</string>
     <string name="library_tab_personal">Personal</string>
     <string name="library_tab_work">Work</string>
     <string name="library_work_paused_title">Work profile is paused</string>
@@ -522,7 +521,7 @@
 
     <!-- v2.4 Settings Search, Live Preview & Quick Home Customize -->
     <string name="settings_search_placeholder">Search settings</string>
-    <string name="settings_search_no_results">No matching settings found.</string>
+    <string name="settings_search_no_results">No matching settings. Try a shorter keyword or clear the search.</string>
     <string name="settings_preview_title">Live Home Preview</string>
     <string name="settings_jump_appearance">Appearance</string>
     <string name="settings_jump_grid">Grid &amp; Dock</string>
@@ -563,7 +562,7 @@
     <string name="home_search_short_placeholder">Search...</string>
     <string name="widgets_swipe_dismiss_cd">Swipe down to close widgets</string>
     <string name="widgets_add_compact">Add</string>
-    <string name="onboarding_privacy_compact">100% local &amp; offline. Zero ads, zero tracking.</string>
+    <string name="onboarding_privacy_compact">Local app data with optional OS backup. No ads or tracking.</string>
 
     <!-- v2.6 Quick Style Presets, Search Pill & Actionable Icon Settings -->
     <string name="style_presets_title">Quick Style Presets</string>
@@ -593,7 +592,7 @@
     <string name="widgets_system_section_title">System &amp; App Widgets</string>
     <string name="widgets_system_section_note">Displays standard Android and device widgets exported by installed apps. Stock-launcher private widgets stay inside the stock launcher.</string>
 
-    <!-- Built-in iOS Widget Suite -->
+    <!-- Built-in Widget Suite -->
     <string name="ios_widget_world_clock_title">World Clock</string>
     <string name="ios_widget_world_clock_desc">Live multi-city dials with day &amp; night faces</string>
     <string name="ios_widget_world_clock_dialog_title">World Clock Cities</string>
@@ -637,7 +636,7 @@
     <string name="ios_widget_countdown_target_date">Target date</string>
     <string name="ios_widget_countdown_save">Save</string>
     <string name="ios_widget_shortcuts_title">Quick Controls</string>
-    <string name="ios_widget_shortcuts_desc">One-tap iOS tiles for flashlight, Wi-Fi &amp; tools</string>
+    <string name="ios_widget_shortcuts_desc">One-tap tiles for flashlight, Wi-Fi, and tools</string>
     <string name="ios_widget_shortcut_torch">Flashlight</string>
     <string name="ios_widget_shortcut_torch_on">Flashlight On</string>
     <string name="ios_widget_shortcut_wifi">Wi-Fi</string>
@@ -655,9 +654,78 @@
     <string name="control_panel_adaptive_brightness_on">Adaptive brightness on</string>
     <string name="control_panel_adaptive_brightness_off">Manual brightness</string>
     <string name="control_panel_torch_unavailable">Flashlight is unavailable right now</string>
-    <string name="biometric_unavailable_lock_notice">Set a screen lock (PIN, pattern, or biometric) in Android Settings first</string>
+    <string name="biometric_unavailable_lock_notice">Set a screen lock (PIN, pattern, or biometric) in Android Settings first.</string>
     <string name="settings_default_home_active">Active default launcher</string>
-    <string name="settings_default_home_inactive">Tap to set Aurora as default</string>
+    <string name="settings_default_home_inactive">Aurora is not the default launcher.</string>
     <string name="settings_grid_undo_dismiss_cd">Dismiss undo banner</string>
     <string name="spotlight_search_web">Search the web for \"%1$s\"</string>
+
+    <!-- Shared Remediation Keys -->
+    <string name="a11y_move_or_swap_dock">Move or Swap to Dock</string>
+    <string name="a11y_label_pair">%1$s, %2$s</string>
+    <string name="action_clear_search">Clear search</string>
+    <string name="action_delete_all">Delete All</string>
+    <string name="folder_empty_title">This folder is empty</string>
+    <string name="folder_empty_body">Add apps to organize them together.</string>
+    <string name="folder_hidden_only_body">All apps in this folder are hidden. Review Hidden Apps in Settings to show them.</string>
+    <string name="folder_add_apps_cta">Add Apps</string>
+    <string name="library_empty_search_title">No apps match \"%1$s\"</string>
+    <string name="spotlight_clipboard_calc_label">Calculation Result</string>
+    <string name="spotlight_calc_percent_of">%1$s%% of %2$s = %3$s</string>
+    <string name="widgets_search_empty_title">No widgets match \"%1$s\"</string>
+    <string name="widgets_load_error_title">Could not load widgets</string>
+    <string name="widgets_load_error_retry">Try again</string>
+    <string name="widget_unavailable_label">Widget unavailable</string>
+    <string name="control_adaptive_brightness_failed">Could not change adaptive brightness. Check system Display settings.</string>
+    <string name="control_media_toggle_hint">Toggle play/pause</string>
+    <string name="settings_set_default_home_cta">Set as Default Home</string>
+    <string name="settings_render_tier_blur">Blur effects active</string>
+    <string name="settings_render_tier_frosted">Frosted surfaces active</string>
+    <string name="settings_render_tier_solid">Solid surfaces (lightweight)</string>
+    <string name="settings_clipboard_diagnostics_label">Aurora Diagnostics</string>
+    <string name="settings_biometric_removed_notice">Device screen lock was turned off. Re-enable a screen lock to protect locked apps.</string>
+    <string name="settings_backup_passphrase_label">Backup passphrase</string>
+    <string name="settings_backup_passphrase_confirm_label">Confirm passphrase</string>
+    <string name="backup_error_invalid_format">Invalid or corrupted backup file format. Choose an Aurora backup file.</string>
+    <string name="backup_error_too_large">Backup file exceeds the 5 MB limit.</string>
+    <string name="backup_error_wrong_password">Wrong passphrase or damaged encrypted backup.</string>
+    <string name="backup_error_generic">Could not process the backup file. Try exporting a new backup.</string>
+    <string name="ios_widget_photos_import_error">Could not import this photo. Try a different JPG, PNG, or WebP image.</string>
+    <string name="ios_widget_photos_tap_to_choose">Tap to choose a photo</string>
+    <string name="ios_widget_preview_sample">Sample values</string>
+    <string name="ios_widget_countdown_default_title">Target Day</string>
+    <string name="ios_widget_countdown_offset_plus_days">+%1$dd</string>
+    <string name="ios_widget_countdown_offset_minus_days">-%1$dd</string>
+    <string name="ios_widget_stack_fallback_title">Widget %1$d</string>
+    <string name="ios_widget_battery_reading">Reading battery level</string>
+    <string name="ios_widget_timer_finished">Focus timer finished.</string>
+    <string name="ios_widget_no_value">No data</string>
+    <string name="ios_widget_builtin_label_clock">Clock</string>
+    <string name="ios_widget_builtin_label_world_clock">World Clock</string>
+    <string name="ios_widget_builtin_label_calendar">Calendar</string>
+    <string name="ios_widget_builtin_label_batteries">Batteries &amp; Device</string>
+    <string name="ios_widget_builtin_label_suggestions">App Suggestions</string>
+    <string name="ios_widget_builtin_label_notes">Quick Notes</string>
+    <string name="ios_widget_builtin_label_photos">Photos</string>
+    <string name="ios_widget_builtin_label_media">Music &amp; Media</string>
+    <string name="ios_widget_builtin_label_focus_timer">Focus Timer</string>
+    <string name="ios_widget_builtin_label_countdown">Countdown</string>
+    <string name="ios_widget_builtin_label_shortcuts">Quick Controls</string>
+    <string name="ios_widget_builtin_desc_suggestions">Grid of your frequently used apps</string>
+
+    <!-- Round 2 UX, Privacy & Copy Keys -->
+    <string name="settings_show_passphrase_cd">Show passphrase</string>
+    <string name="settings_hide_passphrase_cd">Hide passphrase</string>
+    <string name="settings_force_light_mode_subtitle">Keep wallpaper textures, disable blur and glass shaders.</string>
+    <string name="settings_bottom_search_forced_note">Always shown in Thumb-Reach and Focus List layouts.</string>
+    <string name="widgets_added_to_page">Added to Page %1$d.</string>
+    <string name="ios_widget_world_clock_offset_hours">%+dh</string>
+    <string name="settings_backup_error_limit">Backup exceeds the allowed page or item limit.</string>
+    <string name="settings_default_home_locked_notice">Unlock Home layout in Settings first.</string>
+    <string name="settings_biometric_fail_open_note">If device screen lock is turned off, locked apps open without prompting.</string>
+    <string name="control_tile_opens_settings_hint">Settings</string>
+    <string name="backup_snapshot_fallback_label">Automatic Snapshot</string>
+    <string name="ios_widget_photos_preview_short">Tap to add photo</string>
+    <string name="ios_widget_notes_preview_short">Tap + to add note</string>
+    <string name="ios_widget_countdown_default_date_fmt">MMM d, yyyy</string>
 </resources>

@@ -33,7 +33,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -51,7 +52,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -69,9 +69,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.AppShortcut
 import androidx.compose.material.icons.outlined.Calculate
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
@@ -967,6 +966,7 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
     val fullNotice = stringResource(R.string.home_grid_full_notice)
     val lockedNotice = stringResource(R.string.home_grid_locked_notice)
     val calculationCopiedNotice = stringResource(R.string.spotlight_calculation_copied)
+    val calcClipLabel = stringResource(R.string.spotlight_clipboard_calc_label)
     val iconUpdatedNotice = stringResource(R.string.icon_override_updated_notice)
     val iconResetNotice = stringResource(R.string.icon_override_reset_notice)
     val renameUpdatedNotice = stringResource(R.string.rename_app_updated_notice)
@@ -974,7 +974,6 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
     val unlockSettingsTitle = stringResource(R.string.biometric_unlock_settings_title)
     val unlockSettingsSubtitle = stringResource(R.string.biometric_unlock_settings_subtitle)
     val biometricUnavailableLockNotice = stringResource(R.string.biometric_unavailable_lock_notice)
-    val swipeDismissCd = stringResource(R.string.spotlight_swipe_dismiss_cd)
     val anchorBottom = resolveEffectiveSpotlightAnchorBottom(
         settingsLoaded = state.settingsLoaded,
         showBottomSearchPill = state.settings.showBottomSearchPill,
@@ -984,12 +983,11 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
     val dragOffsetY = remember { Animatable(0f) }
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 72.dp.toPx() }
-    // Synchronous UI-owned query state prevents async ViewModel StateFlow emissions from overwriting IME composition or jumping the cursor backwards.
+    // Synchronous TextFieldValue prevents IME composition glitches during async filtering.
     var localQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initialQuery, TextRange(initialQuery.length)))
     }
     var lastAppliedInitialQuery by remember { mutableStateOf(initialQuery) }
-    var isRequestingContactsPermission by remember { mutableStateOf(false) }
     var actionTargetApp by remember { mutableStateOf<AppEntry?>(null) }
     var renameTargetApp by remember { mutableStateOf<AppEntry?>(null) }
     var iconOverrideTargetApp by remember { mutableStateOf<AppEntry?>(null) }
@@ -1048,7 +1046,6 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
     val contactsPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) {
-        isRequestingContactsPermission = false
         viewModel.refreshPermissions()
     }
 
@@ -1107,31 +1104,6 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
         renameTargetApp != null ||
         iconOverrideTargetApp != null ||
         actionTargetApp != null
-    val imeVisible = WindowInsets.isImeVisible
-    val hadImeVisibleRef = remember { SpotlightRef(false) }
-    val dismissedImeByScrollRef = remember { SpotlightRef(false) }
-
-    // On Android 13-17 (WindowOnBackInvokedDispatcher), the IME process consumes Back before Compose sees KEYCODE_BACK.
-    // Dismiss Spotlight in 1 Back press/gesture whenever IME closes without user scroll, sub-dialog, or system permission prompt.
-    LaunchedEffect(imeVisible, isVisible, isRequestingContactsPermission) {
-        if (!isVisible) {
-            hadImeVisibleRef.value = false
-            dismissedImeByScrollRef.value = false
-            isRequestingContactsPermission = false
-            return@LaunchedEffect
-        }
-        if (isRequestingContactsPermission) {
-            hadImeVisibleRef.value = false
-            return@LaunchedEffect
-        }
-        if (imeVisible) {
-            hadImeVisibleRef.value = true
-            dismissedImeByScrollRef.value = false
-        } else if (hadImeVisibleRef.value && !dismissedImeByScrollRef.value && !hasSubDialog && pendingPhotoPickTarget == null) {
-            hadImeVisibleRef.value = false
-            dismissWithFocusClear()
-        }
-    }
 
     BackHandler(enabled = isVisible, onBack = handleBackPress)
     BackHandler(enabled = isVisible && uninstallConfirmTarget != null) { uninstallConfirmTarget = null }
@@ -1164,7 +1136,6 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f && searchFieldFocusedRef.value) {
                     searchFieldFocusedRef.value = false
-                    dismissedImeByScrollRef.value = true
                     keyboardController?.hide()
                     focusManager.clearFocus()
                 }
@@ -1223,7 +1194,7 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
         },
         label = "spotlightScrimAlpha",
     ) { enterExitState ->
-        if (enterExitState == EnterExitState.Visible) 0.54f else 0f
+        if (enterExitState == EnterExitState.Visible) 0.56f else 0f
     }
     val slideFromBottom = anchorBottom
     Box(
@@ -1329,8 +1300,8 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                             palette.surface.copy(
                                 alpha = when {
                                     glassTier == GlassTier.TIER_C_SOLID -> 0.98f
-                                    palette.isDark -> 0.90f
-                                    else -> 0.96f
+                                    palette.isDark -> 0.95f
+                                    else -> 0.98f
                                 },
                             ),
                         )
@@ -1351,7 +1322,6 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .semantics { contentDescription = swipeDismissCd }
                                 .padding(vertical = 2.dp),
                         ) {
                             Box(
@@ -1401,7 +1371,7 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                                             viewModel.commitQueryToHistoryIfEnabled(queryText)
                                             runCatching {
                                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                val clip = ClipData.newPlainText("Calculation Result", action.calculation.result)
+                                                val clip = ClipData.newPlainText(calcClipLabel, action.calculation.result)
                                                 clipboard?.setPrimaryClip(clip)
                                             }
                                             onShowMessage(calculationCopiedNotice)
@@ -1445,19 +1415,18 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                                     },
                             )
 
-                            IconButton(
+                            TextButton(
                                 onClick = dismissWithFocusClear,
                                 modifier = Modifier
-                                    .defaultMinSize(
-                                        minWidth = AuroraSpacing.minTouchTarget,
-                                        minHeight = AuroraSpacing.minTouchTarget,
-                                    )
-                                    .auroraFocusRing(CircleShape),
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .auroraFocusRing(inputShape),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = stringResource(R.string.action_close),
-                                    tint = palette.onSurface,
+                                Text(
+                                    text = stringResource(R.string.action_cancel),
+                                    style = AuroraTypography.labelLarge,
+                                    color = palette.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -1676,14 +1645,8 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                                 item(key = "contacts_perm_cta") {
                                     OutlinedButton(
                                         onClick = {
-                                            isRequestingContactsPermission = true
-                                            hadImeVisibleRef.value = false
-                                            val launched = runCatching {
+                                            runCatching {
                                                 contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
-                                                true
-                                            }.getOrDefault(false)
-                                            if (!launched) {
-                                                isRequestingContactsPermission = false
                                             }
                                         },
                                         shape = inputShape,
@@ -1792,7 +1755,7 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                                             viewModel.commitQueryToHistoryIfEnabled()
                                             runCatching {
                                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                val clip = ClipData.newPlainText("Calculation Result", calculation.result)
+                                                val clip = ClipData.newPlainText(calcClipLabel, calculation.result)
                                                 clipboard?.setPrimaryClip(clip)
                                             }
                                             onShowMessage(calculationCopiedNotice)
@@ -1977,7 +1940,7 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
                                                 )
                                             } else {
                                                 Icon(
-                                                    imageVector = Icons.Outlined.Bolt,
+                                                    imageVector = Icons.Outlined.AppShortcut,
                                                     contentDescription = null,
                                                     tint = palette.accent,
                                                     modifier = Modifier.size(20.dp),
@@ -2282,7 +2245,7 @@ private fun AnimatedVisibilityScope.SpotlightOverlayContent(
         )
     }
 
-    // Uninstall confirmation protected by filterTouchesWhenObscured (section 11.3)
+    // Filter obscured touches on destructive confirmation.
     val hostView = LocalView.current
     val confirmingApp = uninstallConfirmTarget
     DisposableEffect(confirmingApp != null) {
@@ -2510,26 +2473,65 @@ private fun SwipeableAppSearchResultRow(
                     customActions = rowAccessibilityActions
                 }
                 .pointerInput(app.key, maxSwipePx) {
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            onRevealChange(true)
-                        },
-                        onDragEnd = {
-                            val shouldOpen = offsetX.value < maxSwipePx / 2
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startOffset = offsetX.value
+                        var currentTarget = startOffset
+                        var draggingHorizontally = false
+                        var cancelledForVertical = false
+                        var gestureCancelled = false
+                        var pointerId = down.id
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                            if (change == null) {
+                                gestureCancelled = true
+                                break
+                            }
+                            if (!change.pressed) {
+                                if (change.isConsumed) {
+                                    gestureCancelled = true
+                                }
+                                break
+                            }
+                            if (change.isConsumed) {
+                                gestureCancelled = true
+                                break
+                            }
+                            pointerId = change.id
+                            val dx = change.position.x - down.position.x
+                            val dy = change.position.y - down.position.y
+                            if (!draggingHorizontally) {
+                                if (abs(dy) > touchSlop && abs(dy) >= abs(dx)) {
+                                    cancelledForVertical = true
+                                    break
+                                }
+                                if (abs(dx) > touchSlop && abs(dx) > abs(dy)) {
+                                    draggingHorizontally = true
+                                    onRevealChange(true)
+                                }
+                            }
+                            if (draggingHorizontally) {
+                                change.consume()
+                                currentTarget = (startOffset + dx).coerceIn(maxSwipePx, 0f)
+                                val snapTarget = currentTarget
+                                coroutineScope.launch {
+                                    offsetX.snapTo(snapTarget)
+                                }
+                            }
+                        }
+                        if (gestureCancelled || cancelledForVertical) {
+                            if (draggingHorizontally) {
+                                onRevealChange(false)
+                                animateRowOffset(0f)
+                            }
+                        } else if (draggingHorizontally) {
+                            val shouldOpen = currentTarget < maxSwipePx / 2f
                             onRevealChange(shouldOpen)
                             animateRowOffset(if (shouldOpen) maxSwipePx else 0f)
-                        },
-                        onDragCancel = {
-                            onRevealChange(false)
-                            animateRowOffset(0f)
-                        },
-                        onHorizontalDrag = { _, dragAmount ->
-                            coroutineScope.launch {
-                                val newOffset = (offsetX.value + dragAmount).coerceIn(maxSwipePx, 0f)
-                                offsetX.snapTo(newOffset)
-                            }
-                        },
-                    )
+                        }
+                    }
                 }
                 .combinedClickable(
                     onClick = {
@@ -2616,6 +2618,8 @@ private fun localizedSettingTitle(id: String, fallback: String): String = when (
     else -> fallback
 }
 
+private val PERCENT_OF_DISPLAY_REGEX = Regex("""^([0-9]+(?:\.[0-9]+)?)% of ([0-9]+(?:\.[0-9]+)?) = (.+)$""")
+
 @Composable
 private fun CalculationResultCard(
     calculation: CalculationResult,
@@ -2625,6 +2629,27 @@ private fun CalculationResultCard(
     val palette = AuroraTheme.palette
     val shape = remember { RoundedCornerShape(AuroraRadii.card) }
     val copyActionLabel = stringResource(R.string.spotlight_calc_copy_action)
+    val percentMatch = remember(calculation.formattedDisplay) {
+        PERCENT_OF_DISPLAY_REGEX.find(calculation.formattedDisplay)
+    }
+    val localizedDisplay = if (percentMatch != null) {
+        stringResource(
+            R.string.spotlight_calc_percent_of,
+            percentMatch.groupValues[1],
+            percentMatch.groupValues[2],
+            percentMatch.groupValues[3],
+        )
+    } else {
+        calculation.formattedDisplay
+    }
+    val localizedSubtitle = remember(localizedDisplay, calculation) {
+        val idx = localizedDisplay.lastIndexOf(" = ")
+        if (idx > 0) {
+            "${localizedDisplay.substring(0, idx)} ="
+        } else {
+            formatCalculationCardSubtitle(calculation)
+        }
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
@@ -2646,7 +2671,7 @@ private fun CalculationResultCard(
             )
             .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm)
             .semantics {
-                contentDescription = calculation.formattedDisplay
+                contentDescription = localizedDisplay
             },
     ) {
         Box(
@@ -2669,7 +2694,7 @@ private fun CalculationResultCard(
             verticalArrangement = Arrangement.Center,
         ) {
             Text(
-                text = formatCalculationCardSubtitle(calculation),
+                text = localizedSubtitle,
                 style = AuroraTypography.bodyMedium,
                 color = palette.onSurfaceSecondary,
                 maxLines = 2,

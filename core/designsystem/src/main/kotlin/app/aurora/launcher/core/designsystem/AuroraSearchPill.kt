@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -75,10 +76,7 @@ internal fun sanitizeSingleLineSearchValue(incoming: TextFieldValue): TextFieldV
     )
 }
 
-/**
- * Shared circular frosted search pill used across Settings, Spotlight, App Library,
- * Widget Picker, Folder app selection, and Icon Override dialogs.
- */
+/** Shared frosted search field reused across launcher surfaces and dialogs. */
 @Composable
 fun AuroraSearchPill(
     value: TextFieldValue,
@@ -92,7 +90,7 @@ fun AuroraSearchPill(
     clearContentDescription: String = "",
 ) {
     val palette = AuroraTheme.palette
-    val pillShape = CircleShape
+    val pillShape = RoundedCornerShape(AuroraRadii.input)
     val minHeight = resolveAuroraSearchPillMinHeightDp(compact).dp
     val fillAlpha = resolveAuroraSearchPillFillAlpha(palette.isDark)
     val textStyle = if (compact) AuroraTypography.bodyMedium else AuroraTypography.bodyLarge
@@ -103,9 +101,9 @@ fun AuroraSearchPill(
     val effectiveFocusRequester = focusRequester ?: fallbackFocusRequester
     var isInputFocused by remember { mutableStateOf(false) }
     val borderColor = if (isInputFocused) {
-        palette.accent.copy(alpha = 0.65f)
+        palette.accent
     } else {
-        palette.outline.copy(alpha = 0.32f)
+        palette.outline.copy(alpha = 0.95f)
     }
 
     Row(
@@ -169,7 +167,9 @@ fun AuroraSearchPill(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(effectiveFocusRequester)
-                    .onFocusChanged { focusState -> isInputFocused = focusState.isFocused },
+                    .onFocusChanged { focusState ->
+                        isInputFocused = focusState.hasFocus || focusState.isFocused
+                    },
             )
         }
         if (value.text.isNotEmpty()) {

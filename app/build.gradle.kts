@@ -22,8 +22,8 @@ android {
 
     defaultConfig {
         applicationId = "app.aurora.launcher"
-        versionCode = 27
-        versionName = "2.11.1"
+        versionCode = 28
+        versionName = "2.12.0"
     }
 
     flavorDimensions += "edition"

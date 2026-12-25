@@ -28,6 +28,8 @@ data class AuroraBackupPayload(
     companion object {
         const val CURRENT_SCHEMA_VERSION: Int = 1
         const val MAX_BACKUP_BYTES: Int = 5 * 1024 * 1024 // 5 MB (prd.md 9.5)
+        const val MAX_ENCRYPTED_ENVELOPE_BYTES: Int = 7 * 1024 * 1024 // 7 MB Base64 + JSON overhead for 5 MB plaintext
+        const val MAX_JSON_NESTING_DEPTH: Int = 64
         const val MAX_ITEMS: Int = 1000
     }
 }
@@ -43,7 +45,46 @@ object BackupPayloadCodec {
 
     fun encode(payload: AuroraBackupPayload): String = json.encodeToString(payload)
 
+    internal fun exceedsMaxNestingDepth(
+        raw: String,
+        maxDepth: Int = AuroraBackupPayload.MAX_JSON_NESTING_DEPTH,
+    ): Boolean {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in 0 until raw.length) {
+            val ch = raw[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{', '[' -> {
+                    depth++
+                    if (depth > maxDepth) return true
+                }
+                '}', ']' -> {
+                    if (depth > 0) depth--
+                }
+            }
+        }
+        return false
+    }
+
     fun decodeAndValidate(rawJson: String): SystemResult<AuroraBackupPayload> {
+        if (rawJson.isEmpty()) {
+            return SystemResult.Failure("Backup file is empty")
+        }
+        if (rawJson.length > AuroraBackupPayload.MAX_BACKUP_BYTES) {
+            return SystemResult.Failure("Backup exceeds 5 MB security limit")
+        }
         val byteLen = rawJson.toByteArray(Charsets.UTF_8).size
         if (byteLen == 0) {
             return SystemResult.Failure("Backup file is empty")
@@ -51,9 +92,14 @@ object BackupPayloadCodec {
         if (byteLen > AuroraBackupPayload.MAX_BACKUP_BYTES) {
             return SystemResult.Failure("Backup exceeds 5 MB security limit")
         }
+        if (exceedsMaxNestingDepth(rawJson)) {
+            return SystemResult.Failure("Invalid backup JSON nesting depth")
+        }
 
         val decoded = try {
             json.decodeFromString<AuroraBackupPayload>(rawJson)
+        } catch (e: StackOverflowError) {
+            return SystemResult.Failure("Invalid backup JSON nesting depth", e)
         } catch (e: Exception) {
             return SystemResult.Failure("Invalid or corrupted backup JSON format", e)
         }

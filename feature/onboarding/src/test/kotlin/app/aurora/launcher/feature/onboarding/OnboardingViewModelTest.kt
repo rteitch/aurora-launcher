@@ -317,4 +317,20 @@ class OnboardingViewModelTest {
         assertTrue(settingsRepo.currentSettings.onboardingCompleted)
         assertTrue(settingsRepo.currentSettings.showBottomSearchPill)
     }
+
+    @Test
+    fun `completeOnboarding invokes onDone even when onboardingCompleted is already true`() = runTest(testDispatcher) {
+        val settingsRepo = FakeSettingsRepository(
+            LauncherSettings(onboardingCompleted = true, showBottomSearchPill = true),
+        )
+        val roleGateway = TestRoleGateway(defaultLauncher = true)
+        val viewModel = OnboardingViewModel(settingsRepo, roleGateway, testDispatchers)
+
+        var called = false
+        viewModel.completeOnboarding { called = true }
+        advanceUntilIdle()
+
+        assertTrue(called)
+        assertTrue(settingsRepo.currentSettings.onboardingCompleted)
+    }
 }

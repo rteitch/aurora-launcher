@@ -11,6 +11,7 @@ import app.aurora.launcher.core.model.ItemId
 import app.aurora.launcher.core.model.LauncherSettings
 import app.aurora.launcher.core.model.LeafPlacement
 import app.aurora.launcher.core.model.PageId
+import app.aurora.launcher.core.model.WidgetPlacementResult
 import app.aurora.launcher.core.model.WidgetProviderCandidate
 import app.aurora.launcher.core.model.WorkspaceItem
 import app.aurora.launcher.core.model.WorkspacePage
@@ -67,8 +68,12 @@ class WidgetPickerViewModelTest {
 
     private class TestAppWidgetHostManager(
         private val list: List<WidgetProviderCandidate> = emptyList(),
+        private val shouldThrow: Boolean = false,
     ) : AppWidgetHostManager() {
+        var throwOnLoad: Boolean = shouldThrow
+
         override suspend fun listInstalledProviders(gridSpec: GridSpec): List<WidgetProviderCandidate> {
+            if (throwOnLoad) throw IllegalStateException("provider failure")
             return list
         }
     }
@@ -287,6 +292,7 @@ class WidgetPickerViewModelTest {
         assertEquals("World Clock", resolveWidgetStackDisplayLabel(base, 0, "Provider Clock"))
         assertEquals("Provider Clock", resolveWidgetStackDisplayLabel(base.copy(label = "  "), 1, "Provider Clock"))
         assertEquals("Widget #3", resolveWidgetStackDisplayLabel(base.copy(label = ""), 2, null))
+        assertEquals("Widget 3", resolveWidgetStackDisplayLabel(base.copy(label = ""), 2, null, fallbackLabel = "Widget 3"))
     }
 
     @Test
@@ -457,7 +463,7 @@ class WidgetPickerViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf(BuiltInWidgetKind.IOS_NOTES), viewModel.uiState.value.builtInWidgets)
 
-        viewModel.updateQuery("siri")
+        viewModel.updateQuery("frequent")
         advanceUntilIdle()
         assertEquals(listOf(BuiltInWidgetKind.IOS_APP_SUGGESTIONS), viewModel.uiState.value.builtInWidgets)
 
@@ -551,6 +557,29 @@ class WidgetPickerViewModelTest {
                 placedCalls.add(PlacedWidgetCall(candidate, appWidgetId, preferredPageId, needsConfig))
                 return ItemId(900L + placedCalls.size)
             }
+
+            override suspend fun placeWidgetWithResult(
+                candidate: WidgetProviderCandidate,
+                appWidgetId: AppWidgetId,
+                preferredPageId: PageId?,
+                gridSpec: GridSpec,
+                needsConfig: Boolean,
+                reservePage0TopRow: Boolean,
+            ): WidgetPlacementResult? {
+                val itemId = placeWidget(
+                    candidate = candidate,
+                    appWidgetId = appWidgetId,
+                    preferredPageId = preferredPageId,
+                    gridSpec = gridSpec,
+                    needsConfig = needsConfig,
+                    reservePage0TopRow = reservePage0TopRow,
+                ) ?: return null
+                return WidgetPlacementResult(
+                    itemId = itemId,
+                    pageId = preferredPageId ?: page1,
+                    pageIndex = 0,
+                )
+            }
         }
 
         var deleteCalled = false
@@ -628,6 +657,18 @@ class WidgetPickerViewModelTest {
                 needsConfig: Boolean,
                 reservePage0TopRow: Boolean,
             ): ItemId? {
+                placeInvocations += 1
+                return null
+            }
+
+            override suspend fun placeWidgetWithResult(
+                candidate: WidgetProviderCandidate,
+                appWidgetId: AppWidgetId,
+                preferredPageId: PageId?,
+                gridSpec: GridSpec,
+                needsConfig: Boolean,
+                reservePage0TopRow: Boolean,
+            ): WidgetPlacementResult? {
                 placeInvocations += 1
                 return null
             }
@@ -830,6 +871,15 @@ class WidgetPickerViewModelTest {
                 needsConfig: Boolean,
                 reservePage0TopRow: Boolean,
             ): ItemId? = null
+
+            override suspend fun placeWidgetWithResult(
+                candidate: WidgetProviderCandidate,
+                appWidgetId: AppWidgetId,
+                preferredPageId: PageId?,
+                gridSpec: GridSpec,
+                needsConfig: Boolean,
+                reservePage0TopRow: Boolean,
+            ): WidgetPlacementResult? = null
         }
 
         val viewModel = WidgetPickerViewModel(
@@ -920,5 +970,100 @@ class WidgetPickerViewModelTest {
         val mediaPresets = resolveBuiltInSizePresets(BuiltInWidgetKind.IOS_MEDIA_CONTROLS, gridSpec)
         assertEquals(1, resolveDefaultBuiltInPresetIndex(BuiltInWidgetKind.IOS_MEDIA_CONTROLS, mediaPresets))
         assertEquals(0, resolveDefaultBuiltInPresetIndex(BuiltInWidgetKind.IOS_WORLD_CLOCK, listOf(2 to 2)))
+    }
+
+    @Test
+    fun `loadProviders exposes loadError on failure and clears it on retry`() = runTest(testDispatcher) {
+        val hostManager = TestAppWidgetHostManager(list = listOf(candidate1), shouldThrow = true)
+        val viewModel = WidgetPickerViewModel(
+            hostManager = hostManager,
+            workspaceRepository = FakeWorkspaceRepository(),
+            settingsRepository = FakeSettingsRepository(),
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.loadProviders(GridSpec(4, 6, 4))
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isLoading)
+        assertTrue(viewModel.uiState.value.loadError)
+
+        hostManager.throwOnLoad = false
+        viewModel.loadProviders(GridSpec(4, 6, 4))
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isLoading)
+        assertFalse(viewModel.uiState.value.loadError)
+        assertEquals(1, viewModel.uiState.value.candidates.size)
+    }
+
+    @Test
+    fun `builtInWidgetSearchKeywords excludes trademark siri term`() {
+        assertFalse(
+            builtInWidgetSearchKeywords(BuiltInWidgetKind.IOS_APP_SUGGESTIONS)
+                .contains("siri", ignoreCase = true),
+        )
+    }
+
+    @Test
+    fun `placeBuiltInWidgetWithResult and commitPlacedWidgetWithResult report placed pageIndex`() = runTest(testDispatcher) {
+        val page1 = PageId(1L)
+        val page2 = PageId(2L)
+        val gridSpec = GridSpec(4, 6, 4)
+        val delegateWorkspace = FakeWorkspaceRepository(
+            initialSnapshot = WorkspaceSnapshot(
+                pages = listOf(
+                    WorkspacePage(page1, 0, emptyList()),
+                    WorkspacePage(page2, 1, emptyList()),
+                ),
+                dockItems = emptyList(),
+                gridSpec = gridSpec,
+            ),
+        )
+        val multiPageWorkspace = object : WorkspaceRepository by delegateWorkspace {
+            override suspend fun placeWidgetWithResult(
+                candidate: WidgetProviderCandidate,
+                appWidgetId: AppWidgetId,
+                preferredPageId: PageId?,
+                gridSpec: GridSpec,
+                needsConfig: Boolean,
+                reservePage0TopRow: Boolean,
+            ): WidgetPlacementResult = WidgetPlacementResult(
+                itemId = ItemId(77L),
+                pageId = page2,
+                pageIndex = 1,
+            )
+        }
+        val viewModel = WidgetPickerViewModel(
+            hostManager = TestAppWidgetHostManager(listOf(candidate1)),
+            workspaceRepository = multiPageWorkspace,
+            settingsRepository = FakeSettingsRepository(),
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        var builtInPlacement: WidgetPlacementResult? = null
+        viewModel.placeBuiltInWidgetWithResult(
+            kind = BuiltInWidgetKind.IOS_CLOCK,
+            preferredPageId = page1,
+            gridSpec = gridSpec,
+        ) { result -> builtInPlacement = result }
+        advanceUntilIdle()
+
+        assertEquals(WidgetPlacementResult(ItemId(77L), page2, 1), builtInPlacement)
+
+        var systemPlacement: WidgetPlacementResult? = null
+        viewModel.commitPlacedWidgetWithResult(
+            candidate = candidate1,
+            appWidgetId = 55,
+            preferredPageId = page1,
+            gridSpec = gridSpec,
+        ) { result -> systemPlacement = result }
+        advanceUntilIdle()
+
+        assertEquals(WidgetPlacementResult(ItemId(77L), page2, 1), systemPlacement)
     }
 }

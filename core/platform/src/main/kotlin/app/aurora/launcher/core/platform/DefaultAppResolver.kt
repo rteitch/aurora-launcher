@@ -604,11 +604,9 @@ open class DefaultAppResolver(
             visibleApps: List<AppEntry>,
         ): ComponentKey? {
             if (visibleApps.isEmpty()) return null
-            // 1. Exact OEM / AOSP / Google package table
             for (knownPkg in KNOWN_OEM_PACKAGES[role].orEmpty()) {
                 matchInstalledPackage(knownPkg, visibleApps)?.let { return it }
             }
-            // 2. Keyword heuristic fallback (preferring personal profile & system apps)
             val keywords = ROLE_KEYWORDS[role].orEmpty()
             for (keyword in keywords) {
                 val matches = visibleApps.filter { app ->

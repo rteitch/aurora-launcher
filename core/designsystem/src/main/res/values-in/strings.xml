@@ -5,9 +5,9 @@
     <!-- Onboarding -->
     <string name="onboarding_headline">Layar utama tenang dan responsif</string>
     <string name="onboarding_subtitle">Susun aplikasi, folder, dan widget tanpa iklan serta tanpa pelacakan cloud. Seluruh tata letak dan preferensi tersimpan privat di perangkat Anda.</string>
-    <string name="onboarding_privacy_badge">100% penyimpanan lokal. Tanpa analitik, tanpa pelacakan jaringan.</string>
+    <string name="onboarding_privacy_badge">Data lokal dengan cadangan OS opsional. Tanpa iklan atau pelacakan.</string>
     <string name="onboarding_theme_label">Tampilan</string>
-    <string name="onboarding_grid_label">Ukuran grid</string>
+    <string name="onboarding_grid_label">Grid Layar Utama</string>
     <string name="onboarding_cta_set_default">Jadikan Launcher Utama</string>
     <string name="onboarding_cta_preview">Lanjut Mode Pratinjau</string>
     <string name="onboarding_default_active">Aurora aktif sebagai aplikasi layar utama Anda.</string>
@@ -15,7 +15,7 @@
 
     <!-- Preview banner (E1) -->
     <string name="preview_banner_title">Mode pratinjau aktif</string>
-    <string name="preview_banner_body">Atur Aurora sebagai launcher utama agar tombol Home selalu kembali ke layar ini.</string>
+    <string name="preview_banner_body">Atur Aurora sebagai launcher utama agar tombol Layar Utama selalu kembali ke layar ini.</string>
     <string name="preview_banner_action">Atur Utama</string>
 
     <!-- Common actions -->
@@ -43,7 +43,7 @@
     <string name="edit_bar_tidy">Rapikan</string>
     <string name="edit_bar_sort">Urutkan</string>
     <string name="edit_sort_sheet_title">Urutkan Halaman %1$d</string>
-    <string name="edit_sort_sheet_subtitle">Widget tetap di posisinya. Gunakan Undo untuk membatalkan.</string>
+    <string name="edit_sort_sheet_subtitle">Widget tetap di posisinya. Gunakan Urungkan untuk membatalkan.</string>
     <string name="edit_sort_az_title">Nama (A ke Z)</string>
     <string name="edit_sort_az_desc">Urutkan alfabetis di halaman ini</string>
     <string name="edit_sort_za_title">Nama (Z ke A)</string>
@@ -60,7 +60,7 @@
     <string name="edit_bar_settings">Pengaturan</string>
     <string name="edit_bar_done">Selesai Edit</string>
     <string name="home_suspended_app_notice">%1$s sedang dijeda atau dinonaktifkan di pengaturan sistem.</string>
-    <string name="home_launch_failed_notice">Tidak dapat membuka %1$s saat ini.</string>
+    <string name="home_launch_failed_notice">%1$s tidak dapat dibuka. Periksa Info Aplikasi atau coba pasang ulang.</string>
     <string name="home_orphan_placeholder_notice">Aplikasi sedang diperbarui atau tidak tersedia. Disimpan sementara 7 hari.</string>
     <string name="home_badge_revoked_notice">Akses notifikasi dimatikan. Lencana angka disembunyikan.</string>
     <string name="home_grid_added_notice">Ditambahkan ke layar utama.</string>
@@ -168,7 +168,7 @@
     <string name="widgets_empty_body">Aplikasi terpasang yang menyediakan widget layar utama akan tampil di sini.</string>
     <string name="widgets_span_badge">%1$d x %2$d sel</string>
     <string name="widgets_add_button">Pasang Widget</string>
-    <string name="widgets_error_card">Widget tidak dapat dimuat</string>
+    <string name="widgets_error_card">Widget gagal dimuat. Hapus lalu pasang kembali.</string>
     <string name="widgets_missing_provider">Aplikasi widget telah dicopot</string>
     <string name="widgets_resize_smaller_w">Kecilkan lebar</string>
     <string name="widgets_resize_larger_w">Perbesar lebar</string>
@@ -202,7 +202,7 @@
     <!-- Biometric App Lock (UC-12) -->
     <string name="biometric_prompt_title">Buka %1$s</string>
     <string name="biometric_prompt_subtitle">Verifikasi identitas Anda untuk membuka aplikasi terkunci</string>
-    <string name="biometric_unavailable_notice">Atur kunci layar PIN atau sidik jari di Pengaturan Android terlebih dahulu.</string>
+    <string name="biometric_unavailable_notice">Atur kunci layar (PIN, pola, atau biometrik) di Pengaturan Android terlebih dahulu.</string>
     <string name="biometric_unlock_settings_title">Verifikasi Identitas</string>
     <string name="biometric_unlock_settings_subtitle">Konfirmasi identitas Anda untuk mengubah kunci aplikasi atau melihat aplikasi tersembunyi</string>
     <string name="private_space_locked_title">Ruang Privat</string>
@@ -215,7 +215,7 @@
     <string name="pin_request_title">Tambahkan pintasan ke Layar Utama?</string>
     <string name="pin_request_body">Konfirmasi penempatan \"%1$s\" di layar utama Aurora Anda.</string>
     <string name="pin_request_accept">Tambahkan</string>
-    <string name="pin_request_invalid">Permintaan pintasan tidak valid ditolak.</string>
+    <string name="pin_request_invalid">Permintaan semat pintasan tidak valid.</string>
 
     <!-- Settings (Appendix B) -->
     <string name="settings_title">Pengaturan Launcher</string>
@@ -230,7 +230,7 @@
     <string name="settings_glass_low">Rendah</string>
     <string name="settings_glass_medium">Sedang</string>
     <string name="settings_glass_high">Tinggi</string>
-    <string name="settings_active_tier">Tingkat efek aktif: %1$s</string>
+    <string name="settings_active_tier">Mode tampilan: %1$s</string>
     <string name="settings_glass_tier_a">Tingkat A (AGSL + Blur)</string>
     <string name="settings_glass_tier_b">Tingkat B (Blur)</string>
     <string name="settings_glass_tier_c">Tingkat C (Padat)</string>
@@ -320,7 +320,7 @@
     <string name="settings_import_backup">Impor Cadangan Tata Letak (JSON)</string>
     <string name="settings_backup_exported">Cadangan berhasil disimpan.</string>
     <string name="settings_backup_imported">Berhasil memulihkan %1$d item ruang kerja.</string>
-    <string name="settings_backup_failed">File cadangan ditolak: %1$s</string>
+    <string name="settings_backup_failed">Berkas cadangan ditolak: %1$s</string>
     <string name="settings_snapshots_label">Snapshot Otomatis Terakhir</string>
     <string name="settings_snapshots_empty">Snapshot dibuat otomatis sebelum perubahan grid dan tata letak.</string>
     <string name="settings_restore_snapshot">Pulihkan</string>
@@ -328,7 +328,7 @@
     <string name="settings_snapshot_restore_confirm_body">Tata letak layar utama Anda saat ini akan diganti dengan snapshot tersimpan ini.</string>
     <string name="settings_snapshot_restored_notice">Snapshot berhasil dipulihkan.</string>
     <string name="settings_switch_launcher">Ganti Aplikasi Launcher Utama</string>
-    <string name="settings_switch_launcher_sub">Buka pengaturan Aplikasi Default Android untuk beralih kembali kapan saja.</string>
+    <string name="settings_switch_launcher_sub">Buka pengaturan Aplikasi Utama Android untuk beralih kembali kapan saja.</string>
 
     <string name="settings_group_advanced">Performa &amp; Aksesibilitas</string>
     <string name="settings_force_light_mode">Mode Ringan (nonaktifkan shader blur)</string>
@@ -338,7 +338,7 @@
     <string name="settings_group_about">Tentang &amp; Lisensi</string>
     <string name="settings_version_label">Aurora Launcher v%1$s</string>
     <string name="settings_privacy_policy_cta">Lihat Kebijakan Privasi</string>
-    <string name="settings_privacy_policy_body">Aurora Launcher memproses daftar aplikasi terpasang, tata letak, hitungan buka lokal, dan lencana notifikasi opsional sepenuhnya di dalam perangkat Anda. Tidak ada analitik jaringan, SDK iklan, atau server eksternal.</string>
+    <string name="settings_privacy_policy_body">Aurora Launcher menyimpan daftar aplikasi, tata letak, preferensi, hitungan buka lokal, dan lencana notifikasi opsional di perangkat Anda secara default. Sesuai pengaturan perangkat Anda, Android Auto Backup dapat mencadangkan preferensi dan salinan tata letak. Pencarian web Spotlight dan Bagikan hanya membuka aplikasi atau tautan eksternal saat Anda mengetuknya. Tidak ada analitik, SDK iklan, atau izin INTERNET.</string>
     <string name="settings_licenses_cta">Lisensi Sumber Terbuka</string>
     <string name="settings_licenses_body">Dibangun menggunakan Jetpack Compose, AndroidX Room, DataStore, Lifecycle, Window, Biometric, Hilt, Kotlinx Coroutines, Kotlinx Serialization, dan Coil 3 di bawah Apache License 2.0.</string>
     <string name="settings_copy_diagnostics">Salin Info Diagnostik Non-Sensitif</string>
@@ -363,29 +363,28 @@
     <string name="pages_manager_delete">Hapus halaman</string>
     <string name="pages_manager_page_number">Halaman %1$d</string>
     <string name="pages_manager_delete_confirm">Hapus halaman kosong ini?</string>
-    <string name="settings_smart_header_title">Header Cerdas Halaman 1</string>
-    <string name="settings_smart_header_subtitle">Tampilkan jam, tanggal, dan bilah pencarian Google di bagian atas halaman 1</string>
-    <string name="smart_glance_search_hint">Telusuri Google atau web...</string>
+    <string name="settings_smart_header_title">Header Ringkas Halaman 1</string>
+    <string name="settings_smart_header_subtitle">Tampilkan jam, tanggal, dan baterai di Halaman 1 (termasuk pencarian Spotlight saat kolom pencarian bawah nonaktif).</string>
+    <string name="smart_glance_search_hint">Cari aplikasi atau web...</string>
     <string name="spotlight_voice_cd">Pencarian suara</string>
     <string name="page_manager_add_page">Tambah Halaman</string>
     <string name="page_manager_delete_confirm_title">Hapus Halaman?</string>
     <string name="page_manager_delete_confirm_body">Aplikasi pada halaman ini akan dipindahkan ke halaman yang tersisa.</string>
     <string name="library_select_page_title">Tambah ke Halaman Mana?</string>
     <string name="library_select_page_item">Halaman %1$d</string>
-    <string name="library_select_page_new">+ Halaman Baru Kosong</string>
-    <string name="smart_glance_widget_title">Aurora Smart Glance</string>
-    <string name="smart_glance_widget_desc">Jam digital, tanggal, dan pencarian Google</string>
-    <string name="smart_glance_removed_notice">Smart Glance dihapus dari halaman 1.</string>
-    <string name="smart_glance_delete_cd">Hapus Smart Glance</string>
+    <string name="library_select_page_new">+ Halaman Kosong Baru</string>
+    <string name="smart_glance_widget_title">Ringkasan Aurora</string>
+    <string name="smart_glance_widget_desc">Jam, tanggal, baterai, dan pencarian Spotlight opsional di Halaman 1</string>
+    <string name="smart_glance_removed_notice">Ringkasan Aurora dihapus dari halaman 1.</string>
+    <string name="smart_glance_delete_cd">Hapus Ringkasan Aurora</string>
 
     <!-- Cycle 2 Enterprise & Performance Strings (Indonesian) -->
     <string name="settings_lock_desktop_title">Kunci Layar Utama</string>
     <string name="settings_lock_desktop_subtitle">Cegah memindahkan aplikasi, widget, atau mengubah tata letak</string>
-    <string name="settings_potato_mode_title">Mode Hemat Ekstrem (Potato Mode)</string>
-    <string name="settings_potato_mode_subtitle">Paksa rendering solid, kurangi memori wallpaper, dan maksimalkan performa</string>
-    <string name="control_ram_boost">Segarkan Memori</string>
-    <string name="control_ram_boost_done">Berhasil menyegarkan %1$d MB memori.</string>
-    <string name="control_ram_boost_clean">Cache ikon berhasil dibersihkan.</string>
+    <string name="settings_potato_mode_title">Mode Minimal</string>
+    <string name="settings_potato_mode_subtitle">Gunakan permukaan padat dan lepaskan tekstur wallpaper untuk menghemat memori.</string>
+    <string name="control_ram_boost">Hemat Memori Ikon</string>
+    <string name="control_ram_boost_clean">Ikon tidak terpakai dibersihkan dari memori.</string>
     <string name="library_tab_personal">Pribadi</string>
     <string name="library_tab_work">Kerja</string>
     <string name="library_work_paused_title">Profil kerja dijeda</string>
@@ -469,9 +468,9 @@
     <string name="settings_show_dock_subtitle">Sematkan aplikasi favorit di bagian bawah layar utama</string>
     <string name="settings_show_dock_labels_title">Tampilkan Label di Dock</string>
     <string name="settings_show_dock_labels_subtitle">Tampilkan nama aplikasi di bawah ikon pada dock bawah</string>
-    <string name="settings_hide_status_bar_title">Sembunyikan Bilah Status di Beranda</string>
+    <string name="settings_hide_status_bar_title">Sembunyikan Bilah Status di Layar Utama</string>
     <string name="settings_hide_status_bar_subtitle">Sembunyikan ikon sistem di layar utama; geser dari tepi atas untuk melihat</string>
-    <string name="settings_auto_add_new_apps_title">Tambahkan Aplikasi Baru ke Beranda</string>
+    <string name="settings_auto_add_new_apps_title">Tambahkan Aplikasi Baru ke Layar Utama</string>
     <string name="settings_auto_add_new_apps_subtitle">Otomatis tempatkan aplikasi yang baru dipasang ke layar utama</string>
 
     <!-- v2.1 Page Management Reorder & Main Home Page -->
@@ -489,25 +488,25 @@
 
     <!-- v2.2 Depth Effect & Layering -->
     <string name="settings_depth_effect_title">Efek Kedalaman &amp; Lapisan</string>
-    <string name="settings_depth_effect_subtitle">Lapiskan efek kedalaman wallpaper dan transisi spasial di Beranda serta overlay</string>
+    <string name="settings_depth_effect_subtitle">Lapiskan efek kedalaman wallpaper dan transisi spasial di Layar Utama serta overlay</string>
     <string name="settings_depth_tilt_title">Kedalaman Gerak Miring</string>
     <string name="settings_depth_tilt_subtitle">Geser lapisan wallpaper secara halus saat perangkat dimiringkan</string>
 
-    <!-- v2.3 Wallpaper Gradasi, Aksen Adaptif, Tata Letak Beranda, Ikon Liquid Glass & Sampul Folder -->
+    <!-- v2.3 Wallpaper Gradasi, Aksen Adaptif, Tata Letak Layar Utama, Ikon Liquid Glass & Sampul Folder -->
     <string name="wallpaper_style_solar_flare">Kilau Surya</string>
     <string name="wallpaper_style_midnight_aurora">Aurora Tengah Malam</string>
     <string name="wallpaper_style_pastel_silk">Sutra Pastel</string>
     <string name="settings_adaptive_accent_title">Aksen Adaptif Wallpaper</string>
     <string name="settings_adaptive_accent_subtitle">Selaraskan warna aksen dan nuansa kaca secara harmonis dengan wallpaper aktif</string>
-    <string name="settings_home_layout_title">Gaya Tata Letak Beranda</string>
+    <string name="settings_home_layout_title">Gaya Tata Letak Layar Utama</string>
     <string name="settings_home_layout_classic">Grid Klasik</string>
     <string name="settings_home_layout_thumb_reach">Jangkauan Jempol</string>
     <string name="settings_home_layout_focus_list">Daftar Fokus</string>
-    <string name="settings_home_layout_classic_desc">Kisi aplikasi seimbang layar penuh dengan halaman spasial dan widget</string>
-    <string name="settings_home_layout_thumb_reach_desc">Jam kedalaman luas di atas dengan ikon dan pencarian mudah dijangkau jempol</string>
-    <string name="settings_home_layout_focus_list_desc">Daftar vertikal tenang untuk aplikasi utama dengan jam luas dan pencarian cepat</string>
+    <string name="settings_home_layout_classic_desc">Grid aplikasi layar penuh dengan halaman geser dan widget</string>
+    <string name="settings_home_layout_thumb_reach_desc">Jam besar di atas dengan ikon dan pencarian di area jangkauan jempol</string>
+    <string name="settings_home_layout_focus_list_desc">Daftar vertikal aplikasi favorit dengan jam besar dan pencarian cepat</string>
     <string name="settings_bottom_search_pill_title">Bilah Pencarian Bawah</string>
-    <string name="settings_bottom_search_pill_subtitle">Tampilkan pil pencarian cepat Spotlight dan suara tepat di atas dock bawah</string>
+    <string name="settings_bottom_search_pill_subtitle">Tampilkan kolom pencarian cepat Spotlight dan suara tepat di atas dock bawah</string>
     <string name="home_bottom_search_placeholder">Cari aplikasi atau pintasan...</string>
     <string name="home_focus_list_all_apps">Semua Aplikasi</string>
     <string name="home_focus_list_empty_hint">Sematkan aplikasi ke Halaman 1 atau buka Semua Aplikasi untuk membuka cepat.</string>
@@ -520,10 +519,10 @@
     <string name="settings_folder_style_large_2x2">Bento 2x2</string>
     <string name="settings_folder_style_cover">Sampul Minimal</string>
 
-    <!-- v2.4 Pencarian Pengaturan, Pratinjau Langsung & Kustomisasi Beranda Cepat -->
+    <!-- v2.4 Pencarian Pengaturan, Pratinjau Langsung & Kustomisasi Layar Utama Cepat -->
     <string name="settings_search_placeholder">Cari pengaturan</string>
-    <string name="settings_search_no_results">Pengaturan yang cocok tidak ditemukan.</string>
-    <string name="settings_preview_title">Pratinjau Beranda Langsung</string>
+    <string name="settings_search_no_results">Pengaturan tidak ditemukan. Coba kata kunci lebih singkat atau hapus pencarian.</string>
+    <string name="settings_preview_title">Pratinjau Layar Utama Langsung</string>
     <string name="settings_jump_appearance">Tampilan</string>
     <string name="settings_jump_grid">Grid &amp; Dock</string>
     <string name="settings_jump_icons">Ikon</string>
@@ -563,28 +562,37 @@
     <string name="home_search_short_placeholder">Cari...</string>
     <string name="widgets_swipe_dismiss_cd">Geser ke bawah untuk menutup widget</string>
     <string name="widgets_add_compact">Tambah</string>
-    <string name="onboarding_privacy_compact">100% lokal &amp; offline. Tanpa iklan, tanpa pelacakan.</string>
+    <string name="onboarding_privacy_compact">Data lokal dengan cadangan OS opsional. Tanpa iklan atau pelacakan.</string>
 
-    <!-- v2.6 Preset Gaya Cepat, Pil Pencarian & Aksi Pengaturan Ikon -->
+    <!-- v2.6 Preset Gaya Cepat, Kolom Pencarian & Aksi Pengaturan Ikon -->
     <string name="style_presets_title">Preset Gaya Cepat</string>
     <string name="style_presets_subtitle">Terapkan wallpaper, tata letak, dan ikon dalam satu ketukan</string>
     <string name="style_preset_aurora_flagship">Aurora Flagship</string>
-    <string name="style_preset_solar_thumb">Solar Ibu Jari</string>
+    <string name="style_preset_solar_thumb">Solar Jempol</string>
     <string name="style_preset_calm_focus">Fokus Tenang</string>
     <string name="style_preset_daylight_silk">Sutra Siang</string>
     <string name="style_preset_obsidian_minimal">Obsidian Minimalis</string>
     <string name="style_preset_applied_notice">Gaya %1$s diterapkan</string>
     <string name="icon_override_open_settings">Buka Pengaturan Ikon</string>
-    <string name="home_pinch_pages_hint">Cubit ke dalam di Home untuk membuka Edit Halaman</string>
+    <string name="home_pinch_pages_hint">Cubit ke dalam di Layar Utama untuk membuka Edit Halaman</string>
 
     <!-- v2.7 Panduan Gestur Cepat -->
     <string name="settings_gesture_guide_title">Panduan Gestur Cepat</string>
-    <string name="settings_gesture_guide_pinch">Cubit ke dalam di Home untuk kelola halaman</string>
+    <string name="settings_gesture_guide_pinch">Cubit ke dalam di Layar Utama untuk kelola halaman</string>
     <string name="settings_gesture_guide_long_press_space">Tekan lama ruang kosong untuk Wallpaper &amp; Gaya</string>
     <string name="settings_gesture_guide_app_swipe">Tekan lama ikon aplikasi untuk Aksi Cepat &amp; Geser Atas</string>
-    <string name="settings_gesture_guide_edges">Geser turun atau naik di mana saja untuk Cari &amp; Pustaka</string>
+    <string name="settings_gesture_guide_edges">Geser turun atau naik di mana saja untuk Cari &amp; App Library</string>
 
-    <!-- Suite Widget iOS Bawaan -->
+    <!-- Wallpaper OEM, Wallpaper Hidup & Widget Sistem -->
+    <string name="wallpaper_live_badge">Hidup</string>
+    <string name="wallpaper_chooser_title">Pilih wallpaper</string>
+    <string name="home_wallpaper_system_picker_cta">Wallpaper Ponsel / Sistem</string>
+    <string name="home_wallpaper_live_picker_cta">Wallpaper Hidup</string>
+    <string name="settings_wallpaper_live_picker_cta">Wallpaper Hidup</string>
+    <string name="widgets_system_section_title">Widget Sistem &amp; Aplikasi</string>
+    <string name="widgets_system_section_note">Menampilkan widget standar Android dan perangkat dari aplikasi terpasang. Widget privat launcher bawaan hanya muncul di launcher bawaan.</string>
+
+    <!-- Suite Widget Bawaan -->
     <string name="ios_widget_world_clock_title">Jam Dunia</string>
     <string name="ios_widget_world_clock_desc">Jam analog multi-kota dengan tampilan siang &amp; malam</string>
     <string name="ios_widget_world_clock_dialog_title">Kota Jam Dunia</string>
@@ -610,7 +618,7 @@
     <string name="ios_widget_media_play_pause_cd">Putar atau jeda media</string>
     <string name="ios_widget_media_next_cd">Lagu berikutnya</string>
     <string name="ios_widget_timer_title">Timer Fokus</string>
-    <string name="ios_widget_timer_desc">Timer Pomodoro melingkar langsung di Home</string>
+    <string name="ios_widget_timer_desc">Timer Pomodoro melingkar langsung di Layar Utama</string>
     <string name="ios_widget_timer_running">Fokus Berjalan</string>
     <string name="ios_widget_timer_paused">Dijeda</string>
     <string name="ios_widget_timer_ready">Siap</string>
@@ -628,7 +636,7 @@
     <string name="ios_widget_countdown_target_date">Tanggal target</string>
     <string name="ios_widget_countdown_save">Simpan</string>
     <string name="ios_widget_shortcuts_title">Kontrol Cepat</string>
-    <string name="ios_widget_shortcuts_desc">Pintasan cepat senter, Wi-Fi, Bluetooth &amp; alat</string>
+    <string name="ios_widget_shortcuts_desc">Ubin satu ketukan untuk senter, Wi-Fi, dan alat</string>
     <string name="ios_widget_shortcut_torch">Senter</string>
     <string name="ios_widget_shortcut_torch_on">Senter Nyala</string>
     <string name="ios_widget_shortcut_wifi">Wi-Fi</string>
@@ -637,7 +645,7 @@
     <string name="ios_widget_shortcut_volume">Volume</string>
     <string name="ios_widget_shortcut_display">Layar</string>
     <string name="ios_widget_shortcut_alarm">Alarm</string>
-    <string name="ios_widget_shortcut_settings">Setelan</string>
+    <string name="ios_widget_shortcut_settings">Pengaturan</string>
     <string name="ios_widget_shortcut_torch_unavailable">Senter tidak tersedia di perangkat ini</string>
     <string name="ios_widget_photos_picker_unavailable">Pemilih foto tidak tersedia di perangkat ini</string>
 
@@ -646,9 +654,78 @@
     <string name="control_panel_adaptive_brightness_on">Kecerahan adaptif aktif</string>
     <string name="control_panel_adaptive_brightness_off">Kecerahan manual</string>
     <string name="control_panel_torch_unavailable">Senter sedang tidak tersedia</string>
-    <string name="biometric_unavailable_lock_notice">Atur kunci layar (PIN, pola, atau biometrik) di Setelan Android terlebih dahulu</string>
-    <string name="settings_default_home_active">Launcher default aktif</string>
-    <string name="settings_default_home_inactive">Ketuk untuk jadikan Aurora default</string>
+    <string name="biometric_unavailable_lock_notice">Atur kunci layar (PIN, pola, atau biometrik) di Pengaturan Android terlebih dahulu.</string>
+    <string name="settings_default_home_active">Launcher utama aktif</string>
+    <string name="settings_default_home_inactive">Aurora bukan launcher utama.</string>
     <string name="settings_grid_undo_dismiss_cd">Tutup banner batalkan</string>
     <string name="spotlight_search_web">Cari di web untuk \"%1$s\"</string>
+
+    <!-- Kunci Bersama Perbaikan -->
+    <string name="a11y_move_or_swap_dock">Pindah atau Tukar ke Dock</string>
+    <string name="a11y_label_pair">%1$s, %2$s</string>
+    <string name="action_clear_search">Hapus pencarian</string>
+    <string name="action_delete_all">Hapus Semua</string>
+    <string name="folder_empty_title">Folder ini kosong</string>
+    <string name="folder_empty_body">Tambahkan aplikasi agar lebih rapi.</string>
+    <string name="folder_hidden_only_body">Semua aplikasi di folder ini tersembunyi. Tinjau Aplikasi Tersembunyi di Pengaturan untuk menampilkannya.</string>
+    <string name="folder_add_apps_cta">Tambah Aplikasi</string>
+    <string name="library_empty_search_title">Tidak ada aplikasi cocok dengan \"%1$s\"</string>
+    <string name="spotlight_clipboard_calc_label">Hasil Perhitungan</string>
+    <string name="spotlight_calc_percent_of">%1$s%% dari %2$s = %3$s</string>
+    <string name="widgets_search_empty_title">Tidak ada widget cocok dengan \"%1$s\"</string>
+    <string name="widgets_load_error_title">Widget tidak dapat dimuat</string>
+    <string name="widgets_load_error_retry">Coba lagi</string>
+    <string name="widget_unavailable_label">Widget tidak tersedia</string>
+    <string name="control_adaptive_brightness_failed">Kecerahan adaptif tidak dapat diubah. Periksa pengaturan Layar sistem.</string>
+    <string name="control_media_toggle_hint">Putar/jeda media</string>
+    <string name="settings_set_default_home_cta">Jadikan Layar Utama</string>
+    <string name="settings_render_tier_blur">Efek blur aktif</string>
+    <string name="settings_render_tier_frosted">Permukaan buram aktif</string>
+    <string name="settings_render_tier_solid">Permukaan padat (ringan)</string>
+    <string name="settings_clipboard_diagnostics_label">Diagnostik Aurora</string>
+    <string name="settings_biometric_removed_notice">Kunci layar perangkat dinonaktifkan. Aktifkan kembali kunci layar untuk melindungi aplikasi terkunci.</string>
+    <string name="settings_backup_passphrase_label">Kata sandi cadangan</string>
+    <string name="settings_backup_passphrase_confirm_label">Konfirmasi kata sandi</string>
+    <string name="backup_error_invalid_format">Format berkas cadangan tidak valid atau rusak. Pilih berkas cadangan Aurora.</string>
+    <string name="backup_error_too_large">Ukuran berkas cadangan melebihi batas 5 MB.</string>
+    <string name="backup_error_wrong_password">Kata sandi salah atau berkas cadangan terenkripsi rusak.</string>
+    <string name="backup_error_generic">Berkas cadangan tidak dapat diproses. Coba buat cadangan baru.</string>
+    <string name="ios_widget_photos_import_error">Foto tidak dapat diimpor. Coba gambar JPG, PNG, atau WebP lain.</string>
+    <string name="ios_widget_photos_tap_to_choose">Ketuk untuk memilih foto</string>
+    <string name="ios_widget_preview_sample">Data contoh</string>
+    <string name="ios_widget_countdown_default_title">Hari Target</string>
+    <string name="ios_widget_countdown_offset_plus_days">+%1$d hr</string>
+    <string name="ios_widget_countdown_offset_minus_days">-%1$d hr</string>
+    <string name="ios_widget_stack_fallback_title">Widget %1$d</string>
+    <string name="ios_widget_battery_reading">Membaca status baterai</string>
+    <string name="ios_widget_timer_finished">Timer fokus selesai.</string>
+    <string name="ios_widget_no_value">Belum ada</string>
+    <string name="ios_widget_builtin_label_clock">Jam</string>
+    <string name="ios_widget_builtin_label_world_clock">Jam Dunia</string>
+    <string name="ios_widget_builtin_label_calendar">Kalender</string>
+    <string name="ios_widget_builtin_label_batteries">Baterai &amp; Perangkat</string>
+    <string name="ios_widget_builtin_label_suggestions">Saran Aplikasi</string>
+    <string name="ios_widget_builtin_label_notes">Catatan Cepat</string>
+    <string name="ios_widget_builtin_label_photos">Foto</string>
+    <string name="ios_widget_builtin_label_media">Musik &amp; Media</string>
+    <string name="ios_widget_builtin_label_focus_timer">Timer Fokus</string>
+    <string name="ios_widget_builtin_label_countdown">Hitung Mundur</string>
+    <string name="ios_widget_builtin_label_shortcuts">Kontrol Cepat</string>
+    <string name="ios_widget_builtin_desc_suggestions">Grid aplikasi yang sering Anda gunakan</string>
+
+    <!-- Kunci UX, Privasi & Teks Putaran 2 -->
+    <string name="settings_show_passphrase_cd">Tampilkan kata sandi</string>
+    <string name="settings_hide_passphrase_cd">Sembunyikan kata sandi</string>
+    <string name="settings_force_light_mode_subtitle">Pertahankan tekstur wallpaper, matikan blur dan efek kaca.</string>
+    <string name="settings_bottom_search_forced_note">Selalu ditampilkan pada tata letak Jangkauan Jempol dan Daftar Fokus.</string>
+    <string name="widgets_added_to_page">Ditambahkan ke Halaman %1$d.</string>
+    <string name="ios_widget_world_clock_offset_hours">%+dj</string>
+    <string name="settings_backup_error_limit">Cadangan melebihi batas halaman atau item.</string>
+    <string name="settings_default_home_locked_notice">Buka kunci tata letak Layar Utama di Pengaturan terlebih dahulu.</string>
+    <string name="settings_biometric_fail_open_note">Jika kunci layar perangkat dimatikan, aplikasi terkunci akan terbuka tanpa verifikasi.</string>
+    <string name="control_tile_opens_settings_hint">Pengaturan</string>
+    <string name="backup_snapshot_fallback_label">Cadangan Otomatis</string>
+    <string name="ios_widget_photos_preview_short">Ketuk pilih foto</string>
+    <string name="ios_widget_notes_preview_short">Ketuk + catat</string>
+    <string name="ios_widget_countdown_default_date_fmt">d MMM yyyy</string>
 </resources>

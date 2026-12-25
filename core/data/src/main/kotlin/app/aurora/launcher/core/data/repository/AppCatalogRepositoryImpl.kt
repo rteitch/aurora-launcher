@@ -16,6 +16,7 @@ import app.aurora.launcher.core.model.DayTimeBucket
 import app.aurora.launcher.core.model.IconOverrideSpec
 import app.aurora.launcher.core.model.LibraryGroup
 import app.aurora.launcher.core.model.ProfileBadge
+import app.aurora.launcher.core.model.RemovedPackage
 import app.aurora.launcher.core.model.UsageSlotSignal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -56,6 +57,17 @@ class AppCatalogRepositoryImpl internal constructor(
     private val repoScope = CoroutineScope(SupervisorJob() + dispatchers.default)
     private val syncMutex = Mutex()
     private val lastPruneEpochMs = AtomicLong(0L)
+    private data class RetainedAppMetadata(
+        val userGroupOverride: String?,
+        val isHidden: Boolean,
+        val isLocked: Boolean,
+        val launchCount: Int,
+        val lastLaunchAt: Long?,
+        val savedAtEpochMs: Long,
+        val isPrivate: Boolean,
+    )
+    private val transientMetadataLock = Any()
+    private val transientRemovedMetadata = LinkedHashMap<ComponentKey, RetainedAppMetadata>()
     @Volatile
     private var cachedApps: List<AppEntry>? = null
 
@@ -143,12 +155,23 @@ class AppCatalogRepositoryImpl internal constructor(
         val existingByKey = dao.getApps().associateBy {
             ComponentKey(it.packageName, it.activityClass, it.userSerial)
         }
+        val nowMs = System.currentTimeMillis()
+        synchronized(transientMetadataLock) {
+            transientRemovedMetadata.entries.removeAll { (_, meta) ->
+                nowMs - meta.savedAtEpochMs > RETAINED_METADATA_TTL_MS
+            }
+        }
         val newlyAdded = computeNewlyAddedKeys(existingByKey.keys, installed)
         val changedOrNew = ArrayList<AppEntryEntity>()
         val incomingKeys = HashSet<ComponentKey>(installed.size * 2)
         for (incoming in installed) {
             incomingKeys.add(incoming.key)
             val prev = existingByKey[incoming.key]
+            val retained = if (prev == null) {
+                synchronized(transientMetadataLock) { transientRemovedMetadata.remove(incoming.key) }
+            } else {
+                null
+            }
             val candidate = AppEntryEntity(
                 packageName = incoming.key.packageName,
                 activityClass = incoming.key.activityClass,
@@ -157,17 +180,17 @@ class AppCatalogRepositoryImpl internal constructor(
                 labelSortKey = incoming.sortKey,
                 category = incoming.systemCategory,
                 libraryGroup = incoming.libraryGroup.name,
-                userGroupOverride = prev?.userGroupOverride ?: incoming.userGroupOverride?.name,
-                isHidden = prev?.isHidden ?: incoming.isHidden,
-                isLocked = prev?.isLocked ?: incoming.isLocked,
+                userGroupOverride = prev?.userGroupOverride ?: retained?.userGroupOverride ?: incoming.userGroupOverride?.name,
+                isHidden = prev?.isHidden ?: retained?.isHidden ?: incoming.isHidden,
+                isLocked = prev?.isLocked ?: retained?.isLocked ?: incoming.isLocked,
                 isSystem = incoming.isSystemApp,
                 isSuspended = incoming.isSuspended,
                 isQuietPaused = incoming.isQuietModePaused,
                 profileBadge = incoming.profileBadge.name,
                 installTime = incoming.installTimeEpochMs,
                 updateTime = incoming.updateTimeEpochMs,
-                launchCount = prev?.launchCount ?: incoming.launchCount,
-                lastLaunchAt = prev?.lastLaunchAt ?: incoming.lastLaunchEpochMs,
+                launchCount = prev?.launchCount ?: retained?.launchCount ?: incoming.launchCount,
+                lastLaunchAt = prev?.lastLaunchAt ?: retained?.lastLaunchAt ?: incoming.lastLaunchEpochMs,
             )
             if (prev == null || prev != candidate) {
                 changedOrNew.add(candidate)
@@ -176,6 +199,32 @@ class AppCatalogRepositoryImpl internal constructor(
         val removedKeys = existingByKey.keys.filter { it !in incomingKeys }
         if (changedOrNew.isEmpty() && removedKeys.isEmpty()) {
             return@withLock newlyAdded
+        }
+        synchronized(transientMetadataLock) {
+            for (oldKey in removedKeys) {
+                val prev = existingByKey[oldKey] ?: continue
+                val hasCustomMetadata = prev.isHidden ||
+                    prev.isLocked ||
+                    prev.userGroupOverride != null ||
+                    prev.launchCount > 0 ||
+                    prev.lastLaunchAt != null
+                if (hasCustomMetadata) {
+                    transientRemovedMetadata.remove(oldKey)
+                    transientRemovedMetadata[oldKey] = RetainedAppMetadata(
+                        userGroupOverride = prev.userGroupOverride,
+                        isHidden = prev.isHidden,
+                        isLocked = prev.isLocked,
+                        launchCount = prev.launchCount,
+                        lastLaunchAt = prev.lastLaunchAt,
+                        savedAtEpochMs = nowMs,
+                        isPrivate = prev.profileBadge == ProfileBadge.PRIVATE.name,
+                    )
+                    while (transientRemovedMetadata.size > MAX_RETAINED_METADATA_ENTRIES) {
+                        val eldest = transientRemovedMetadata.keys.firstOrNull() ?: break
+                        transientRemovedMetadata.remove(eldest)
+                    }
+                }
+            }
         }
         transactionExecutor {
             for (oldKey in removedKeys) {
@@ -190,6 +239,9 @@ class AppCatalogRepositoryImpl internal constructor(
     }
 
     override suspend fun purgePrivateSpaceApps(): Boolean = syncMutex.withLock {
+        synchronized(transientMetadataLock) {
+            transientRemovedMetadata.entries.removeAll { (_, meta) -> meta.isPrivate }
+        }
         val privateApps = dao.getApps().filter { it.profileBadge == ProfileBadge.PRIVATE.name }
         if (privateApps.isEmpty()) return@withLock false
         transactionExecutor {
@@ -264,9 +316,38 @@ class AppCatalogRepositoryImpl internal constructor(
         dao.deleteIconOverride(key.packageName, key.activityClass, key.userSerial)
     }
 
+    override suspend fun pruneIconOverridesForRemovedPackages(removed: Set<RemovedPackage>): List<String> =
+        syncMutex.withLock {
+            if (removed.isEmpty()) return@withLock emptyList()
+            synchronized(transientMetadataLock) {
+                transientRemovedMetadata.keys.removeAll { key ->
+                    RemovedPackage(key.packageName, key.userSerial) in removed
+                }
+            }
+            val orphaned = dao.getIconOverrides().filter { entity ->
+                RemovedPackage(entity.packageName, entity.userSerial) in removed
+            }
+            if (orphaned.isEmpty()) return@withLock emptyList()
+            transactionExecutor {
+                for (entity in orphaned) {
+                    dao.deleteIconOverride(entity.packageName, entity.activityClass, entity.userSerial)
+                }
+            }
+            orphaned.mapNotNull { it.customImagePath?.takeIf(String::isNotBlank) }
+        }
+
+    override fun clearTransientMetadata() {
+        synchronized(transientMetadataLock) {
+            transientRemovedMetadata.clear()
+        }
+        cachedApps = null
+    }
+
     companion object {
         private const val MILLIS_PER_DAY = 86_400_000L
         private const val RETENTION_DAYS = 30L
+        private const val RETAINED_METADATA_TTL_MS = 7L * MILLIS_PER_DAY
+        private const val MAX_RETAINED_METADATA_ENTRIES = 256
 
         internal fun computeNewlyAddedKeys(
             priorKeys: Set<ComponentKey>,

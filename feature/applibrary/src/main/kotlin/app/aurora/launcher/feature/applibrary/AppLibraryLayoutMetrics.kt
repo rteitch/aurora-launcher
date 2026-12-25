@@ -108,8 +108,9 @@ private val COMPACT_SCRUBBER_LETTERS: List<String> = listOf(
 internal fun selectDisplayedScrubberLetters(
     maxHeightDp: Int,
     populatedLetters: Set<String>,
+    fontScale: Float = 1f,
 ): List<String> {
-    if (maxHeightDp >= 340) return ALPHABET_SCRUBBER_LETTERS
+    if (maxHeightDp >= 440 && fontScale < 1.5f) return ALPHABET_SCRUBBER_LETTERS
     if (populatedLetters.isNotEmpty() && populatedLetters.size <= 16) {
         val ordered = ALPHABET_SCRUBBER_LETTERS.filter { it in populatedLetters }
         if (ordered.isNotEmpty()) return ordered

@@ -1,4 +1,4 @@
-# PRD — Aurora Launcher (nama sementara)
+# PRD: Aurora Launcher (nama sementara)
 
 > Launcher Android dengan tampilan terinspirasi iOS (*iOS-inspired*, bukan salinan).
 > Dokumen: v0.1 · Tanggal: 26 Oktober 2026 · Status: Draft untuk review
@@ -47,24 +47,24 @@ Sebuah app menjadi launcher dengan mendeklarasikan intent filter `MAIN` + `HOME`
 
 | Fitur gaya iOS | Bisa? | Cara | Catatan/Batasan |
 |---|---|---|---|
-| Grid ikon + page dots + dock | ✅ Penuh | Compose Canvas/Layout kustom | — |
-| Ikon squircle seragam | ✅ | Mask superellipse generik pada adaptive icon | Ikon legacy non-adaptive diberi latar + mask |
-| Folder (preview 3×3, buka dengan animasi) | ✅ | Overlay Compose + spring animation | — |
-| Mode edit "jiggle" + drag & drop | ✅ | Pointer input + haptic | Wajib alternatif aksesibilitas (TalkBack custom actions) |
-| App Library (kategori otomatis) | ✅ Sebagian | `ApplicationInfo.category` + aturan sendiri + riwayat pakai | Klasifikasi tidak seakurat Apple |
-| Spotlight (geser turun untuk cari) | ✅ | Search lokal: app, kontak (opsional), pengaturan | Kontak butuh izin, jadikan opsional |
-| Widget | ✅ | `AppWidgetHost` + `AppWidgetHostView` via `AndroidView` | Widget stack = fitur kustom launcher |
-| Efek kaca/blur dock & folder | ✅ Bertingkat | `RenderEffect` (API 31+), AGSL (API 33+) | Perlu strategi wallpaper, lihat §7.6 |
-| Control Center | ⚠️ Sebagian | Panel milik launcher (bukan system shade) | Wi-Fi/Bluetooth tidak bisa di-toggle langsung sejak Android 10; arahkan ke Settings Panel. Senter, volume, media bisa |
-| Notification Center / status bar iOS | ❌ | — | Milik sistem; tidak bisa diganti oleh launcher |
-| Lock screen iOS | ❌ | — | Di luar lingkup launcher |
-| Dynamic Island | ❌ (MVP) | Butuh overlay/Accessibility | Risiko kebijakan Play tinggi |
-| Animasi buka app dari ikon (zoom mulus) | ⚠️ Sebagian | `ActivityOptions.makeScaleUpAnimation`/`makeClipRevealAnimation` | Animasi jendela-ke-ikon penuh milik komponen sistem/Recents |
-| Recents/App Switcher gaya iOS | ❌ | — | Terintegrasi dengan komponen sistem; launcher pihak ketiga tidak bisa menggantinya tanpa privilese |
-| Gesture swipe-up-to-home mulus | ⚠️ | Perilaku bergantung OEM | Uji di Pixel, Samsung, Xiaomi |
-| Notification badge (titik/angka) | ✅ Opsional | `NotificationListenerService` | Izin sensitif; opt-in, hanya hitung per paket |
-| Kunci/sembunyikan app | ✅ Sebagian | `BiometricPrompt` di level launcher | Hanya melindungi lewat launcher ini; Android 17 punya App Lock sistem |
-| Work profile / Private Space | ✅ | `LauncherApps` + `UserHandle` | Wajib ditangani (§10) |
+| Grid ikon + page dots + dock | [Done] Penuh | Compose Canvas/Layout kustom | - |
+| Ikon squircle seragam | [Done] | Mask superellipse generik pada adaptive icon | Ikon legacy non-adaptive diberi latar + mask |
+| Folder (preview 3×3, buka dengan animasi) | [Done] | Overlay Compose + spring animation | - |
+| Mode edit "jiggle" + drag & drop | [Done] | Pointer input + haptic | Wajib alternatif aksesibilitas (TalkBack custom actions) |
+| App Library (kategori otomatis) | [Partial] | `ApplicationInfo.category` + aturan sendiri + riwayat pakai | Klasifikasi tidak seakurat Apple |
+| Spotlight (geser turun untuk cari) | [Done] | Search lokal: app, kontak (opsional), pengaturan | Kontak butuh izin, jadikan opsional |
+| Widget | [Done] | `AppWidgetHost` + `AppWidgetHostView` via `AndroidView` | Widget stack = fitur kustom launcher |
+| Efek kaca/blur dock & folder | [Done] Bertingkat | `RenderEffect` (API 31+), AGSL (API 33+) | Perlu strategi wallpaper, lihat §7.6 |
+| Control Center | [Partial] | Panel milik launcher (bukan system shade) | Wi-Fi/Bluetooth tidak bisa di-toggle langsung sejak Android 10; arahkan ke Settings Panel. Senter, volume, media bisa |
+| Notification Center / status bar iOS | [Deferred] | - | Milik sistem; tidak bisa diganti oleh launcher |
+| Lock screen iOS | [Deferred] | - | Di luar lingkup launcher |
+| Dynamic Island | [Deferred] (MVP) | Butuh overlay/Accessibility | Risiko kebijakan Play tinggi |
+| Animasi buka app dari ikon (zoom mulus) | [Partial] | `ActivityOptions.makeScaleUpAnimation`/`makeClipRevealAnimation` | Animasi jendela-ke-ikon penuh milik komponen sistem/Recents |
+| Recents/App Switcher gaya iOS | [Deferred] | - | Terintegrasi dengan komponen sistem; launcher pihak ketiga tidak bisa menggantinya tanpa privilese |
+| Gesture swipe-up-to-home mulus | [Partial] | Perilaku bergantung OEM | Uji di Pixel, Samsung, Xiaomi |
+| Notification badge (titik/angka) | [Done] Opsional | `NotificationListenerService` | Izin sensitif; opt-in, hanya hitung per paket |
+| Kunci/sembunyikan app | [Partial] | `BiometricPrompt` di level launcher | Hanya melindungi lewat launcher ini; Android 17 punya App Lock sistem |
+| Work profile / Private Space | [Done] | `LauncherApps` + `UserHandle` | Wajib ditangani (§10) |
 
 **Kesimpulan:** secara visual dan interaksi dalam jendela launcher, hampir semua bisa. Yang di luar jendela launcher (status bar, shade, lock screen, recents) tidak bisa.
 
@@ -518,7 +518,7 @@ CREATE TABLE layout_snapshot (           -- undo & backup otomatis, simpan 5 ter
 | `ACTION_APPWIDGET_BIND` (prompt pengguna) | Host widget | Wajib untuk widget | Persetujuan per widget |
 | `REQUEST_DELETE_PACKAGES` | Copot app | Opsional | Hanya jika fitur copot dipakai |
 | `BIND_NOTIFICATION_LISTENER_SERVICE` | Badge | Opsional (v1.1) | Opt-in, dijelaskan, hanya hitung per paket |
-| `USE_BIOMETRIC` | Kunci app | Opsional | — |
+| `USE_BIOMETRIC` | Kunci app | Opsional | - |
 | `PACKAGE_USAGE_STATS` | Saran app | **Tidak dipakai di MVP** | Pakai hitungan lokal sendiri |
 | `WRITE_SETTINGS` | Kecerahan | Opsional | Hanya jika Control Panel butuh |
 | `AccessibilityService` | Buka notifikasi/Dynamic Island | **Tidak dipakai** | Risiko kebijakan Play |
@@ -594,16 +594,16 @@ Google Play membatasi `QUERY_ALL_PACKAGES` hanya untuk app yang inti fungsinya m
 
 | Aspek | Status di tablet Android 14 | Catatan |
 |---|---|---|
-| Efek kaca Tier A (blur + AGSL) | ⚠️ API mendukung (34 ≥ 33), tetapi GPU/RAM kelas low-end | Kemungkinan jank; uji blur Tier B/C dan tentukan tier otomatis dari hasil nyata, bukan hanya versi Android |
-| Layout adaptif ≥ 600 dp (tablet) | ⚠️ Tergantung densitas layar | Resolusi 800×1280 bisa menghasilkan lebar < 600 dp saat potret; cek `smallestScreenWidthDp` (`adb shell wm size` dan `adb shell wm density`) |
-| Host widget, drag & drop, folder, App Library, Spotlight | ✅ | Uji widget yang butuh activity konfigurasi |
-| Role Home (`RoleManager`) | ✅ | — |
-| Perilaku edge-to-edge wajib (target API 36) | ❌ | Uji di emulator Android 16 |
-| Private Space (E10) | ❌ | Baru ada di Android 15+; uji di emulator |
-| Perubahan home screen Android 17 | ❌ | Uji di emulator Android 17 |
-| Halaman memori 16 KB | ❌ | Uji di emulator/system image 16 KB |
-| Tampilan ponsel (grid 4×6, layar sempit) | ⚠️ | Uji di emulator ponsel atau perangkat ponsel |
-| Kinerja perangkat low-end/Android Go | ✅ Perangkat utama Anda | Anggaran memori, startup, dan jank diukur di sini |
+| Efek kaca Tier A (blur + AGSL) | [Partial] API mendukung (34 ≥ 33), tetapi GPU/RAM kelas low-end | Kemungkinan jank; uji blur Tier B/C dan tentukan tier otomatis dari hasil nyata, bukan hanya versi Android |
+| Layout adaptif ≥ 600 dp (tablet) | [Partial] Tergantung densitas layar | Resolusi 800×1280 bisa menghasilkan lebar < 600 dp saat potret; cek `smallestScreenWidthDp` (`adb shell wm size` dan `adb shell wm density`) |
+| Host widget, drag & drop, folder, App Library, Spotlight | [Done] | Uji widget yang butuh activity konfigurasi |
+| Role Home (`RoleManager`) | [Done] | - |
+| Perilaku edge-to-edge wajib (target API 36) | [Deferred] | Uji di emulator Android 16 |
+| Private Space (E10) | [Deferred] | Baru ada di Android 15+; uji di emulator |
+| Perubahan home screen Android 17 | [Deferred] | Uji di emulator Android 17 |
+| Halaman memori 16 KB | [Deferred] | Uji di emulator/system image 16 KB |
+| Tampilan ponsel (grid 4×6, layar sempit) | [Partial] | Uji di emulator ponsel atau perangkat ponsel |
+| Kinerja perangkat low-end/Android Go | [Done] Perangkat utama Anda | Anggaran memori, startup, dan jank diukur di sini |
 
 **Matriks uji minimum:**
 
@@ -633,7 +633,7 @@ Google Play membatasi `QUERY_ALL_PACKAGES` hanya untuk app yang inti fungsinya m
 
 ---
 
-## 15. Roadmap (estimasi kasar, 2 pengembang — asumsi, bukan komitmen)
+## 15. Roadmap (estimasi kasar, 2 pengembang, asumsi bukan komitmen)
 
 | Fase | Durasi | Isi | Kriteria selesai |
 |---|---|---|---|
@@ -681,11 +681,11 @@ Google Play membatasi `QUERY_ALL_PACKAGES` hanya untuk app yang inti fungsinya m
 ---
 
 ## 18. Referensi Riset
-- Android Developers — *Create a widget host* (AppWidgetHost, `ACTION_APPWIDGET_BIND`): https://developer.android.com/guide/topics/appwidgets/host
-- Play Console Help — *QUERY_ALL_PACKAGES policy*: https://support.google.com/googleplay/android-developer/answer/10158779
-- Play Console Help — *Target API level requirements*: https://support.google.com/googleplay/android-developer/answer/11926878 · https://developer.android.com/google/play/requirements/target-sdk
-- Android Developers — *Developer verification*: https://developer.android.com/developer-verification/guides
-- Lawnchair Docs — arsitektur & UI frameworks (hibrida View + Compose): https://docs.lawnchair.app/developers/concepts/ui-frameworks
+- Android Developers: *Create a widget host* (AppWidgetHost, `ACTION_APPWIDGET_BIND`): https://developer.android.com/guide/topics/appwidgets/host
+- Play Console Help: *QUERY_ALL_PACKAGES policy*: https://support.google.com/googleplay/android-developer/answer/10158779
+- Play Console Help: *Target API level requirements*: https://support.google.com/googleplay/android-developer/answer/11926878 · https://developer.android.com/google/play/requirements/target-sdk
+- Android Developers: *Developer verification*: https://developer.android.com/developer-verification/guides
+- Lawnchair Docs: arsitektur & UI frameworks (hibrida View + Compose): https://docs.lawnchair.app/developers/concepts/ui-frameworks
 - Playx Home Launcher (plugin Flutter untuk cek/pilih launcher default): https://pub.dev/packages/playx_home_launcher
 - Library efek kaca untuk Compose (`RenderEffect` API 31+, AGSL API 33+): https://github.com/Kashif-E/AndroidLiquidGlass
 - Preseden penghapusan tema bergaya iOS dari Play (Themer): https://www.phonearena.com/news/Themer-got-pulled-from-the-Play-Store-because-Apple-didnt-like-the-iOS-style-icons_id52478
@@ -696,13 +696,13 @@ Google Play membatasi `QUERY_ALL_PACKAGES` hanya untuk app yang inti fungsinya m
 
 # Lampiran
 
-## Lampiran A — Spesifikasi Gestur
+## Lampiran A: Spesifikasi Gestur
 
 | Gestur | Area | Aksi | Catatan |
 |---|---|---|---|
 | Ketuk ikon | Home/Dock/Folder | Buka app | Animasi scale-up dari posisi ikon |
 | Tekan lama ikon | Home/Dock | Quick Actions (shortcut app, Hapus, Info) | Haptic ringan; ambang ±400 ms |
-| Tekan lama area kosong | Home | Mode edit + menu Widget/Wallpaper/Pengaturan | — |
+| Tekan lama area kosong | Home | Mode edit + menu Widget/Wallpaper/Pengaturan | - |
 | Seret ikon | Mode edit | Pindah; tepi layar memicu pindah halaman | Jeda ±600 ms di tepi |
 | Seret ikon ke ikon lain | Mode edit | Buat folder | Target membesar sebelum drop |
 | Geser horizontal | Home | Pindah halaman | Halaman terakhir → App Library |
@@ -713,7 +713,7 @@ Google Play membatasi `QUERY_ALL_PACKAGES` hanya untuk app yang inti fungsinya m
 | Tombol Home | Di mana saja | Kembali ke halaman 1; tekan lagi → tutup overlay | Standar launcher |
 | Back / predictive back | Overlay/Folder/Spotlight | Tutup overlay | Dukung predictive back (Android 14+) |
 
-## Lampiran B — Spesifikasi Pengaturan
+## Lampiran B: Spesifikasi Pengaturan
 
 | Grup | Opsi | Default |
 |---|---|---|
@@ -733,24 +733,24 @@ Google Play membatasi `QUERY_ALL_PACKAGES` hanya untuk app yang inti fungsinya m
 | Pencarian | Simpan riwayat | Mati |
 | Privasi | Notification badge (butuh izin) | Mati |
 | Privasi | Kunci app biometrik | Mati |
-| Privasi | Hapus semua data lokal | — |
-| Backup | Ekspor/Impor layout; riwayat snapshot | — |
+| Privasi | Hapus semua data lokal | - |
+| Backup | Ekspor/Impor layout; riwayat snapshot | - |
 | Lanjutan | Mode ringan (nonaktifkan blur/animasi berat) | Otomatis di low-RAM |
 | Lanjutan | Kurangi gerakan | Ikuti sistem |
-| Tentang | Versi, lisensi, kebijakan privasi, laporkan bug | — |
+| Tentang | Versi, lisensi, kebijakan privasi, laporkan bug | - |
 
-## Lampiran C — Aturan Klasifikasi App Library
+## Lampiran C: Aturan Klasifikasi App Library
 
 Urutan prioritas:
 1. **Override pengguna** (jika pernah memindahkan app ke grup lain).
 2. **`ApplicationInfo.category`** dari sistem (Game, Audio, Video, Image, Social, News, Maps, Productivity, Accessibility).
 3. **Daftar paket dikenal** (peta lokal paket → grup, diperbarui lewat rilis app, bukan unduhan dari server).
-4. **Heuristik** lewat izin/intent app (mis. kamera → Foto & Video) — hanya data yang bisa dibaca tanpa izin tambahan.
+4. **Heuristik** lewat izin/intent app (mis. kamera → Foto & Video), hanya data yang bisa dibaca tanpa izin tambahan.
 5. **Fallback:** grup "Lainnya".
 
 Grup tampilan: Sosial · Produktivitas & Keuangan · Hiburan · Foto & Video · Utilitas · Game · Belanja · Perjalanan · Lainnya, ditambah kartu dinamis "Baru ditambahkan" dan "Sering dipakai" (dari `app_usage_daily`, lokal).
 
-## Lampiran D — CI/CD & Rilis
+## Lampiran D: CI/CD & Rilis
 
 - **Repo:** Git; branch `main` terproteksi; PR wajib lulus CI.
 - **CI (GitHub Actions/serupa):** lint (ktlint/detekt), unit test, uji migrasi Room, build debug+release, uji Compose di emulator terkelola, pemeriksaan keselarasan 16 KB, pemindaian dependensi.
@@ -760,7 +760,7 @@ Grup tampilan: Sosial · Produktivitas & Keuangan · Hiburan · Foto & Video · 
 - **Versi:** SemVer + `versionCode` otomatis dari CI.
 - **Rollback:** hentikan staged rollout, rilis hotfix; skema DB tidak boleh merusak data saat downgrade (uji kompatibilitas mundur satu versi).
 
-## Lampiran E — Observability & Metrik
+## Lampiran E: Observability & Metrik
 
 - **Prinsip:** tanpa pelacakan pihak ketiga secara default; semua metrik produk dihitung lokal.
 - **Crash/ANR:** gunakan Play Console Android vitals; crash reporter tambahan hanya opt-in dan tanpa PII.
@@ -768,14 +768,14 @@ Grup tampilan: Sosial · Produktivitas & Keuangan · Hiburan · Foto & Video · 
 - **Log debug:** hanya di build debug; log rilis tanpa nama paket app pengguna.
 - **Umpan balik:** formulir "Laporkan masalah" yang menyalin info perangkat non-sensitif (model, versi Android, versi app) ke pesan email/berbagi, atas persetujuan pengguna.
 
-## Lampiran F — Lokalisasi
+## Lampiran F: Lokalisasi
 
 - Bahasa awal: **Indonesia** dan **Inggris**; string di `strings.xml` (tanpa hardcode).
 - Sort key ber-locale untuk daftar app; normalisasi Unicode (E33).
 - Format tanggal/waktu mengikuti locale; dukung RTL dengan `start/end`, bukan `left/right`.
 - Listing Play dalam Bahasa Indonesia dan Inggris, tanpa merek Apple.
 
-## Lampiran G — Checklist Rilis Google Play
+## Lampiran G: Checklist Rilis Google Play
 
 - [ ] `targetSdk` ≥ 36, build lulus uji di emulator Android 16/17
 - [ ] Pustaka native kompatibel 16 KB (jika ada)
@@ -789,7 +789,7 @@ Grup tampilan: Sosial · Produktivitas & Keuangan · Hiburan · Foto & Video · 
 - [ ] Closed testing selesai sesuai syarat akun
 - [ ] Rencana rollback dan staged rollout siap
 
-## Lampiran H — Glosarium
+## Lampiran H: Glosarium
 
 | Istilah | Arti |
 |---|---|

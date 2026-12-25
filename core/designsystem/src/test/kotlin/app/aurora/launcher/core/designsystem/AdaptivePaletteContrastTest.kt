@@ -114,4 +114,18 @@ class AdaptivePaletteContrastTest {
         assertEquals(representativeStyles.size, darkAccents.size)
         assertEquals(representativeStyles.size, lightAccents.size)
     }
+
+    @Test
+    fun `outline tokens meet WCAG 3_0 non-text contrast on surface and surfaceVariant`() {
+        val palettes = listOf("Dark" to AuroraDarkPalette, "Light" to AuroraLightPalette)
+        for ((name, palette) in palettes) {
+            val onSurface = wcagContrastRatio(palette.outline, palette.surface)
+            val onSurfaceVariant = wcagContrastRatio(palette.outline, palette.surfaceVariant)
+            val onBackground = wcagContrastRatio(palette.outline, palette.background)
+            assertTrue("$name outline on surface $onSurface < 3.0", onSurface >= 3.0)
+            assertTrue("$name outline on surfaceVariant $onSurfaceVariant < 3.0", onSurfaceVariant >= 3.0)
+            assertTrue("$name outline on background $onBackground < 3.0", onBackground >= 3.0)
+        }
+        assertTrue(wcagContrastRatio(AuroraDarkPalette.badgeRed, Color.White) >= 4.5)
+    }
 }

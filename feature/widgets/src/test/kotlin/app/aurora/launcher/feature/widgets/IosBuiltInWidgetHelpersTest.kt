@@ -10,6 +10,8 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -56,8 +58,16 @@ class IosBuiltInWidgetHelpersTest {
         // Local zone shows real city abbreviation (not hardcoded "LOC").
         assertEquals("JKT", worldClockCityCode("Asia/Jakarta", "Asia/Jakarta"))
         assertEquals("TYO", worldClockCityCode("Asia/Tokyo", "Asia/Tokyo"))
-        assertEquals("MAN", worldClockCityCode("Asia/Manila", "Asia/Manila"))
+        assertEquals("BKK", worldClockCityCode("Asia/Bangkok", "Asia/Jakarta"))
+        assertEquals("MNL", worldClockCityCode("Asia/Manila", "Asia/Manila"))
+        assertEquals("KUL", worldClockCityCode("Asia/Kuala_Lumpur", "Asia/Jakarta"))
+        assertEquals("SGN", worldClockCityCode("Asia/Ho_Chi_Minh", "Asia/Jakarta"))
+        assertEquals("DEL", worldClockCityCode("Asia/Kolkata", "Asia/Jakarta"))
+        assertEquals("DEL", worldClockCityCode("Asia/Calcutta", "Asia/Jakarta"))
+        assertEquals("YYZ", worldClockCityCode("America/Toronto", "Asia/Jakarta"))
         assertEquals("CHI", worldClockCityCode("America/Chicago", "America/Chicago"))
+        assertEquals("UPG", worldClockCityCode("Asia/Makassar", "Asia/Jakarta"))
+        assertEquals("DJJ", worldClockCityCode("Asia/Jayapura", "Asia/Jakarta"))
         assertNotEquals("LOC", worldClockCityCode("Asia/Jakarta", "Asia/Jakarta"))
         assertEquals("TYO", worldClockCityCode("Asia/Tokyo", "Asia/Jakarta"))
         assertEquals("LDN", worldClockCityCode("Europe/London", "Asia/Jakarta"))
@@ -75,6 +85,13 @@ class IosBuiltInWidgetHelpersTest {
         assertEquals("-7h", formatWorldClockHourOffset(0, 7 * 3600))
         assertEquals("+5.5h", formatWorldClockHourOffset(5 * 3600 + 1800, 0))
         assertEquals("+5h45m", formatWorldClockHourOffset(5 * 3600 + 2700, 0))
+
+        val idLocale = Locale("id", "ID")
+        assertEquals("+0j", formatWorldClockHourOffset(7 * 3600, 7 * 3600, "%+dj", idLocale))
+        assertEquals("+2j", formatWorldClockHourOffset(9 * 3600, 7 * 3600, "%+dj", idLocale))
+        assertEquals("-7j", formatWorldClockHourOffset(0, 7 * 3600, "%+dj", idLocale))
+        assertEquals("+5.5j", formatWorldClockHourOffset(5 * 3600 + 1800, 0, "%+dj", idLocale))
+        assertEquals("+5j45m", formatWorldClockHourOffset(5 * 3600 + 2700, 0, "%+dj", idLocale))
     }
 
     @Test
@@ -217,5 +234,153 @@ class IosBuiltInWidgetHelpersTest {
         } finally {
             tempFilesDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `wall-clock persisted focus timer survives process death and signals completion`() {
+        val startMs = 1_760_000_000_000L
+        val deadlineMs = computeFocusTimerEndWallClockMs(startMs, remainingSeconds = 120)
+        assertEquals(startMs + 120_000L, deadlineMs)
+        assertEquals(60, computeFocusTimerRemainingSecondsWallClock(deadlineMs, startMs + 60_000L))
+        assertEquals(0, computeFocusTimerRemainingSecondsWallClock(deadlineMs, startMs + 130_000L))
+
+        val running = FocusTimerPersistedState(
+            totalMinutes = 2,
+            remainingSeconds = 120,
+            isRunning = true,
+            endWallClockMs = deadlineMs,
+        )
+        val (stillRunning, finishedEarly) = reconcilePersistedFocusTimer(running, startMs + 30_000L)
+        assertFalse(finishedEarly)
+        assertTrue(stillRunning.isRunning)
+        assertEquals(90, stillRunning.remainingSeconds)
+
+        val (finishedState, didFinish) = reconcilePersistedFocusTimer(running, startMs + 125_000L)
+        assertTrue(didFinish)
+        assertFalse(finishedState.isRunning)
+        assertEquals(0, finishedState.remainingSeconds)
+        assertEquals(0L, finishedState.endWallClockMs)
+
+        val paused = FocusTimerPersistedState(totalMinutes = 5, remainingSeconds = 180, isRunning = false, endWallClockMs = 0L)
+        val (reconciledPaused, pausedFinished) = reconcilePersistedFocusTimer(paused, startMs + 999_000L)
+        assertFalse(pausedFinished)
+        assertEquals(paused, reconciledPaused)
+    }
+
+    @Test
+    fun `reconcilePersistedFocusTimer clamps and rebases deadline when device clock rolls backwards`() {
+        val baseNowMs = 1_760_000_000_000L
+        val running = FocusTimerPersistedState(
+            totalMinutes = 5,
+            remainingSeconds = 300,
+            isRunning = true,
+            endWallClockMs = baseNowMs + 300_000L,
+        )
+        val rolledBackNowMs = baseNowMs - 7_200_000L // clock jumped 2 hours backward
+        val (reconciled, didFinish) = reconcilePersistedFocusTimer(running, rolledBackNowMs)
+        assertFalse(didFinish)
+        assertTrue(reconciled.isRunning)
+        assertEquals(300, reconciled.remainingSeconds)
+        assertEquals(rolledBackNowMs + 300_000L, reconciled.endWallClockMs)
+    }
+
+    @Test
+    fun `FocusTimerPersistence gates on built-in ids and supports remove reuse and clearAll`() {
+        val store = InMemoryFocusTimerStore()
+        assertEquals("aurora_focus_timers", FocusTimerPersistence.PREFS_NAME)
+
+        val stateA = FocusTimerPersistedState(
+            totalMinutes = 15,
+            remainingSeconds = 600,
+            isRunning = true,
+            endWallClockMs = 1_760_000_600_000L,
+        )
+        val stateB = FocusTimerPersistedState(
+            totalMinutes = 45,
+            remainingSeconds = 2000,
+            isRunning = false,
+            endWallClockMs = 0L,
+        )
+
+        // Non-built-in IDs (0 and positive system widget IDs) must be ignored.
+        FocusTimerPersistence.saveToStore(store, 0, stateA)
+        FocusTimerPersistence.saveToStore(store, 42, stateA)
+        assertNull(FocusTimerPersistence.loadFromStore(store, 0))
+        assertNull(FocusTimerPersistence.loadFromStore(store, 42))
+        assertTrue(store.isEmpty())
+
+        // Deleting a built-in timer removes only its own keys so reused ID (-1000) starts clean.
+        FocusTimerPersistence.saveToStore(store, -1000, stateA)
+        FocusTimerPersistence.saveToStore(store, -1001, stateB)
+        assertEquals(stateA, FocusTimerPersistence.loadFromStore(store, -1000))
+        assertEquals(stateB, FocusTimerPersistence.loadFromStore(store, -1001))
+
+        FocusTimerPersistence.removeFromStore(store, -1000)
+        assertNull(FocusTimerPersistence.loadFromStore(store, -1000))
+        assertEquals(stateB, FocusTimerPersistence.loadFromStore(store, -1001))
+
+        // Clearing all wipes every remaining timer entry.
+        FocusTimerPersistence.clearAllInStore(store)
+        assertNull(FocusTimerPersistence.loadFromStore(store, -1001))
+        assertTrue(store.isEmpty())
+    }
+
+    @Test
+    fun `countdown display title and locale date formatting respect Indonesian locale`() {
+        assertEquals("Hari Target", resolveCountdownDisplayTitle("", "Hari Target"))
+        assertEquals("Hari Target", resolveCountdownDisplayTitle("   ", "Hari Target"))
+        assertEquals("Hari Target", resolveCountdownDisplayTitle("Target Day", "Hari Target"))
+        assertEquals("Liburan Bali", resolveCountdownDisplayTitle("Liburan Bali", "Hari Target"))
+
+        val targetDate = LocalDate.of(2027, 1, 8)
+        assertEquals("Jan 8, 2027", formatCountdownTargetDate(targetDate, "MMM d, yyyy", Locale.US))
+        assertEquals("8 Jan 2027", formatCountdownTargetDate(targetDate, "d MMM yyyy", Locale("id", "ID")))
+    }
+
+    @Test
+    fun `photo cache cap and owned canonical file containment enforce bounds safely`() {
+        val mb = 1024L * 1024L
+        assertEquals(2 * 1024 * 1024, computeWidgetPhotoCacheMaxBytes(maxHeapBytes = 128L * mb, isLowRamDevice = false))
+        assertEquals(2 * 1024 * 1024, computeWidgetPhotoCacheMaxBytes(maxHeapBytes = 192L * mb, isLowRamDevice = false))
+        assertEquals(2 * 1024 * 1024, computeWidgetPhotoCacheMaxBytes(maxHeapBytes = 512L * mb, isLowRamDevice = true))
+        assertEquals(5 * 1024 * 1024, computeWidgetPhotoCacheMaxBytes(maxHeapBytes = 512L * mb, isLowRamDevice = false))
+
+        val tempFilesDir = Files.createTempDirectory("aurora_photo_contain_test_").toFile()
+        val ownedDir = File(tempFilesDir, "widget_photos").apply { mkdirs() }
+        val ownedPhoto = File(ownedDir, "photo_1.jpg").apply { writeText("ok") }
+        val externalPhoto = File(tempFilesDir, "external.jpg").apply { writeText("no") }
+        try {
+            assertNotNull(resolveOwnedWidgetPhotoFile(tempFilesDir, ownedPhoto.absolutePath))
+            assertNull(resolveOwnedWidgetPhotoFile(tempFilesDir, externalPhoto.absolutePath))
+            assertNull(resolveOwnedWidgetPhotoFile(tempFilesDir, "${ownedDir.absolutePath}/../external.jpg"))
+        } finally {
+            tempFilesDir.deleteRecursively()
+        }
+    }
+}
+
+private class InMemoryFocusTimerStore : FocusTimerPrefsStore {
+    private val map = mutableMapOf<String, Any>()
+
+    fun isEmpty(): Boolean = map.isEmpty()
+
+    override fun contains(key: String): Boolean = key in map
+    override fun getInt(key: String, defaultValue: Int): Int = map[key] as? Int ?: defaultValue
+    override fun getBoolean(key: String, defaultValue: Boolean): Boolean = map[key] as? Boolean ?: defaultValue
+    override fun getLong(key: String, defaultValue: Long): Long = map[key] as? Long ?: defaultValue
+
+    override fun putState(prefix: String, state: FocusTimerPersistedState) {
+        map["${prefix}totalMinutes"] = state.totalMinutes
+        map["${prefix}remainingSeconds"] = state.remainingSeconds
+        map["${prefix}isRunning"] = state.isRunning
+        map["${prefix}endWallClockMs"] = state.endWallClockMs
+    }
+
+    override fun removePrefix(prefix: String) {
+        map.keys.removeAll { it.startsWith(prefix) }
+    }
+
+    override fun clear() {
+        map.clear()
     }
 }

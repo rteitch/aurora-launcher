@@ -140,11 +140,7 @@ fun computeParallaxOffsets(
     )
 }
 
-/**
- * Combined 2D multi-plane depth offsets uniting horizontal page-swipe parallax
- * with subtle device-tilt depth shifts across back, mid, and foreground planes,
- * plus 2D overscan-clamped translation for custom photo wallpapers.
- */
+/** Combined 2D parallax and device-tilt offsets, with overscan-clamped custom image shifts. */
 data class DepthPlaneOffsets(
     val backX: Float,
     val backY: Float,
@@ -175,11 +171,7 @@ data class DepthPlaneOffsets(
     }
 }
 
-/**
- * Computes clamped 2D multi-plane depth shifts combining horizontal [parallaxFraction]
- * and device [tiltX]/[tiltY] in `-1f..1f`. Returns [DepthPlaneOffsets.Zero] when
- * [depthEffectEnabled] is false or inputs produce zero motion.
- */
+/** Returns [DepthPlaneOffsets.Zero] when disabled or all motion inputs are zero. */
 fun computeDepthPlaneOffsets(
     parallaxFraction: Float,
     tiltX: Float,
@@ -1281,10 +1273,7 @@ private suspend fun buildBlurredWallpaperBackdrop(
     )
 }
 
-/**
- * Cached 1/5-resolution `RGB_565` pre-blurred wallpaper backdrop for the floating Home Dock,
- * translated purely on GPU via `graphicsLayer` so active swipe/tilt never re-records draw commands.
- */
+/** Cached 1/5-res `RGB_565` dock blur translated on GPU via `graphicsLayer`. */
 @Composable
 fun ProceduralWallpaperDockBackdrop(
     style: WallpaperStyle,
@@ -1439,11 +1428,7 @@ fun ProceduralWallpaperDockBackdrop(
     }
 }
 
-/**
- * Full-screen pre-blurred wallpaper backdrop for modal overlays (Spotlight, Folder, ControlPanel,
- * WidgetPicker) reusing the cached `dockBlurCache` `RGB_565` bitmap (0 extra bitmap RAM,
- * 0 live `RenderEffect` blur FBO, 0 recompositions during fade animation).
- */
+/** Full-screen modal backdrop reusing the cached `dockBlurCache` `RGB_565` bitmap. */
 @Composable
 fun ProceduralWallpaperModalBackdrop(
     style: WallpaperStyle,
@@ -2256,7 +2241,6 @@ private fun drawCuratedWallpaperPreset(
                     midColor = Color(0x46059669),
                 )
 
-                // Holographic opalescent strata 1
                 drawLuminousRidge(
                     ridgePath = path1,
                     crestPath = crestPath,
@@ -2284,7 +2268,6 @@ private fun drawCuratedWallpaperPreset(
                         Color(0x00A7F3D0),
                     ),
                 )
-                // Holographic opalescent strata 2
                 drawLuminousRidge(
                     ridgePath = path2,
                     crestPath = crestPath,
@@ -2312,7 +2295,6 @@ private fun drawCuratedWallpaperPreset(
                         Color(0x00E9D5FF),
                     ),
                 )
-                // Holographic opalescent strata 3
                 drawLuminousRidge(
                     ridgePath = path3,
                     crestPath = crestPath,
@@ -2341,7 +2323,6 @@ private fun drawCuratedWallpaperPreset(
                     ),
                 )
                 drawStarlightField(w, h, backDx * 0.5f, backDy * 0.5f, Color(0xFFE0F2FE), PRISM_MIST_POINTS)
-                // Obsidian-sapphire grounding crest
                 drawLuminousRidge(
                     ridgePath = path4,
                     crestPath = crestPath,
@@ -2402,10 +2383,8 @@ private fun drawCuratedWallpaperPreset(
                     midColor = Color(0x34312E81),
                 )
 
-                // Crisp northern starfield behind the twin arcs
                 drawStarlightField(w, h, backDx * 0.65f, backDy * 0.65f, Color(0xFFF0F9FF), COSMOS_STARLIGHT_POINTS)
 
-                // Twin northern arc 1 (violet -> teal)
                 drawSilkRibbon(
                     ribbonPath = path1,
                     crestPath = crestPath,
@@ -2435,7 +2414,6 @@ private fun drawCuratedWallpaperPreset(
                     crestHighlightColor = Color(0xACC4B5FD),
                     crestGlowColor = Color(0x5214B8A6),
                 )
-                // Twin northern arc 2 (teal -> emerald -> cyan)
                 drawSilkRibbon(
                     ribbonPath = path2,
                     crestPath = crestPath,
@@ -2465,7 +2443,6 @@ private fun drawCuratedWallpaperPreset(
                     crestHighlightColor = Color(0xAC5EEAD4),
                     crestGlowColor = Color(0x5010B981),
                 )
-                // Lower atmospheric twilight veil
                 drawSilkRibbon(
                     ribbonPath = path3,
                     crestPath = crestPath,
@@ -2841,7 +2818,6 @@ private fun drawCuratedWallpaperPreset(
                     midColor = Color(0x361E40AF),
                 )
 
-                // Luminous silver-sky alpine horizon ribbon
                 drawSilkRibbon(
                     ribbonPath = path1,
                     crestPath = crestPath,
@@ -3989,12 +3965,7 @@ internal fun computeDepthCrestFeatherAlpha(
     return (horizAlpha * vertAlpha).coerceIn(0f, 1f)
 }
 
-/**
- * Translucent luminous atmospheric foreground ridge anchored within the bottom 28% (or bottom ~32%
- * when [prominentDepthCrest] is enabled) of its bounds so it layers cleanly across the lower
- * atmospheric rim of the Page 1 Depth Clock and Smart Glance header while preserving crisp text
- * legibility. No-op for [WallpaperStyle.SYSTEM_WALLPAPER] or when [potatoMode] is enabled.
- */
+/** Foreground ridge anchored to the lower ~28-32% of header bounds; no-op for system/potato mode. */
 @Composable
 fun ProceduralWallpaperForegroundDepthLayer(
     style: WallpaperStyle,
@@ -4007,13 +3978,14 @@ fun ProceduralWallpaperForegroundDepthLayer(
     parallaxFractionProvider: (() -> Float)? = null,
     tiltXProvider: (() -> Float)? = null,
     tiltYProvider: (() -> Float)? = null,
+    isLightChrome: Boolean = !AuroraTheme.palette.isDark,
 ) {
     if (potatoMode || style == WallpaperStyle.SYSTEM_WALLPAPER) {
         return
     }
 
     val reduceMotion = AuroraTheme.reduceMotion
-    val isDarkPalette = AuroraTheme.palette.isDark
+    val isDarkPalette = !isLightChrome
     val densityObj = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val spec = remember(style, isDarkPalette, prominentDepthCrest) {

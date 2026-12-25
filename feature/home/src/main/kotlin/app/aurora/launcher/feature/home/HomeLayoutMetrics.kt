@@ -69,11 +69,11 @@ object HomeLayoutMetricsCalculator {
     const val BOTTOM_SEARCH_PILL_RESERVE_DP = 58f
     const val BOTTOM_SEARCH_PILL_MAX_WIDTH_DP = 520f
     const val PAGE_INDICATOR_VISUAL_HEIGHT_DP = 18f
-    const val PAGE_INDICATOR_TOUCH_HEIGHT_DP = 30f
-    const val PAGE_INDICATOR_AND_GAPS_RESERVE_DP = 48f
+    const val PAGE_INDICATOR_TOUCH_HEIGHT_DP = 44f
+    const val PAGE_INDICATOR_AND_GAPS_RESERVE_DP = 62f
     const val EDIT_BOTTOM_BAR_HEIGHT_DP = 56f
     const val EDIT_BOTTOM_BAR_RESERVE_DP = 66f
-    const val LANDSCAPE_CELL_MAX_WIDTH_DP = 116
+    const val LANDSCAPE_CELL_MAX_WIDTH_DP = 148
     const val LANDSCAPE_MIN_GRID_WIDTH_DP = 360
     const val FOCUS_LIST_MAX_WIDTH_DP = 560f
     const val THUMB_REACH_HEADER_RATIO = 0.31f
@@ -147,9 +147,9 @@ object HomeLayoutMetricsCalculator {
         val slots = dockSlotCount.coerceIn(1, 6)
         if (isLandscapeCompactHeight) {
             val containerPadH = 10f
-            val containerPadV = 14f
+            val containerPadV = 12f
             val slotGap = 4f
-            val availableDockHeight = (safeHeightDp - 16f).coerceAtLeast(160f)
+            val availableDockHeight = (safeHeightDp - 24f).coerceAtLeast(160f)
             val maxVerticalIcon = (
                 availableDockHeight -
                     containerPadV * 2f -
@@ -157,9 +157,9 @@ object HomeLayoutMetricsCalculator {
                     slotGap * (slots - 1)
                 ) / slots
             val iconSize = min(
-                preferredIconSizeDp.coerceIn(44, 52).toFloat(),
+                preferredIconSizeDp.coerceIn(40, 48).toFloat(),
                 maxVerticalIcon,
-            ).coerceIn(32f, 52f)
+            ).coerceIn(32f, 48f)
             val dockWidth = iconSize + TILE_HORIZONTAL_PAD_DP + containerPadH * 2f
             return HomeDockMetrics(
                 placement = DockPlacement.END,
@@ -304,7 +304,7 @@ object HomeLayoutMetricsCalculator {
             return when {
                 showEditBottomBar -> EDIT_BOTTOM_BAR_HEIGHT_DP + 10f
                 showDock -> dockMetrics.workspaceReserveBottomDp
-                hasPageIndicator -> 48f
+                hasPageIndicator -> 56f
                 else -> 4f
             }
         }
@@ -318,14 +318,14 @@ object HomeLayoutMetricsCalculator {
                 (if (showDockLabels) 18f else 0f) +
                 extraBarReserve
         } else if (showEditBottomBar) {
-            val indicatorReserve = if (hasPageIndicator) 44f else 0f
+            val indicatorReserve = if (hasPageIndicator) 56f else 0f
             indicatorReserve + EDIT_BOTTOM_BAR_HEIGHT_DP + 20f
         } else if (showBottomSearchPill) {
-            val indicatorReserve = if (hasPageIndicator) 44f else 0f
+            val indicatorReserve = if (hasPageIndicator) 56f else 0f
             indicatorReserve + BOTTOM_SEARCH_PILL_HEIGHT_DP + 20f
         } else {
             when {
-                hasPageIndicator -> if (isLandscapeCompactHeight) 48f else 52f
+                hasPageIndicator -> if (isLandscapeCompactHeight) 52f else 56f
                 isLandscapeCompactHeight -> 4f
                 else -> 16f
             }

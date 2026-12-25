@@ -152,12 +152,21 @@ class ControlPanelViewModelTest {
     }
 
     @Test
-    fun `boostRam trims memory and reports freed megabytes`() = runTest(testDispatcher) {
-        val gateway = TestControlPanelGateway()
+    fun `setAdaptiveBrightness reports failure callback when gateway rejects change`() = runTest(testDispatcher) {
+        val gateway = object : ControlPanelGateway() {
+            private val _mock = MutableStateFlow(ControlPanelSnapshot(canWriteSettings = true, isAdaptiveBrightness = false))
+            override val state: StateFlow<ControlPanelSnapshot> = _mock.asStateFlow()
+            override fun setAdaptiveBrightnessEnabled(enabled: Boolean): SystemResult<Boolean> =
+                SystemResult.Failure("Write settings denied")
+        }
         val viewModel = ControlPanelViewModel(gateway, dispatchers = testDispatchers)
 
-        val freed = viewModel.boostRam()
-        assertTrue(freed >= 1L)
+        var failureReason: String? = null
+        viewModel.setAdaptiveBrightness(true, onFailure = { failureReason = it })
+        advanceUntilIdle()
+
+        assertEquals("Write settings denied", failureReason)
+        assertFalse(viewModel.state.value.isAdaptiveBrightness)
     }
 
     @Test

@@ -33,12 +33,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -60,6 +56,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -167,6 +164,7 @@ fun OnboardingScreen(
     val palette = AuroraTheme.palette
     val lifecycleOwner = LocalLifecycleOwner.current
     val configuration = LocalConfiguration.current
+    val ctaMaxLines = if (LocalDensity.current.fontScale > 1.3f) 2 else 1
     val layoutMetrics = remember(configuration.screenWidthDp, configuration.screenHeightDp) {
         computeOnboardingLayoutMetrics(
             screenWidthDp = configuration.screenWidthDp,
@@ -228,91 +226,8 @@ fun OnboardingScreen(
                 .widthIn(max = layoutMetrics.maxContentWidthDp.dp)
                 .fillMaxSize(),
         ) {
-            // Scrollable configuration content keeps the sticky bottom CTA bar visible across all heights.
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(
-                        start = layoutMetrics.horizontalPaddingDp.dp,
-                        end = layoutMetrics.horizontalPaddingDp.dp,
-                        top = layoutMetrics.topPaddingDp.dp,
-                        bottom = AuroraSpacing.md,
-                    ),
-                verticalArrangement = Arrangement.spacedBy(layoutMetrics.sectionSpacingDp.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                ) {
-                    AuroraIsometricLogo(size = if (layoutMetrics.isCompactLandscape) 36.dp else 44.dp)
-                    Text(
-                        text = stringResource(R.string.aurora_app_name),
-                        style = AuroraTypography.titleMedium,
-                        color = palette.accent,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-
-                Text(
-                    text = stringResource(R.string.onboarding_headline),
-                    style = if (layoutMetrics.isCompactLandscape) {
-                        AuroraTypography.titleLarge
-                    } else {
-                        AuroraTypography.headlineMedium
-                    },
-                    color = palette.onBackground,
-                )
-
-                Text(
-                    text = stringResource(R.string.onboarding_subtitle),
-                    style = if (layoutMetrics.isCompactLandscape) {
-                        AuroraTypography.bodyMedium
-                    } else {
-                        AuroraTypography.bodyLarge
-                    },
-                    color = palette.onSurfaceSecondary,
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(palette.surfaceVariant.copy(alpha = if (palette.isDark) 0.72f else 0.85f))
-                        .border(
-                            width = 0.75.dp,
-                            color = palette.outline.copy(alpha = 0.22f),
-                            shape = CircleShape,
-                        )
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Lock,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.onboarding_privacy_compact),
-                        style = AuroraTypography.labelMedium,
-                        color = palette.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                LiveHomePreviewCard(
-                    settings = previewSettings,
-                    hasValidCustomWallpaper = !previewSettings.customWallpaperPath.isNullOrBlank(),
-                    title = stringResource(R.string.settings_preview_title),
-                    caption = stringResource(R.string.onboarding_preview_caption),
-                    compact = layoutMetrics.useCompactLivePreview,
-                    showGridAndThemeSummary = true,
-                )
-
-                // Home Layout Style selector (Classic Grid, Thumb-Reach, Focus List)
+            // Keep primary CTAs pinned while options scroll.
+            val optionsContent: @Composable () -> Unit = {
                 Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs)) {
                     Text(
                         text = stringResource(R.string.settings_home_layout_title),
@@ -320,20 +235,19 @@ fun OnboardingScreen(
                         color = palette.onBackground,
                     )
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
                         modifier = Modifier.selectableGroup(),
                     ) {
                         val layouts = listOf(
-                            HomeLayoutStyle.CLASSIC_GRID to Icons.Outlined.GridView,
-                            HomeLayoutStyle.THUMB_REACH to Icons.Outlined.Smartphone,
-                            HomeLayoutStyle.FOCUS_LIST to Icons.AutoMirrored.Outlined.ViewList,
+                            HomeLayoutStyle.CLASSIC_GRID,
+                            HomeLayoutStyle.THUMB_REACH,
+                            HomeLayoutStyle.FOCUS_LIST,
                         )
-                        layouts.forEach { (layoutStyle, icon) ->
+                        layouts.forEach { layoutStyle ->
                             SelectableOptionChip(
                                 label = stringResource(onboardingHomeLayoutLabelRes(layoutStyle)),
                                 selected = state.settings.homeLayoutStyle == layoutStyle,
-                                leadingIcon = icon,
                                 onClick = { viewModel.selectHomeLayoutStyle(layoutStyle) },
                             )
                         }
@@ -345,7 +259,6 @@ fun OnboardingScreen(
                     )
                 }
 
-                // Live miniature procedural mesh wallpaper preview cards
                 Column(verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm)) {
                     Text(
                         text = stringResource(R.string.settings_wallpaper_label),
@@ -429,7 +342,117 @@ fun OnboardingScreen(
                 }
             }
 
-            // Sticky bottom action bar so primary CTAs never clip off-screen in compact landscape.
+            if (layoutMetrics.isCompactLandscape) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.md),
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = layoutMetrics.horizontalPaddingDp.dp,
+                            vertical = layoutMetrics.topPaddingDp.dp,
+                        ),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
+                        modifier = Modifier
+                            .weight(0.46f)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                        ) {
+                            AuroraIsometricLogo(size = 32.dp)
+                            Text(
+                                text = stringResource(R.string.aurora_app_name),
+                                style = AuroraTypography.titleMedium,
+                                color = palette.accent,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.onboarding_headline),
+                            style = AuroraTypography.titleLarge,
+                            color = palette.onBackground,
+                        )
+                        LiveHomePreviewCard(
+                            settings = previewSettings,
+                            hasValidCustomWallpaper = !previewSettings.customWallpaperPath.isNullOrBlank(),
+                            title = stringResource(R.string.settings_preview_title),
+                            caption = stringResource(R.string.onboarding_preview_caption),
+                            compact = true,
+                            showGridAndThemeSummary = true,
+                        )
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(layoutMetrics.sectionSpacingDp.dp),
+                        modifier = Modifier
+                            .weight(0.54f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = AuroraSpacing.sm),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.onboarding_subtitle),
+                            style = AuroraTypography.bodyMedium,
+                            color = palette.onSurfaceSecondary,
+                        )
+                        optionsContent()
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            start = layoutMetrics.horizontalPaddingDp.dp,
+                            end = layoutMetrics.horizontalPaddingDp.dp,
+                            top = layoutMetrics.topPaddingDp.dp,
+                            bottom = AuroraSpacing.md,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(layoutMetrics.sectionSpacingDp.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
+                    ) {
+                        AuroraIsometricLogo(size = 44.dp)
+                        Text(
+                            text = stringResource(R.string.aurora_app_name),
+                            style = AuroraTypography.titleMedium,
+                            color = palette.accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
+                    Text(
+                        text = stringResource(R.string.onboarding_headline),
+                        style = AuroraTypography.headlineMedium,
+                        color = palette.onBackground,
+                    )
+
+                    Text(
+                        text = stringResource(R.string.onboarding_subtitle),
+                        style = AuroraTypography.bodyLarge,
+                        color = palette.onSurfaceSecondary,
+                    )
+
+                    LiveHomePreviewCard(
+                        settings = previewSettings,
+                        hasValidCustomWallpaper = !previewSettings.customWallpaperPath.isNullOrBlank(),
+                        title = stringResource(R.string.settings_preview_title),
+                        caption = stringResource(R.string.onboarding_preview_caption),
+                        compact = layoutMetrics.useCompactLivePreview,
+                        showGridAndThemeSummary = true,
+                    )
+
+                    optionsContent()
+                }
+            }
+
             HorizontalDivider(color = palette.outline.copy(alpha = 0.22f))
             Column(
                 verticalArrangement = Arrangement.spacedBy(AuroraSpacing.sm),
@@ -472,7 +495,7 @@ fun OnboardingScreen(
                         Text(
                             text = stringResource(R.string.onboarding_cta_enter_home),
                             style = AuroraTypography.titleMedium,
-                            maxLines = 1,
+                            maxLines = ctaMaxLines,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -493,7 +516,7 @@ fun OnboardingScreen(
                                 text = stringResource(R.string.onboarding_cta_preview),
                                 style = AuroraTypography.titleSmall,
                                 color = palette.onBackground,
-                                maxLines = 1,
+                                maxLines = ctaMaxLines,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -512,7 +535,7 @@ fun OnboardingScreen(
                             Text(
                                 text = stringResource(R.string.onboarding_cta_set_default),
                                 style = AuroraTypography.titleSmall,
-                                maxLines = 1,
+                                maxLines = ctaMaxLines,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -533,7 +556,7 @@ fun OnboardingScreen(
                         Text(
                             text = stringResource(R.string.onboarding_cta_set_default),
                             style = AuroraTypography.titleMedium,
-                            maxLines = 1,
+                            maxLines = ctaMaxLines,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -550,7 +573,7 @@ fun OnboardingScreen(
                             text = stringResource(R.string.onboarding_cta_preview),
                             style = AuroraTypography.titleMedium,
                             color = palette.onBackground,
-                            maxLines = 1,
+                            maxLines = ctaMaxLines,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -579,7 +602,7 @@ private fun OnboardingWallpaperCard(
             .clip(shape)
             .border(
                 width = if (selected) 2.5.dp else 1.dp,
-                color = if (selected) palette.accent else palette.outline.copy(alpha = 0.45f),
+                color = if (selected) palette.accent else palette.outline.copy(alpha = 0.85f),
                 shape = shape,
             )
             .auroraFocusRing(shape)
@@ -617,40 +640,23 @@ private fun OnboardingWallpaperCard(
             }
         }
 
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .background(Color(0xC80D131D))
+                .padding(horizontal = 6.dp, vertical = 5.dp),
         ) {
-            // Subtle miniature dock capsule hint so the card reads immediately as a live home preview.
-            Box(
-                modifier = Modifier
-                    .width((width * 0.56f).coerceAtLeast(36.dp))
-                    .height(8.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = if (style.isLightBackdrop) 0.62f else 0.28f))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+            Text(
+                text = label,
+                style = AuroraTypography.labelSmall,
+                color = Color(0xFFF8FAFC),
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xC80D131D))
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-            ) {
-                Text(
-                    text = label,
-                    style = AuroraTypography.labelSmall,
-                    color = Color(0xFFF8FAFC),
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }
@@ -664,6 +670,7 @@ private fun SelectableOptionChip(
 ) {
     val palette = AuroraTheme.palette
     val shape = RoundedCornerShape(AuroraRadii.input)
+    val labelMaxLines = if (LocalDensity.current.fontScale > 1.3f) 2 else 1
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AuroraSpacing.xs),
@@ -673,7 +680,7 @@ private fun SelectableOptionChip(
             .background(if (selected) palette.accent else palette.surface)
             .border(
                 width = 1.dp,
-                color = if (selected) palette.accent else palette.outline.copy(alpha = 0.5f),
+                color = if (selected) palette.accent else palette.outline.copy(alpha = 0.85f),
                 shape = shape,
             )
             .auroraFocusRing(shape)
@@ -682,7 +689,7 @@ private fun SelectableOptionChip(
                 role = Role.RadioButton,
                 onClick = onClick,
             )
-            .padding(horizontal = AuroraSpacing.md, vertical = AuroraSpacing.sm),
+            .padding(horizontal = 12.dp, vertical = AuroraSpacing.sm),
     ) {
         if (leadingIcon != null) {
             Icon(
@@ -697,7 +704,7 @@ private fun SelectableOptionChip(
             style = AuroraTypography.bodyMedium,
             color = if (selected) palette.onAccent else palette.onSurface,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
+            maxLines = labelMaxLines,
             overflow = TextOverflow.Ellipsis,
         )
     }

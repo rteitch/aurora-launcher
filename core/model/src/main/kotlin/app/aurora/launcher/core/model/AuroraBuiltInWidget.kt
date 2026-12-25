@@ -54,7 +54,7 @@ enum class BuiltInWidgetKind(
     IOS_APP_SUGGESTIONS(
         className = "IosAppSuggestionsWidget",
         defaultLabel = "App Suggestions",
-        subtitle = "Smart iOS-style grid of your top apps",
+        subtitle = "Grid of your frequently used apps",
         defaultSpanX = 4,
         defaultSpanY = 2,
         minSpanX = 4,
@@ -138,7 +138,7 @@ enum class BuiltInWidgetKind(
     IOS_SHORTCUTS(
         className = "IosShortcutsWidget",
         defaultLabel = "Quick Controls",
-        subtitle = "One-tap iOS tiles for flashlight, Wi-Fi & tools",
+        subtitle = "One-tap tiles for flashlight, Wi-Fi & tools",
         defaultSpanX = 2,
         defaultSpanY = 2,
         minSpanX = 2,

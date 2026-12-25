@@ -1644,7 +1644,7 @@ class LauncherShellViewModelTest {
         advanceUntilIdle()
         assertEquals(
             CountdownWidgetConfig(
-                title = "Target Day",
+                title = "",
                 targetEpochDay = 20_850L,
                 accentIndex = 3,
             ),
@@ -1874,13 +1874,33 @@ class LauncherShellViewModelTest {
         val photosDir = File(tempRoot, "widget_photos").apply { mkdirs() }
         val firstPhoto = File(photosDir, "widget_photo_1.jpg").apply { writeText("photo-1") }
         val secondPhoto = File(photosDir, "widget_photo_2.jpg").apply { writeText("photo-2") }
+        val tempWallpaperGateway = object : WallpaperGateway(null, testDispatchers) {
+            override fun filesDirOrNull(): File = tempRoot
+        }
+        val localVm = LauncherShellViewModel(
+            settingsRepository = settingsRepository,
+            appCatalogRepository = appCatalogRepository,
+            workspaceRepository = workspaceRepository,
+            launcherAppsGateway = launcherAppsGateway,
+            wallpaperGateway = tempWallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
+            launchAppUseCaseProvider = Lazy { launchAppUseCase },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+        )
         try {
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                viewModel.uiState.collect()
+                localVm.uiState.collect()
             }
             advanceUntilIdle()
 
-            viewModel.updatePhotoWidget(
+            localVm.updatePhotoWidget(
                 PhotoWidgetConfig(
                     imagePath = firstPhoto.absolutePath,
                     caption = "Morning",
@@ -1889,10 +1909,10 @@ class LauncherShellViewModelTest {
             )
             advanceUntilIdle()
             assertTrue(firstPhoto.exists())
-            assertEquals(1_000L, viewModel.uiState.value.settings.photoWidget.updatedAtEpochMs)
+            assertEquals(1_000L, localVm.uiState.value.settings.photoWidget.updatedAtEpochMs)
 
             // Replace with second photo -> old firstPhoto must be deleted off-Main.
-            viewModel.updatePhotoWidget(
+            localVm.updatePhotoWidget(
                 PhotoWidgetConfig(
                     imagePath = secondPhoto.absolutePath,
                     caption = "Evening",
@@ -1902,10 +1922,10 @@ class LauncherShellViewModelTest {
             advanceUntilIdle()
             assertFalse("Superseded photo file should be deleted", firstPhoto.exists())
             assertTrue("New photo file must remain", secondPhoto.exists())
-            assertEquals(2_000L, viewModel.uiState.value.settings.photoWidget.updatedAtEpochMs)
+            assertEquals(2_000L, localVm.uiState.value.settings.photoWidget.updatedAtEpochMs)
 
             // Clear photo widget -> secondPhoto must be deleted.
-            viewModel.updatePhotoWidget(
+            localVm.updatePhotoWidget(
                 PhotoWidgetConfig(
                     imagePath = null,
                     caption = "",
@@ -2102,6 +2122,10 @@ class LauncherShellViewModelTest {
     fun `PinWidgetCoordinator executes acceptPinRequest before placeWidget emits ACTIVE item`() = runTest {
         val events = mutableListOf<String>()
         val outcome = PinWidgetCoordinator.executeWidgetPin(
+            canPlaceWidget = {
+                events.add("canPlace:true")
+                true
+            },
             allocateWidgetId = {
                 events.add("allocate:77")
                 77
@@ -2117,13 +2141,188 @@ class LauncherShellViewModelTest {
             deleteWidgetId = { allocatedId ->
                 events.add("delete:$allocatedId")
             },
-            removePlacedItem = { placedId ->
-                events.add("remove:${placedId.value}")
-            },
             hasConfigurationActivity = false,
         )
         assertTrue(outcome is PinWidgetOutcome.Placed)
-        assertEquals(listOf("allocate:77", "accept:77", "place:77"), events)
+        assertEquals(listOf("canPlace:true", "allocate:77", "accept:77", "place:77"), events)
+    }
+
+    @Test
+    fun `PinWidgetCoordinator rejects NoSpace before allocate or accept and sanitizes untrusted pin inputs`() = runTest {
+        val events = mutableListOf<String>()
+        val outcome = PinWidgetCoordinator.executeWidgetPin(
+            canPlaceWidget = {
+                events.add("canPlace:false")
+                false
+            },
+            allocateWidgetId = {
+                events.add("allocate")
+                99
+            },
+            acceptPinRequest = {
+                events.add("accept")
+                true
+            },
+            placeWidget = {
+                events.add("place")
+                ItemId(999L)
+            },
+            deleteWidgetId = {
+                events.add("delete")
+            },
+            hasConfigurationActivity = false,
+        )
+        assertEquals(PinWidgetOutcome.NoSpace, outcome)
+        assertEquals(listOf("canPlace:false"), events)
+
+        val hugeLabel = "  Hello\u0000\u0007 " + "X".repeat(200)
+        val sanitized = PinWidgetCoordinator.sanitizePinText(hugeLabel)
+        assertEquals(64, sanitized.length)
+        assertTrue('\u0000' !in sanitized && '\u0007' !in sanitized)
+
+        assertFalse(PinWidgetCoordinator.isValidShortcutId(""))
+        assertFalse(PinWidgetCoordinator.isValidShortcutId("bad\nid"))
+        assertFalse(PinWidgetCoordinator.isValidShortcutId("a".repeat(200)))
+        assertTrue(PinWidgetCoordinator.isValidShortcutId("chat_alice_1"))
+
+        val gridSpec = GridSpec(4, 6, 4)
+        val fullPages = (0 until GridOccupancyEngine.MAX_PAGES).map { pageIdx ->
+            WorkspacePage(
+                id = PageId(pageIdx + 1L),
+                position = pageIdx,
+                items = listOf(
+                    WorkspaceItem.Widget(
+                        id = ItemId(1_000L + pageIdx),
+                        pageId = PageId(pageIdx + 1L),
+                        cellX = 0,
+                        cellY = 0,
+                        spanX = 4,
+                        spanY = 6,
+                        appWidgetId = AppWidgetId(100 + pageIdx),
+                        provider = ComponentKey("com.example", "BigWidget", 0L),
+                    ),
+                ),
+            )
+        }
+        assertFalse(
+            PinWidgetCoordinator.hasSpaceForWidget(
+                snapshot = WorkspaceSnapshot(fullPages, emptyList(), gridSpec),
+                spanX = 2,
+                spanY = 2,
+                reservePage0TopRow = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `onBiometricAuthResult does not loop biometricPromptFlow when executeLaunch returns BiometricRequired`() = runTest {
+        val key = ComponentKey("com.secure.bank", "Main", 0L)
+        appCatalogRepository.syncInstalledApps(
+            listOf(AppEntry(key = key, label = "Bank", sortKey = "bank", isLocked = true)),
+        )
+        val loopingLaunchUseCase = object : LaunchAppUseCase(appCatalogRepository, settingsRepository, launcherAppsGateway) {
+            override suspend fun executeLaunch(
+                target: app.aurora.launcher.core.data.usecase.LaunchTarget,
+                cachedEntry: AppEntry?,
+            ): app.aurora.launcher.core.data.usecase.LaunchAppResult =
+                app.aurora.launcher.core.data.usecase.LaunchAppResult.BiometricRequired(
+                    target = target,
+                    appLabel = "Bank",
+                )
+        }
+        val vm = LauncherShellViewModel(
+            settingsRepository = settingsRepository,
+            appCatalogRepository = appCatalogRepository,
+            workspaceRepository = workspaceRepository,
+            launcherAppsGateway = launcherAppsGateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
+            launchAppUseCaseProvider = Lazy { loopingLaunchUseCase },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+        )
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.uiState.collect()
+        }
+        vm.onBiometricAuthResult(
+            target = app.aurora.launcher.core.data.usecase.LaunchTarget.Component(key),
+            authenticated = true,
+            failedNotice = "Launch failed",
+        )
+        advanceUntilIdle()
+        assertNull("biometricPromptFlow must not re-emit in a loop", vm.biometricPromptFlow.value)
+        assertEquals("Launch failed", vm.uiState.value.snackbarMessage)
+    }
+
+    @Test
+    fun `removeWidgetItem clears FocusTimer prefs for direct widget and WidgetStack children`() = runTest {
+        val clearedTimerIds = mutableListOf<Int>()
+        val cleaner = object : FocusTimerPrefsCleaner() {
+            override fun clearWidgetTimer(widgetId: Int) {
+                clearedTimerIds.add(widgetId)
+            }
+        }
+        val pageId = PageId(1L)
+        val timer1 = WorkspaceItem.Widget(
+            id = ItemId(50L),
+            pageId = pageId,
+            cellX = 0,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            appWidgetId = AppWidgetId(-1000),
+            provider = AuroraBuiltInWidget.providerFor(BuiltInWidgetKind.IOS_FOCUS_TIMER),
+        )
+        val timer2 = timer1.copy(id = ItemId(51L), appWidgetId = AppWidgetId(-1001))
+        val stack = WorkspaceItem.WidgetStack(
+            id = ItemId(60L),
+            pageId = pageId,
+            cellX = 2,
+            cellY = 1,
+            spanX = 2,
+            spanY = 2,
+            widgets = listOf(timer2),
+        )
+        workspaceRepository.restoreSnapshot(
+            WorkspaceSnapshot(
+                pages = listOf(WorkspacePage(pageId, 0, listOf(timer1, stack))),
+                dockItems = emptyList(),
+                gridSpec = GridSpec(4, 6, 4),
+            ),
+        )
+        val vm = LauncherShellViewModel(
+            settingsRepository = settingsRepository,
+            appCatalogRepository = appCatalogRepository,
+            workspaceRepository = workspaceRepository,
+            launcherAppsGateway = launcherAppsGateway,
+            wallpaperGateway = wallpaperGateway,
+            roleGateway = roleGateway,
+            defaultAppResolver = defaultAppResolver,
+            launchAppUseCaseProvider = Lazy { launchAppUseCase },
+            badgeStore = badgeStore,
+            badgeGateway = badgeGateway,
+            widgetHostManagerProvider = Lazy { widgetHostManager },
+            iconLoader = iconLoader,
+            iconPackGatewayProvider = Lazy { iconPackGateway },
+            controlPanelGatewayProvider = Lazy { controlPanelGateway },
+            dispatchers = testDispatchers,
+            focusTimerPrefsCleaner = cleaner,
+        )
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.removeWidgetItem(ItemId(50L))
+        vm.removeWidgetItem(ItemId(60L))
+        advanceUntilIdle()
+
+        assertEquals(listOf(-1000, -1001), clearedTimerIds)
+        collectJob.cancel()
     }
 
     @Test
@@ -2153,5 +2352,43 @@ class LauncherShellViewModelTest {
 
         vm.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
         assertEquals(0, providerCalls)
+    }
+
+    @Test
+    fun `deleteManagedWidgetPhotoFile deletes only canonical children of owned widget_photos dir`() {
+        val tempRoot = Files.createTempDirectory("aurora_shell_photo_test_").toFile()
+        val ownedDir = File(tempRoot, "widget_photos").apply { mkdirs() }
+        val ownedPhoto = File(ownedDir, "owned.jpg").apply { writeText("ok") }
+        val spoofedRoot = Files.createTempDirectory("aurora_spoofed_photo_test_").toFile()
+        val spoofedDir = File(spoofedRoot, "widget_photos").apply { mkdirs() }
+        val spoofedPhoto = File(spoofedDir, "spoofed.jpg").apply { writeText("keep") }
+        val outsidePhoto = File(tempRoot, "outside.jpg").apply { writeText("keep") }
+        try {
+            assertFalse(
+                "Must not delete file in an unowned folder merely named widget_photos",
+                viewModel.deleteManagedWidgetPhotoFile(spoofedPhoto.absolutePath, photosDirOverride = ownedDir),
+            )
+            assertTrue(spoofedPhoto.exists())
+
+            assertFalse(
+                "Must not delete file outside widget_photos directory",
+                viewModel.deleteManagedWidgetPhotoFile(outsidePhoto.absolutePath, photosDirOverride = ownedDir),
+            )
+            assertTrue(outsidePhoto.exists())
+
+            assertFalse(
+                "Must fail closed when no owned widget_photos dir is available",
+                viewModel.deleteManagedWidgetPhotoFile(ownedPhoto.absolutePath, photosDirOverride = null),
+            )
+            assertTrue(ownedPhoto.exists())
+
+            assertTrue(
+                viewModel.deleteManagedWidgetPhotoFile(ownedPhoto.absolutePath, photosDirOverride = ownedDir),
+            )
+            assertFalse(ownedPhoto.exists())
+        } finally {
+            tempRoot.deleteRecursively()
+            spoofedRoot.deleteRecursively()
+        }
     }
 }

@@ -337,32 +337,99 @@ fun LiveHomePreviewCard(
                     when (settings.homeLayoutStyle) {
                         HomeLayoutStyle.CLASSIC_GRID -> {
                             if (settings.showSmartHeaderOnPage1) {
+                                val glanceShape = remember(compact) {
+                                    RoundedCornerShape(if (compact) 7.dp else 9.dp)
+                                }
+                                val glanceFill = if (isLightBackdrop) {
+                                    Color(0xD9F6F5F0)
+                                } else {
+                                    Color(0xBF121824)
+                                }
+                                val glanceBorder = if (isLightBackdrop) {
+                                    Color(0x2B11161F)
+                                } else {
+                                    Color(0x30FFFFFF)
+                                }
+                                val glanceText = if (isLightBackdrop) {
+                                    Color(0xFF11161F)
+                                } else {
+                                    Color(0xFFF8FAFC)
+                                }
+                                val batteryPillFill = if (isLightBackdrop) {
+                                    Color(0xCCEAE8E0)
+                                } else {
+                                    Color(0xB8141A24)
+                                }
+                                val batteryPillBorder = if (isLightBackdrop) {
+                                    Color(0x2E11161F)
+                                } else {
+                                    Color(0x33FFFFFF)
+                                }
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(glanceShape)
+                                        .background(glanceFill)
+                                        .border(0.75.dp, glanceBorder, glanceShape)
+                                        .padding(
+                                            horizontal = if (compact) 5.dp else 6.dp,
+                                            vertical = if (compact) 3.dp else 4.dp,
+                                        ),
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Text(
-                                            text = "09:41",
-                                            style = AuroraTypography.titleSmall.copy(
-                                                fontSize = if (compact) 11.sp else 13.sp,
-                                                lineHeight = if (compact) 13.sp else 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                shadow = wallpaperTextShadow,
-                                            ),
-                                            color = wallpaperTextColor,
-                                        )
-                                        Box(
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Text(
+                                                text = "08:30",
+                                                style = AuroraTypography.titleSmall.copy(
+                                                    fontSize = if (compact) 9.5.sp else 11.sp,
+                                                    lineHeight = if (compact) 11.sp else 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = glanceText,
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(if (compact) 10.dp else 14.dp)
+                                                    .height(2.dp)
+                                                    .clip(CircleShape)
+                                                    .background(glanceText.copy(alpha = 0.48f)),
+                                            )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                                             modifier = Modifier
-                                                .width(if (compact) 20.dp else 26.dp)
-                                                .height(2.5.dp)
                                                 .clip(CircleShape)
-                                                .background(wallpaperTextColor.copy(alpha = 0.65f)),
-                                        )
+                                                .background(batteryPillFill)
+                                                .border(0.5.dp, batteryPillBorder, CircleShape)
+                                                .padding(
+                                                    horizontal = if (compact) 3.dp else 4.dp,
+                                                    vertical = if (compact) 1.5.dp else 2.dp,
+                                                ),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(if (compact) 6.dp else 8.dp)
+                                                    .height(if (compact) 3.5.dp else 4.dp)
+                                                    .clip(RoundedCornerShape(1.dp))
+                                                    .background(if (isLightBackdrop) Color(0xFF1F7A3E) else Color(0xFF4ADE80)),
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(if (compact) 7.dp else 9.dp)
+                                                    .height(2.dp)
+                                                    .clip(CircleShape)
+                                                    .background(glanceText.copy(alpha = 0.72f)),
+                                            )
+                                        }
                                     }
                                     if (!showBottomSearchPill) {
                                         MiniPreviewSearchPill(
@@ -428,7 +495,7 @@ fun LiveHomePreviewCard(
                                             .background(wallpaperTextColor.copy(alpha = 0.72f)),
                                     )
                                     Text(
-                                        text = "09:41",
+                                        text = "08:30",
                                         style = AuroraTypography.headlineMedium.copy(
                                             fontSize = if (compact) 17.sp else 22.sp,
                                             lineHeight = if (compact) 19.sp else 24.sp,
@@ -513,7 +580,7 @@ fun LiveHomePreviewCard(
                                             .background(wallpaperTextColor.copy(alpha = 0.70f)),
                                     )
                                     Text(
-                                        text = "09:41",
+                                        text = "08:30",
                                         style = AuroraTypography.titleLarge.copy(
                                             fontSize = if (compact) 15.sp else 18.sp,
                                             lineHeight = if (compact) 17.sp else 20.sp,
@@ -534,16 +601,16 @@ fun LiveHomePreviewCard(
                             }
 
                             val focusIconSize = if (compact) 11.5.dp else 14.dp
-                            val focusBarScale = if (compact) 0.78f else 1f
+                            val focusLabelSize = if (compact) 7.5.sp else 9.sp
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(if (compact) 3.5.dp else 5.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 listOf(
-                                    (48f * focusBarScale).dp to sampleAppColors[0],
-                                    (58f * focusBarScale).dp to sampleAppColors[1],
-                                    (42f * focusBarScale).dp to sampleAppColors[2],
-                                ).forEach { (barWidth, tint) ->
+                                    "Mail" to sampleAppColors[0],
+                                    "Notes" to sampleAppColors[1],
+                                    "Maps" to sampleAppColors[2],
+                                ).forEach { (previewLabel, tint) ->
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
@@ -555,12 +622,17 @@ fun LiveHomePreviewCard(
                                             isLightBackdrop = isLightBackdrop,
                                             size = focusIconSize,
                                         )
-                                        Box(
-                                            modifier = Modifier
-                                                .width(barWidth)
-                                                .height(if (compact) 3.dp else 3.5.dp)
-                                                .clip(CircleShape)
-                                                .background(wallpaperTextColor.copy(alpha = 0.88f)),
+                                        Text(
+                                            text = previewLabel,
+                                            style = AuroraTypography.labelSmall.copy(
+                                                fontSize = focusLabelSize,
+                                                lineHeight = focusLabelSize,
+                                                fontWeight = FontWeight.Medium,
+                                                shadow = wallpaperTextShadow,
+                                            ),
+                                            color = wallpaperTextColor.copy(alpha = 0.92f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -575,12 +647,17 @@ fun LiveHomePreviewCard(
                                         isLightBackdrop = isLightBackdrop,
                                         size = focusIconSize,
                                     )
-                                    Box(
-                                        modifier = Modifier
-                                            .width((50f * focusBarScale).dp)
-                                            .height(if (compact) 3.dp else 3.5.dp)
-                                            .clip(CircleShape)
-                                            .background(wallpaperTextColor.copy(alpha = 0.88f)),
+                                    Text(
+                                        text = "Work",
+                                        style = AuroraTypography.labelSmall.copy(
+                                            fontSize = focusLabelSize,
+                                            lineHeight = focusLabelSize,
+                                            fontWeight = FontWeight.Medium,
+                                            shadow = wallpaperTextShadow,
+                                        ),
+                                        color = wallpaperTextColor.copy(alpha = 0.92f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }

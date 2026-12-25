@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PaintFlagsDrawFilter
 import android.graphics.drawable.AdaptiveIconDrawable
@@ -42,6 +43,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -93,6 +97,7 @@ open class IconCacheAndLoader(
     private var lastActiveIconPackPackage: String? = null
 
     internal var diskCacheDirOverrideForTest: File? = null
+    internal var customIconsDirOverrideForTest: File? = null
 
     private val diskCacheDir: File? by lazy(LazyThreadSafetyMode.PUBLICATION) {
         safeSystemCall {
@@ -124,7 +129,33 @@ open class IconCacheAndLoader(
         const val DEFAULT_ICON_SIZE_PX = 192
         const val MINI_ICON_SIZE_PX = 96
         internal const val CUSTOM_ICONS_DIR = "custom_icons"
+        internal const val MAX_CUSTOM_ICON_BYTES = 20L * 1024L * 1024L
         private const val CUSTOM_ICON_TARGET_PX = 256
+
+        internal fun copyStreamWithByteCap(
+            input: InputStream,
+            output: OutputStream,
+            maxBytes: Long = MAX_CUSTOM_ICON_BYTES,
+        ): Long {
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                require(total <= maxBytes) {
+                    "Selected icon image exceeds ${maxBytes / (1024L * 1024L)} MB limit"
+                }
+                output.write(buffer, 0, read)
+            }
+            return total
+        }
+
+        internal fun isCanonicalChildOfDir(candidate: File, ownedDir: File): Boolean = runCatching {
+            val canonicalDir = ownedDir.canonicalFile
+            val canonicalCandidate = candidate.canonicalFile
+            canonicalCandidate.parentFile == canonicalDir
+        }.getOrDefault(false)
         private const val DISK_PRUNE_INTERVAL = 50
         internal const val DISK_LRU_TOUCH_INTERVAL_MS = 24L * 60L * 60L * 1000L
         private val HEX_CHARS = "0123456789abcdef".toCharArray()
@@ -577,40 +608,56 @@ open class IconCacheAndLoader(
     ): String? = withContext(dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO) {
         val ctx = context ?: return@withContext null
         val importedPath = safeSystemCall {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            ctx.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            } ?: return@safeSystemCall null
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@safeSystemCall null
-
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, CUSTOM_ICON_TARGET_PX)
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val decoded = ctx.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, opts)
-            } ?: return@safeSystemCall null
-            val square = centerCropScaleSquare(decoded, CUSTOM_ICON_TARGET_PX)
-
-            val iconsDir = File(ctx.filesDir, CUSTOM_ICONS_DIR).apply {
-                if (!exists()) mkdirs()
-            }
-            val keyHash = hashCacheKey(key.asCompactKey())
-            val outFile = File(iconsDir, "icon_${keyHash}_${System.currentTimeMillis()}.png")
-            val tempFile = File(iconsDir, "${outFile.name}.${System.nanoTime()}.tmp")
+            val stagingFile = File.createTempFile("custom_icon_", ".tmp", ctx.cacheDir)
             try {
-                tempFile.outputStream().use { out ->
-                    square.compress(Bitmap.CompressFormat.PNG, 100, out)
-                    out.flush()
+                ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(stagingFile).use { output ->
+                        copyStreamWithByteCap(input, output, MAX_CUSTOM_ICON_BYTES)
+                    }
+                } ?: return@safeSystemCall null
+
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(stagingFile.absolutePath, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@safeSystemCall null
+
+                val exifOrientation = runCatching {
+                    android.media.ExifInterface(stagingFile.absolutePath).getAttributeInt(
+                        android.media.ExifInterface.TAG_ORIENTATION,
+                        android.media.ExifInterface.ORIENTATION_NORMAL,
+                    )
+                }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, CUSTOM_ICON_TARGET_PX)
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
-                if (outFile.exists()) outFile.delete()
-                if (!tempFile.renameTo(outFile)) {
-                    return@safeSystemCall null
+                val decoded = BitmapFactory.decodeFile(stagingFile.absolutePath, opts)
+                    ?: return@safeSystemCall null
+                val oriented = applyExifOrientation(decoded, exifOrientation)
+                val square = centerCropScaleSquare(oriented, CUSTOM_ICON_TARGET_PX)
+
+                val iconsDir = File(ctx.filesDir, CUSTOM_ICONS_DIR).apply {
+                    if (!exists()) mkdirs()
                 }
-                outFile.absolutePath
+                val keyHash = hashCacheKey(key.asCompactKey())
+                val outFile = File(iconsDir, "icon_${keyHash}_${System.currentTimeMillis()}.png")
+                val tempFile = File(iconsDir, "${outFile.name}.${System.nanoTime()}.tmp")
+                try {
+                    tempFile.outputStream().use { out ->
+                        square.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        out.flush()
+                    }
+                    if (outFile.exists()) outFile.delete()
+                    if (!tempFile.renameTo(outFile)) {
+                        return@safeSystemCall null
+                    }
+                    outFile.absolutePath
+                } finally {
+                    square.recycle()
+                    if (tempFile.exists()) tempFile.delete()
+                }
             } finally {
-                square.recycle()
-                if (tempFile.exists()) tempFile.delete()
+                if (stagingFile.exists()) stagingFile.delete()
             }
         }.getOrNull()
 
@@ -971,15 +1018,10 @@ open class IconCacheAndLoader(
         val resolvedComponent = match?.componentName ?: component
 
         val resolved = resolveFirstValid(
-            // Tier 1: LauncherActivityInfo.getBadgedIcon(requestDpi)
             { match?.getBadgedIcon(requestDpi)?.takeUnless(::isDegenerateDrawable) },
-            // Tier 2: LauncherActivityInfo.getBadgedIcon(0)
             { match?.getBadgedIcon(0)?.takeUnless(::isDegenerateDrawable) },
-            // Tier 3: LauncherActivityInfo.getIcon(requestDpi)
             { match?.getIcon(requestDpi)?.takeUnless(::isDegenerateDrawable) },
-            // Tier 4: LauncherActivityInfo.getIcon(0)
             { match?.getIcon(0)?.takeUnless(::isDegenerateDrawable) },
-            // Tier 5: PackageManager activity icon (high-density -> default)
             { pm?.let { loadHighDensityActivityDrawable(it, resolvedComponent, requestDpi) }?.takeUnless(::isDegenerateDrawable) },
             {
                 if (resolvedComponent != component) {
@@ -996,7 +1038,6 @@ open class IconCacheAndLoader(
                     null
                 }
             },
-            // Tier 6: PackageManager application icon (high-density -> default)
             { pm?.let { loadHighDensityApplicationDrawable(it, key.packageName, requestDpi) }?.takeUnless(::isDegenerateDrawable) },
             { pm?.getApplicationIcon(key.packageName)?.takeUnless(::isDegenerateDrawable) },
         )
@@ -1070,19 +1111,57 @@ open class IconCacheAndLoader(
         return bitmap
     }
 
-    private fun loadCustomImageFile(path: String, sizePx: Int): Bitmap? {
+    private fun applyExifOrientation(source: Bitmap, orientation: Int): Bitmap {
+        val transform = WallpaperGateway.resolveExifTransform(orientation)
+        if (transform.isIdentity) return source
+        val matrix = Matrix().apply {
+            if (transform.rotationDegrees != 0f) {
+                postRotate(transform.rotationDegrees)
+            }
+            if (transform.flipHorizontal) {
+                postScale(-1f, 1f)
+            }
+        }
+        return try {
+            val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+            if (rotated !== source) {
+                source.recycle()
+            }
+            rotated
+        } catch (_: Throwable) {
+            source
+        }
+    }
+
+    internal fun resolveValidatedCustomIconFile(path: String): File? {
+        val allowedDir = customIconsDirOverrideForTest
+            ?: context?.let { File(it.filesDir, CUSTOM_ICONS_DIR) }
+            ?: return null
         val file = File(path)
+        if (!isCanonicalChildOfDir(file, allowedDir)) return null
         if (!file.exists() || !file.isFile || file.length() <= 0L) return null
+        return file
+    }
+
+    internal fun loadCustomImageFile(path: String, sizePx: Int): Bitmap? {
+        val file = resolveValidatedCustomIconFile(path) ?: return null
         return safeSystemCall {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@safeSystemCall null
+            val exifOrientation = runCatching {
+                android.media.ExifInterface(file.absolutePath).getAttributeInt(
+                    android.media.ExifInterface.TAG_ORIENTATION,
+                    android.media.ExifInterface.ORIENTATION_NORMAL,
+                )
+            }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, sizePx)
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@safeSystemCall null
-            centerCropScaleSquare(decoded, sizePx)
+            val oriented = applyExifOrientation(decoded, exifOrientation)
+            centerCropScaleSquare(oriented, sizePx)
         }.getOrNull()
     }
 
@@ -1132,18 +1211,24 @@ open class IconCacheAndLoader(
         }
     }
 
-    private fun hashCacheKey(rawKey: String): String {
-        return safeSystemCall {
-            val md = MessageDigest.getInstance("MD5")
-            val bytes = md.digest(rawKey.toByteArray())
-            val hex = CharArray(bytes.size * 2)
-            for (i in bytes.indices) {
-                val v = bytes[i].toInt() and 0xFF
-                hex[i * 2] = HEX_CHARS[v ushr 4]
-                hex[i * 2 + 1] = HEX_CHARS[v and 0x0F]
-            }
-            String(hex)
-        }.getOrNull() ?: rawKey.replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+    internal fun hashCacheKey(rawKey: String): String {
+        val rawBytes = rawKey.toByteArray(Charsets.UTF_8)
+        for (algo in listOf("MD5", "SHA-256")) {
+            val hashed = safeSystemCall {
+                val md = MessageDigest.getInstance(algo)
+                val bytes = md.digest(rawBytes)
+                val len = minOf(bytes.size, 16)
+                val hex = CharArray(len * 2)
+                for (i in 0 until len) {
+                    val v = bytes[i].toInt() and 0xFF
+                    hex[i * 2] = HEX_CHARS[v ushr 4]
+                    hex[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+                }
+                String(hex)
+            }.getOrNull()
+            if (hashed != null) return hashed
+        }
+        return rawKey.replace(Regex("[^a-zA-Z0-9_.-]"), "_").take(64)
     }
 
     private fun getDiskFile(dir: File, stem: String, extension: String = "webp"): File {

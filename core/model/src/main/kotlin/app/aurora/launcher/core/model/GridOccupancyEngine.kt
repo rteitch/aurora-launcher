@@ -421,11 +421,7 @@ object GridOccupancyEngine {
         }
     }
 
-    /**
-     * Enforces E17 (1-item folder/stack auto-dissolution) and optional E19 empty page pruning.
-     * Intentional empty pages are preserved unless [pruneEmptyPages] is true, and non-empty pages
-     * beyond [MAX_PAGES] are never silently discarded.
-     */
+    /** Dissolves 1-item folders/stacks and optionally prunes empty pages without dropping overflow pages. */
     fun normalizeSnapshot(
         snapshot: WorkspaceSnapshot,
         pruneEmptyPages: Boolean = false,
@@ -469,10 +465,7 @@ object GridOccupancyEngine {
         )
     }
 
-    /**
-     * Deterministic row-major reflow when changing grid dimensions (E15, E16).
-     * Clamps oversized widget spans and spills overflow items onto subsequent pages in stable order.
-     */
+    /** Row-major reflow for grid size changes; clamps oversized widgets and spills overflow to later pages. */
     fun reflowWorkspace(
         snapshot: WorkspaceSnapshot,
         targetSpec: GridSpec,
@@ -578,10 +571,7 @@ object GridOccupancyEngine {
         )
     }
 
-    /**
-     * Compacts all desktop items across pages in row-major continuous flow (iOS style).
-     * Fills all empty gaps by shifting subsequent items forward and pruning trailing empty pages.
-     */
+    /** Compacts desktop items continuously in row-major order and prunes trailing empty pages. */
     fun packWorkspace(
         snapshot: WorkspaceSnapshot,
         reservePage0TopRow: Boolean = false,
@@ -680,11 +670,7 @@ object GridOccupancyEngine {
         }
     }
 
-    /**
-     * Shifts any items currently occupying row 0 on the active Smart Glance page down to free
-     * cells (or subsequent pages) so the Smart Glance Header can be restored without colliding
-     * with existing items.
-     */
+    /** Moves items out of row 0 on the Smart Glance page to free space for the header. */
     fun shiftPage0TopRowDown(
         snapshot: WorkspaceSnapshot,
         nextPageIdGenerator: ((Int) -> PageId)? = null,
@@ -772,10 +758,7 @@ object GridOccupancyEngine {
         )
     }
 
-    /**
-     * Reorders child widgets inside a [WorkspaceItem.WidgetStack], keeping the previously active
-     * widget focused at its updated index. Returns [snapshot] unchanged if indices or stackId are invalid.
-     */
+    /** Reorders children in a [WorkspaceItem.WidgetStack], keeping the previously active widget selected. */
     fun reorderWidgetStack(
         snapshot: WorkspaceSnapshot,
         stackId: ItemId,
@@ -814,12 +797,7 @@ object GridOccupancyEngine {
         return if (anyChanged) snapshot.copy(pages = updatedPages) else snapshot
     }
 
-    /**
-     * Extracts [childWidgetId] from [stackId] and places it into the first free span on the stack's
-     * current page, another existing page, or a newly created page (up to [MAX_PAGES]).
-     * Automatically dissolves the stack into a standalone [WorkspaceItem.Widget] when only 1 child remains.
-     * Returns `null` if the stack/child cannot be found or no free space exists anywhere.
-     */
+    /** Extracts [childWidgetId] from [stackId] to the first free span, dissolving the stack if 1 child remains. */
     fun unstackWidget(
         snapshot: WorkspaceSnapshot,
         stackId: ItemId,
@@ -933,11 +911,7 @@ object GridOccupancyEngine {
         )
     }
 
-    /**
-     * Moves [pageId] to [targetIndex] (clamped to `0..pages.lastIndex`) and reindexes each page's
-     * position sequentially from `0` to `lastIndex`. Returns [snapshot] unchanged if the page does
-     * not exist or is already at the clamped target index.
-     */
+    /** Moves [pageId] to clamped [targetIndex] and reindexes page positions sequentially. */
     fun reorderPage(
         snapshot: WorkspaceSnapshot,
         pageId: PageId,
@@ -992,11 +966,7 @@ object GridOccupancyEngine {
         return widthRange to heightRange
     }
 
-    /**
-     * Sorts 1x1 movable items (apps, shortcuts, folders) on [pageId] according to [order] while
-     * keeping all widgets and widget stacks anchored in place and leaving all other pages and the
-     * dock untouched. Returns [snapshot] unchanged if no item's cell coordinates change.
-     */
+    /** Sorts 1x1 items on [pageId] by [order] while keeping widgets, other pages, and dock anchored. */
     fun sortPageItems(
         snapshot: WorkspaceSnapshot,
         pageId: PageId,
